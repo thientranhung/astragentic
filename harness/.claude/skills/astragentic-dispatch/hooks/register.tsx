@@ -112,6 +112,23 @@ async function recordSkillCall($: any, at: string, key: string, skill: string, e
   await refreshFlow($, at, key)
 }
 
+// The checkout a merge command runs in, when the command names one (`git -C <dir> merge`, or a `cd
+// <dir>` before it), is another checkout than the base: true. No directory named: false (7.0.5).
+async function mergesElsewhere($: any, root: string, cmd: string, mergeSeg: string): Promise<boolean> {
+  const unq = (t: string) => t.replace(/^['"]|['"]$/g, '')
+  let dir = mergeSeg.match(/^git\s+-C\s+(\S+)/)?.[1] ?? ''
+  if (!dir) {
+    const segs = simpleCommands(cmd)
+    const at = segs.indexOf(mergeSeg)
+    for (let i = (at < 0 ? segs.length : at) - 1; i >= 0 && !dir; i--) dir = segs[i]?.match(/^cd\s+(\S+)$/)?.[1] ?? ''
+  }
+  dir = unq(dir)
+  if (!dir || /[$`~]/.test(dir)) return false
+  const there = await run($, ['git', '-C', dir.startsWith('/') ? dir : `${root}/${dir}`, 'rev-parse', '--show-toplevel'])
+  const here = await run($, ['git', '-C', root, 'rev-parse', '--show-toplevel'])
+  return there.code === 0 && here.code === 0 && there.out !== here.out
+}
+
 // The test-run log `scripts/hook-test-run.py` (PostToolUse) writes: `<ms>\t<status>\t<cmd>` per
 // test command, one file per git toplevel under /tmp/harness-test-runs/. A RED run is a
 // non-zero status after `since`.
@@ -1359,6 +1376,13 @@ let isBusy = false
 // main loop starts a turn inside it; a real park (nizzy TRA-1321, 374 min) rings 5 s later.
 const TURN_END_GRACE_MS = 5_000
 let pendingTurnEnd: ReturnType<typeof setTimeout> | null = null
+// A HOLD WHOSE AGENTS ALL FINISHED WAKES THE PANE ITSELF (7.0.5). An agent that ends idle sends its
+// parent nothing, so a pane holding its TURN-END for it never ran another turn: nizzy 2026-11-26..28,
+// 4 held-stale bells naming code-review agents, 3 of them finished 3.9 to 6.5 min in, holds of 20.0
+// to 25.6 min released only when Thomas steered the pane. While a hold stands, the 15 s tick counts
+// what is live; at 0 on two ticks running it submits the steer Thomas typed.
+let heldSince = 0
+let heldZeroTicks = 0
 // A CEILING ON A DISPATCHED PANE'S CONTEXT (4.0.4). Builders run the whole flow in one context
 // and the engine's window is 1M, so nothing trimmed: measured on one project over one night,
 // 4,800 Builder calls at a median 400–550k tokens of context each, 2.3B cache-read tokens
@@ -1512,6 +1536,15 @@ export const register: Register = on => {
       const envCeiling = Number(await $.env.get('ASTRAGENTIC_CONTEXT_CEILING'))
       if (Number.isFinite(envCeiling) && envCeiling >= 50_000) contextCeiling = envCeiling
       $.clock.every(15_000, async () => {
+        if (heldSince && !isBusy) {
+          const n = (await liveAgents($)).length + bgShells.size
+          heldZeroTicks = n === 0 ? heldZeroTicks + 1 : 0
+          if (heldZeroTicks >= 2) {
+            heldSince = 0; heldZeroTicks = 0
+            void $.prompt.submit({ text: `${MARK} every agent and background job this pane was waiting on has finished, and no result started a turn. Read their results where they are (or note that none came back), then finish: hand back or end your turn.` })
+            return
+          }
+        }
         if (!compactDue || isBusy) return
         try {
           const r = await $.session.compact({ instructions: COMPACT_INSTRUCTIONS })
@@ -1550,6 +1583,7 @@ export const register: Register = on => {
     if ((e as any).agentId !== undefined) return next(e)
     isBusy = true
     for (const m of String((e as any).text ?? '').matchAll(/<task-id>([^<]+)<\/task-id>/g)) bgShells.delete(m[1].trim())
+    heldSince = 0; heldZeroTicks = 0
     if (!me) {
       const text = String((e as any).text ?? '')
       currentBell = text.includes(MARK) ? text : submittedBell
@@ -1816,6 +1850,7 @@ export const register: Register = on => {
           await patchRecord($, root, me.key, { waiting_on: { n: live.length, at: await $.clock.now(), what: live.slice(0, 3).map(a => `${a.description} [${a.status}]`) } })
           await refreshFlow($, root, me.key)
         }
+        heldSince = await $.clock.now(); heldZeroTicks = 0
         $.ui.status(`${live.length} agent(s) or background job(s) still running — TURN-END held until they finish`)
         return res
       }
@@ -2876,7 +2911,7 @@ export const register: Register = on => {
     }
 
     // -- a merge: the tracker write-back is owed from this moment, so say so in the result -----
-    const merge = new RegExp(AT_COMMAND + String.raw`(?:git\s+(?:-C\s+\S+\s+)?merge\b|gh\s+pr\s+merge\b)`).test(cmd)
+    const merge = new RegExp(AT_COMMAND + String.raw`(?:git\s+(?:-C\s+\S+\s+)?merge(?![-\w])|gh\s+pr\s+merge\b)`).test(cmd)
     if (!merge) return next(e)
     const isPr = /\bgh\s+pr\s+merge\b/.test(e.command)
     // A PR merged on the remote never reaches the local base, so ancestry cannot see it.
@@ -2896,7 +2931,7 @@ export const register: Register = on => {
     // option values dropped (the message is one word nobody matches), and the ref — the first
     // of them that is not an option — is resolved to a commit: an entry whose branch resolves
     // to that commit, or carries it while the base does not yet, is the merged one.
-    const mergeSeg = simpleCommands(cmd).find(seg => /^git\s+(?:-C\s+\S+\s+)?merge\b/.test(seg)) ?? ''
+    const mergeSeg = simpleCommands(cmd).find(seg => /^git\s+(?:-C\s+\S+\s+)?merge(?![-\w])/.test(seg)) ?? ''
     const words: string[] = []
     let ref = ''
     {
@@ -3023,6 +3058,11 @@ export const register: Register = on => {
     }
     const ran = await next(e)
     if (ran.deny !== undefined || ran.isError) return ran
+    // 7.0.5: A MERGE INTO ANOTHER CHECKOUT IS NOT A BASE MERGE. Thomas merges a lane into a detached
+    // gate worktree (`cd <gate> && git merge`, `git -C <gate> merge`) to gate it; the notes below
+    // read the base, so each such merge told him the ticket "merged owing a QA walk" (nizzy
+    // 2026-11-26..28: 31 of 69 QA notes, all false, the ticket not on the base yet).
+    if (!isPr && await mergesElsewhere($, root, cmd, mergeSeg)) return ran
     void refreshTracker($, root)
     const notes: string[] = []
     for (const [key, entry] of named) {
@@ -3043,7 +3083,11 @@ export const register: Register = on => {
         }
       }
     }
-    const owed = await owedTickets($, root, true)
+    // 7.0.5: the tickets this merge itself brought in are not named: ticket-done runs after the merge
+    // in the same step, and the push guard and the brief check hold them until it does (nizzy
+    // 2026-11-26..28: 131 notes on 77 tickets, all 77 stamped afterwards)
+    const justMerged = new Set(named.map(([k]) => k))
+    const owed = (await owedTickets($, root, true)).filter(k => !justMerged.has(k))
     await refreshBoard($, root, sends)
     if (owed.length > 0) {
       notes.push(await hasPushedBase($, root)

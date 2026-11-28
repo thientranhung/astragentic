@@ -61,8 +61,9 @@ Every check in that block is fail-closed:
 
 The pane form needs QA to write exactly one file outside every checkout, so a runtime that denies all writes cannot serve a gate pane. That is a misconfigured row to raise with the owner. A gate runs without `--dangerously-skip-permissions`.
 
-**Deliver the brief through the mod on a Claude root** — one `SendMessage` whose first line is
-the slash command, as `dispatch-ticket-claude` says; the pane answers `RECEIVED` and records the
+**Deliver the brief through the mod on a Claude root** — one `SendMessage` with the brief as plain
+text: QA has no slash command, so no line opens with `/` (a `/astra-qa-walk` first line fails
+`command-failed`, nizzy 2026-11-28, 2 of 2); the pane answers `RECEIVED` and records the
 brief's `Mode:` line. `herdr agent prompt` is the form for a pane without the mod (a gate pane), and the
 fallback when the mode class holds the message; a brief delivered that way records no mode and the
 pane's band shows none:

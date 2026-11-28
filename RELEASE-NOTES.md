@@ -1,3 +1,28 @@
+# Astragentic 7.0.5
+
+Field fixes from nizzy's report after ~16 merges on 7.0.3 (items 2–8), measured on its
+transcripts, record and git (2026-11-26..28) before any change. Row 57 in
+`docs/audit/2026-11-27-700-field-incidents.md`. Carries 7.0.4.
+
+| fix | số đo | nguồn |
+|---|---|---|
+| A QA brief goes as plain text: GATE.md no longer says its first line is a slash command. QA has none, and a `/astra-qa-walk` first line ends the turn `command-failed` | 2 of 2 QA briefs that opened with `/astra-qa-walk` failed (qa:stage1128e, qa:TRA-1730, 11-28 13:30Z); the harness ships no command by that name | row 57 (item 2) |
+| A merge that runs in another checkout (`cd <gate> && git merge`, `git -C <gate> merge`) gets none of the post-merge notes, and `git merge-tree` / `merge-base` no longer read as a merge | 31 "merged owing a QA walk" notes came from merges into a gate worktree, all false (the ticket was not on the base). Planted `elsewhere`: 7.0.4 notes the cd and -C merges, 7.0.5 does not, a base merge noted on both (the merge-tree case is quiet on both: it guards the regex, it does not plant) | row 57 (item 3b) |
+| A merge's own result no longer names the ticket it just brought in as owing ticket-done; a ticket merged earlier and still unstamped is still named, and the push guard and the brief check still hold it | 131 such notes on 77 tickets, all 77 stamped afterwards (2 within 2 min, 51 within 10). Planted in `owedWhen`: the merge's own result quiet, a later merge names it | row 57 (item 3a) |
+| A pane holding its TURN-END for its agents wakes itself when every one of them has finished: two 15 s ticks at 0 live agents and background jobs submit the steer Thomas used to type, once | 4 held-stale bells named code-review agents; in 3 the agents had finished 3.9–6.5 min in, and the holds (20.0–25.6 min) ended only when Thomas steered the pane. Planted `heldWake`: running 0, one tick 0, two ticks 1, a third still 1 | row 57 (items 4, 7) |
+
+By hand downstream:
+- Upgrade, then restart each dispatched Claude pane (a Builder whose worktree forked before the
+  upgrade needs a base merge first: a pane loads the mod from its own worktree).
+- Write a QA brief without a slash first line.
+- nizzy: item 5 (the visual-evidence line) and item 8 (copyguard in the scoped station gate) are
+  the project's own scripts; see the finding sent to its Thomas.
+
+Not covered: 6 of 69 QA notes where the QA bell came after the Builder's last turn but the record
+had no QA turn end (`chưa đo` why); an exited pane's record that still says mid-turn (whether the
+panes had exited: `chưa đo`); parallel `orca terminal create` (5 launches, 11 lanes, no lost write
+or misrouted brief found: no change). The Codex lane: these notes and holds live in the Claude mod.
+
 # Astragentic 7.0.4
 
 One blocking field fix from nizzy after 7.0.3, on the owner's word (2026-11-29). Row 56 in

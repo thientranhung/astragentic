@@ -2655,6 +2655,22 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
       const once = (rec()['AB-5']?.skills_log ?? []).filter(x => x.skill === 'zz-both').length
       return `${held}:${once}`
     })()
+    // 7.0.5 — a held TURN-END whose agents all finished wakes the pane on the tick, after two
+    // ticks at 0 (nizzy 11-26..28: holds of 20–26 min released only by a steer); one tick at 0, or
+    // an agent still running, wakes nothing
+    const heldWake = await (async () => {
+      const subs = []; const keep = $.prompt.submit; $.prompt.submit = async x => { subs.push(String(x?.text ?? '')) }
+      const keepCompacted = compacted; const keepUsage = $.session.usage; $.session.usage = async () => ({ startedAt: 0, context: { tokens: 1000, window: 1_000_000, percent: 0 } })
+      liveAgents = [{ id: 'cr1', status: 'running', description: 'code-review angle' }]
+      await fire('turn.complete', { reason: 'answer', answer: 'waiting on the review', turnId: 'tw1' }, async () => ({}))
+      await every(); const running = subs.length
+      liveAgents = [{ id: 'cr1', status: 'idle', description: 'code-review angle' }]
+      await every(); const oneTick = subs.length
+      await every(); const woke = subs.length === 1 && /has finished/.test(subs[0])
+      await every(); const once = subs.length === 1
+      liveAgents = []; $.prompt.submit = keep; $.session.usage = keepUsage; compacted = keepCompacted  // the ticks also run a compaction an earlier band turn left due
+      return `${running}:${oneTick}:${woke}:${once}`
+    })()
     const reviewInBuilder = await (async () => { let ran = false; const r = await fire('tool.call', { tool: 'Skill', skill: 'astra-review' }, async () => { ran = true; return {} }); const c = await fire('tool.call', { tool: 'Skill', skill: 'code-review' }, async () => ({})); return `${r?.deny ? 'deny' : 'pass'}:${ran ? 'ran' : 'held'}:builtin-${c?.deny ? 'deny' : 'pass'}` })()
     // the switch both ways: with the plug a brief stamps the PR gate and the prompt says so; without
     // it the next brief clears the stamp (the record is patched, so null must be written), the
@@ -2841,7 +2857,7 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
     await fire('turn.complete', { reason: 'answer', answer: 'suite green, handing back', turnId: 'bg5' }, async () => ({}))
     const bgMidTurn = recB().waiting_on === null
     const bgShell = `${bgHeld}:${bgReleased}:${bgMidTurn}`
-    console.log(JSON.stringify({ parkedHeld, parkedWakeDropped, parkedSent, parkedLine, parkedUnavailable, deadRecorded, deadNotified, deadCleared, quick, tddOrder, registered, paneHeld, paneCleared, sendToFork, sendToForkById, sendToRole, bandRead, armOffSection, refusedListed, refusedOther, refusedWhy, compacted, commitNoTest, commitWithTest, commitBackslashAdd, commitDeletedTest, commitLaterDeletedTest, commitPathLimited, commitAllDeleted, commitAddThenCommit, commitRmThenCommit, commitRestageDeleted, commitDashMAttached, commitScopedAddAll, commitPathRestored, commitAfterMv, mvNotReplayed, commitTwice, commitDashCSrc, commitAmendOnly, commitRmAddAll, rmNotReplayed, commitPathspecFile, commitRepeatedC, commitDotUntracked, commitDotStaged, commitSkippedAdd, commitRmNoCached, fileSurvived, commitOrAdd, commitEchoAdd, commitRmAbsent, commitSubstQuoted, testStillStaged, commitWorkTree, commitConfigOpt, commitSubstApos, commitBacktickDouble, commitSubstLiteral, commitConfigEnv, commitCommentedAdd, commitAbbrevOpt, commitMessageEq, commitRedirect, commitFdDup, ampNamed, commitHeredocMsg, commitHeredocOpen, commitHeredocExtra, commitHeredocBare, substFixNamed, noScratchLeft, wakeup, wakeupStop, armOpenNamed, bypassHint, sendToBareRef, sendToDoneRef, sendToDoneName, sendToDoneId, sendToUnknownRef, bandText, log , tabsNamed, subSend, bgShell, reviewInBuilder, gateSwitch, skillByTool}))
+    console.log(JSON.stringify({ parkedHeld, parkedWakeDropped, parkedSent, parkedLine, parkedUnavailable, deadRecorded, deadNotified, deadCleared, quick, tddOrder, registered, paneHeld, paneCleared, sendToFork, sendToForkById, sendToRole, bandRead, armOffSection, refusedListed, refusedOther, refusedWhy, compacted, commitNoTest, commitWithTest, commitBackslashAdd, commitDeletedTest, commitLaterDeletedTest, commitPathLimited, commitAllDeleted, commitAddThenCommit, commitRmThenCommit, commitRestageDeleted, commitDashMAttached, commitScopedAddAll, commitPathRestored, commitAfterMv, mvNotReplayed, commitTwice, commitDashCSrc, commitAmendOnly, commitRmAddAll, rmNotReplayed, commitPathspecFile, commitRepeatedC, commitDotUntracked, commitDotStaged, commitSkippedAdd, commitRmNoCached, fileSurvived, commitOrAdd, commitEchoAdd, commitRmAbsent, commitSubstQuoted, testStillStaged, commitWorkTree, commitConfigOpt, commitSubstApos, commitBacktickDouble, commitSubstLiteral, commitConfigEnv, commitCommentedAdd, commitAbbrevOpt, commitMessageEq, commitRedirect, commitFdDup, ampNamed, commitHeredocMsg, commitHeredocOpen, commitHeredocExtra, commitHeredocBare, substFixNamed, noScratchLeft, wakeup, wakeupStop, armOpenNamed, bypassHint, sendToBareRef, sendToDoneRef, sendToDoneName, sendToDoneId, sendToUnknownRef, bandText, log , tabsNamed, subSend, bgShell, reviewInBuilder, gateSwitch, skillByTool, heldWake}))
     return
   }
   await fire('session.start', {}, async () => ({}))
@@ -3038,6 +3054,17 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
   }
   const mergeByShaLiveGapped = await mergeBySha({ ...full, 'astra-review': undefined })
   const mergeByShaLiveFull = await mergeBySha(full)
+  // 7.0.5 — a merge into a detached gate worktree is not a base merge: no "merged owing" note
+  // (nizzy 11-26..28: 31 such notes, all false); `git merge-tree` is not a merge at all
+  const elsewhere = await (async () => {
+    const gw = path.join(require('os').tmpdir(), `astra-gw-${process.pid}`)
+    gitq('worktree', 'add', '-q', '--detach', gw, baseSha)
+    fs.writeFileSync(path.join(root, '.astraler/state/dispatch-record.json'), JSON.stringify({ 'AB-6': lane('p6', 'builder/AB-6', full) }))
+    const notesOf = async (command) => { const r = await fire('tool.call', { tool: 'Bash', command }, async () => ({})); return /AB-6 merged owing a QA walk/.test((r?.context ?? []).map(String).join('\n')) ? 'note' : 'quiet' }
+    const out = [await notesOf(`cd ${gw} && git merge --no-ff ${ab6Sha} -m gate`), await notesOf(`git -C ${gw} merge --no-ff ${ab6Sha} -m gate`), await notesOf(`git merge-tree ${baseSha} ${ab6Sha}`), await notesOf(`git merge --no-ff ${ab6Sha} -m base`)].join(',')
+    gitq('worktree', 'remove', '--force', gw)
+    return out
+  })()
   gitq('branch', '-q', '-D', 'builder/AB-6'); gitq('branch', '-q', '-D', 'builder/AB-7'); gitq('clean', '-fdq', '--', 'feat.js', 'feat.test.js', 'live.js')
   // 5.0.9 — a lane whose last turn died reads `dead`, red, with the error's first line; its bell
   // says redispatch on the first line; a launch whose argv repeats the executable is refused
@@ -3058,7 +3085,9 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
   // 6.1.13 — the write-back is owed once the work is on origin's base, not at the local merge
   // (nizzy 2026-11-13: 65 notes and 2 briefs refused while merges waited on their gate, the merge
   // undone twice to get a brief out). A merged, unstamped ticket: local only, the prompt carries
-  // no note and a brief goes; the merge's own result still names it; on origin, both refuse.
+  // no note and a brief goes; on origin, both refuse. 7.0.5: the merge's own result no longer names
+  // the ticket it just brought in (nizzy 11-26..28: 131 such notes on 77 tickets, all 77 stamped
+  // afterwards; the push guard and the brief check hold it), and a ticket merged earlier still is.
   const owedWhen = await (async () => {
     const recFile = path.join(root, '.astraler/state/dispatch-record.json'); const keep = fs.readFileSync(recFile, 'utf8')
     const cur = gitq('rev-parse', '--abbrev-ref', 'HEAD').stdout.trim(); const start = gitq('rev-parse', 'HEAD').stdout.trim()
@@ -3069,7 +3098,11 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
     const noteOf = async () => { const r = await fire('prompt.submit', { text: 'hello', origin: { kind: 'composer' } }, async ev => ev); return /AB-30 reached the base/.test(JSON.stringify(r?.context ?? [])) }
     const briefOf = async () => { const r = await fire('session.send', { to: 'builder-ab-31', text: '/astra-implement-with-tdd AB-31\nQA: none — no surface', origin: { kind: 'model' } }, async () => ({ isDelivered: true })); return /AB-30 reached the base/.test(String(r?.reason ?? '')) }
     const mergeNote = await fire('tool.call', { tool: 'Bash', command: 'git merge --no-ff builder/AB-30 -m x' }, async () => ({}))
-    const out = { localNote: await noteOf(), localBriefRefused: await briefOf(), mergeResult: /AB-30 reached the base[\s\S]*Gate the merge first/.test(JSON.stringify(mergeNote?.context ?? [])) }
+    // a later merge of another branch still names AB-30, merged before it and still unstamped
+    gitq('checkout', '-q', '-b', 'side/AB-30y'); gitq('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'side'); gitq('checkout', '-q', cur)
+    const laterNote = await fire('tool.call', { tool: 'Bash', command: 'git merge --no-ff side/AB-30y -m y' }, async () => ({}))
+    gitq('branch', '-q', '-D', 'side/AB-30y')
+    const out = { localNote: await noteOf(), localBriefRefused: await briefOf(), mergeResult: /AB-30 reached the base/.test(JSON.stringify(mergeNote?.context ?? [])), laterMerge: /AB-30 reached the base[\s\S]*Gate the merge first/.test(JSON.stringify(laterNote?.context ?? [])) }
     gitq('update-ref', `refs/remotes/origin/${cur}`, 'HEAD')
     Object.assign(out, { pushedNote: await noteOf(), pushedBriefRefused: await briefOf() })
     gitq('reset', '-q', '--hard', start); gitq('branch', '-q', '-D', 'builder/AB-30'); gitq('update-ref', '-d', `refs/remotes/origin/${cur}`); gitq('symbolic-ref', '-d', 'refs/remotes/origin/HEAD')
@@ -3228,7 +3261,7 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
   const deployNewMerge = r2d?.deny && /1 merge\(s\) since the last integration round/.test(String(r2d.deny)) && /Merge deploy-side two/.test(String(r2d.deny)) ? 'deny:named' : 'wrong'
   fs.unlinkSync(deployPlug); gd('branch', '-q', '-D', 'deploy-side')
   const deployGate = [deployNoPlug, deployNoRound, deployAfterRound, deployOther, deployNewMerge].join(',')
-  console.log(JSON.stringify({ deployGate, owedWhen, agentBuilder, agentPlugin, agentExplore, agentDev, agentPr, orcaInHerdr, orcaDocInHerdr, deadRow, deadBell, launchDoubled, launchPlain, kind, shaper, afterSend, afterAck, afterRetire, stubBells, stubLeft, deadTurnBellHeld, deadTurnBellRerung, deadTurnNoDouble, staleBells, staleRow, ownerBells, herdrClaim, subagentHeld, heldCleared, latestChip, mergeGap, mergeFull, mergeUi, mergeEmpty, mergeTddByBranch, mergeTddNoTest, prGate, armOffDispatcher, armOffIntegration, mergeByShaLiveGapped, mergeByShaLiveFull, briefNoQa, briefUiNoSections, briefUiStd, briefUiSections, briefNoUi, briefUpgrade, briefAdvisor, closeRefusal, roleWritten, briefOverTarget, briefUnderTarget, briefToRegistered, log }))
+  console.log(JSON.stringify({ deployGate, owedWhen, agentBuilder, agentPlugin, agentExplore, agentDev, agentPr, orcaInHerdr, orcaDocInHerdr, deadRow, deadBell, launchDoubled, launchPlain, kind, shaper, afterSend, afterAck, afterRetire, stubBells, stubLeft, deadTurnBellHeld, deadTurnBellRerung, deadTurnNoDouble, staleBells, staleRow, ownerBells, herdrClaim, subagentHeld, heldCleared, latestChip, mergeGap, mergeFull, mergeUi, mergeEmpty, mergeTddByBranch, mergeTddNoTest, prGate, armOffDispatcher, armOffIntegration, mergeByShaLiveGapped, mergeByShaLiveFull, elsewhere, briefNoQa, briefUiNoSections, briefUiStd, briefUiSections, briefNoUi, briefUpgrade, briefAdvisor, closeRefusal, roleWritten, briefOverTarget, briefUnderTarget, briefToRegistered, log }))
 })().catch(e => { console.error(e); process.exit(2) })
 DRVEOS
   mod_drive() {  # $1 mod dir → prints {afterSend, afterAck, afterRetire}
@@ -3284,6 +3317,11 @@ DRVEOS
   fi
   # 5.0.9 — the merged ticket is the merge's argument (one project, 2026-10-31: a merge by sha
   # whose message routed a finding to a live lane noted that lane "merged owing a QA walk")
+  if says "$out" '"elsewhere":"quiet,quiet,quiet,note"'; then
+    ok "a merge into another checkout (cd <gate> && git merge, git -C <gate> merge) and git merge-tree carry no merged-owing note; a base merge still does (7.0.5)"
+  else
+    bad "merge outside the base (7.0.5)" "$(printf '%s' "$out" | grep -o '"elsewhere":"[^"]*"' | head -1)"
+  fi
   if says "$out" '"mergeByShaLiveGapped":"pass:ran:AB-6:-"' && says "$out" '"mergeByShaLiveFull":"pass:ran:AB-6:-"'; then
     ok "a merge by sha names the lane whose branch carries that commit: the live lane its message cites is neither noted as merged nor, with a gapped record, able to refuse the merge (5.0.9)"
   else
@@ -3292,8 +3330,8 @@ DRVEOS
   # 5.0.9 — a dead lane (one project, 2026-10-30: three panes lost auth together, the owner found
   # out 36 h later) reads red on the board and its bell says redispatch; the launch guard refuses
   # an argv that repeats the executable --kind supplies (same project, 2026-11-01, one launch)
-  if says "$out" '"owedWhen":{"localNote":false,"localBriefRefused":false,"mergeResult":true,"pushedNote":true,"pushedBriefRefused":true}'; then
-    ok "the tracker write-back is owed once the work is on origin's base (6.1.13): a local merge waiting on its gate puts no note on the prompt and refuses no brief, the merge's own result names it, and on origin both refuse"
+  if says "$out" '"owedWhen":{"localNote":false,"localBriefRefused":false,"mergeResult":false,"laterMerge":true,"pushedNote":true,"pushedBriefRefused":true}'; then
+    ok "the tracker write-back is owed once the work is on origin's base (6.1.13): a local merge waiting on its gate puts no note on the prompt and refuses no brief, its own result does not name the ticket it brought in (7.0.5) while a later merge does, and on origin both refuse"
   else
     bad "mod owed write-back" "$(printf '%s' "$out" | grep -o '"owedWhen":{[^}]*}')"
   fi
@@ -3366,6 +3404,11 @@ EOS
     ok "agent sends (5.0.7/5.0.8): a bare ref of the pane's own LIVE fork goes to it by name; a finished own agent takes no message by ref, name or id; a bare ref no agent carries is refused; none is readdressed to the dispatcher"
   else
     bad "agent sends (5.0.8)" "$(printf '%s' "$out" | grep -o '"sendToBareRef":"[^"]*","sendToDoneRef":"[^"]*","sendToDoneName":"[^"]*","sendToDoneId":"[^"]*","sendToUnknownRef":"[^"]*"' | head -1)"
+  fi
+  if says "$out" '"heldWake":"0:0:true:true"'; then
+    ok "a held TURN-END wakes its pane once every agent it waited on has finished, after two ticks at 0, once (7.0.5)"
+  else
+    bad "held TURN-END wake (7.0.5)" "$(printf '%s' "$out" | grep -o '"heldWake":"[^"]*"' | head -1)"
   fi
   if says "$out" '"skillByTool":"true:1"'; then
     ok "a Skill call is recorded from the tool call when the engine withholds skill.prompt, and once when both fire (7.0.4)"
