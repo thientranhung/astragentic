@@ -91,6 +91,27 @@ function skillsLog(entry: Entry): Array<{ skill: string; at: number }> {
   const log = entry?.skills_log
   return Array.isArray(log) ? log.filter(x => x && typeof x.skill === 'string' && typeof x.at === 'number') : []
 }
+// One Skill call on the record: `skills_run` keeps the first, `skills_last` the latest, `skills_log`
+// the order. Called from skill.prompt and, when the engine withholds that event, from the Skill
+// tool call (7.0.4).
+async function recordSkillCall($: any, at: string, key: string, skill: string, ev: any): Promise<void> {
+  const entry = ((await readRecord($, at)) ?? {})[key] ?? {}
+  const prior = entry.skills_run ?? {}
+  const now = await $.clock.now()
+  const patch: Entry = { skills_last: { ...(entry.skills_last ?? {}), [skill]: now } }
+  patch.skills_log = [...skillsLog(entry), { skill, at: now }].slice(-400)
+  if (!(skill in prior)) {
+    // Where the skill came from, beside when it ran (Claude Code 2.1.299 carries source,
+    // plugin and path on the event). A field audit counted a skill at 0 because the pane
+    // had read its SKILL.md instead of calling it; the source column tells those apart.
+    const from = [ev?.source, ev?.pluginName, ev?.path].filter(Boolean).join(':')
+    const sources = { ...(entry.skills_source ?? {}), ...(from ? { [skill]: from } : {}) }
+    patch.skills_run = { ...prior, [skill]: now }; patch.skills_source = sources
+  }
+  await patchRecord($, at, key, patch)
+  await refreshFlow($, at, key)
+}
+
 // The test-run log `scripts/hook-test-run.py` (PostToolUse) writes: `<ms>\t<status>\t<cmd>` per
 // test command, one file per git toplevel under /tmp/harness-test-runs/. A RED run is a
 // non-zero status after `since`.
@@ -1722,32 +1743,39 @@ export const register: Register = on => {
   // Writes are chained: two skills expanding in one turn (a fork's beside the Builder's) would
   // otherwise read the same map and the second write would erase the first (found by the
   // 2.18.0 gate).
+  // 7.0.4: the same record is also written from the Skill tool call, because the engine can withhold
+  // `skill.prompt` from this mod. On an account in a Team or Enterprise organization Claude Code
+  // seats its built-in cc-plugin-sec-default outermost and it keeps prompt events from
+  // user-installed plugins ("its skill.prompt hook was skipped"): one downstream project,
+  // 2026-11-28, Orca Builders TRA-1731 and TRA-1739 recorded skills_run {} while their transcripts
+  // held the Skill calls; 69 skill.prompt skips in two days, tool.call unaffected. A call that
+  // reaches skill.prompt is recorded there and not twice.
   let skillWrites: Promise<void> = Promise.resolve()
+  const skillCallsInFlight = new Map<string, { prompted: boolean }>()
   on('skill.prompt', async ($, e, next) => {
-    if (me && me.role !== 'resident' && root) {
+    const call = skillCallsInFlight.get(e.skill)
+    if (call) call.prompted = true
+    if (me && me.role !== 'resident' && root && e.skill) {
       const { key } = me
       const at = root
-      skillWrites = skillWrites.then(async () => {
-        const entry = ((await readRecord($, at)) ?? {})[key] ?? {}
-        const prior = entry.skills_run ?? {}
-        const now = await $.clock.now()
-        const patch: Entry = { skills_last: { ...(entry.skills_last ?? {}), [e.skill]: now } }
-        patch.skills_log = [...skillsLog(entry), { skill: e.skill, at: now }].slice(-400)
-        if (!(e.skill in prior)) {
-          // Where the skill came from, beside when it ran (Claude Code 2.1.299 carries source,
-          // plugin and path on the event). A field audit counted a skill at 0 because the pane
-          // had read its SKILL.md instead of calling it; the source column tells those apart.
-          const ev: any = e
-          const from = [ev.source, ev.pluginName, ev.path].filter(Boolean).join(':')
-          const sources = { ...(entry.skills_source ?? {}), ...(from ? { [e.skill]: from } : {}) }
-          patch.skills_run = { ...prior, [e.skill]: now }; patch.skills_source = sources
-        }
-        await patchRecord($, at, key, patch)
-        await refreshFlow($, at, key)
-      }).catch(() => {})
+      skillWrites = skillWrites.then(() => recordSkillCall($, at, key, e.skill, e)).catch(() => {})
       await skillWrites
     }
     return next(e)
+  })
+  on('tool.call', { tool: 'Skill' }, async ($, e: any, next) => {
+    const skill = String(e.skill ?? '').replace(/^\//, '')
+    const call = { prompted: false }
+    if (skill) skillCallsInFlight.set(skill, call)
+    let res: any
+    try { res = await next(e) } finally { if (skillCallsInFlight.get(skill) === call) skillCallsInFlight.delete(skill) }
+    if (!res?.deny && !call.prompted && skill && me && me.role !== 'resident' && root) {
+      const { key } = me
+      const at = root
+      skillWrites = skillWrites.then(() => recordSkillCall($, at, key, skill, { source: 'tool.call' })).catch(() => {})
+      await skillWrites
+    }
+    return res
   })
 
   on('turn.complete', async ($, e, next) => {

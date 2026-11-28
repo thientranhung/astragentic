@@ -1,3 +1,22 @@
+# Astragentic 7.0.4
+
+One blocking field fix from nizzy after 7.0.3, on the owner's word (2026-11-29). Row 56 in
+`docs/audit/2026-11-27-700-field-incidents.md`.
+
+| fix | số đo | nguồn |
+|---|---|---|
+| A dispatched pane's Skill call is recorded from the Skill tool call as well as from `skill.prompt`, once when both fire. On a Claude account in a Team or Enterprise organization, Claude Code's built-in cc-plugin-sec-default runs first and keeps `skill.prompt` from user-installed plugins, so `skills_run` stayed empty and the merge gate refused lanes whose steps had run | nizzy Orca Builders TRA-1731, TRA-1739: `skills_run` `{}`; 204 "hook was skipped" notices from 2026-11-28 09:22Z, none before. Planted `skillByTool` in the dispatch mod section ("a brief sent to name [ref]"): 7.0.3 `false:1`, 7.0.4 `true:1` | row 56 |
+
+By hand downstream:
+- Upgrade, then restart each dispatched Claude pane: a pane loads the mod from its own worktree, so
+  a Builder whose worktree forked before the upgrade needs a base merge first.
+- A lane whose steps ran under 7.0.3 on such an account has no record of them. Re-run the missing
+  steps in a 7.0.4 pane, or the owner rules on that merge himself. Do not write `skills_run` by hand.
+
+Not covered: `prompt.compose` and `prompt.attachment` are fenced the same way, so the sections the mod
+adds to a pane's prompt (the brief's REVIEW and flow lines, the compaction note) do not reach the
+model on such an account: `chưa đo` what that changes in a lane. The Codex lane has no such plugin.
+
 # Astragentic 7.0.3
 
 Two field fixes from nizzy after 7.0.2, on the owner's word (2026-11-28). Rows 53–54 in

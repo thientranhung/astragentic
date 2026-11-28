@@ -2645,6 +2645,16 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
     const bandTie = await band()
     liveAgents = []
     // 7.0.0: a Builder briefed under the PR gate does not review its own change: astra-review is refused
+    // 7.0.4 — the engine can withhold skill.prompt from this mod (Team/Enterprise account: the built-in
+    // cc-plugin-sec-default runs outermost); the Skill tool call still records the step, and a call
+    // that does reach skill.prompt is logged once, not twice (one downstream project, 2026-11-28: Orca Builders read skills_run {})
+    const skillByTool = await (async () => {
+      await fire('tool.call', { tool: 'Skill', skill: 'zz-withheld' }, async () => ({}))
+      const held = typeof rec()['AB-5']?.skills_run?.['zz-withheld'] === 'number'
+      await fire('tool.call', { tool: 'Skill', skill: 'zz-both' }, async () => { await fire('skill.prompt', { skill: 'zz-both' }, async () => ({})); return {} })
+      const once = (rec()['AB-5']?.skills_log ?? []).filter(x => x.skill === 'zz-both').length
+      return `${held}:${once}`
+    })()
     const reviewInBuilder = await (async () => { let ran = false; const r = await fire('tool.call', { tool: 'Skill', skill: 'astra-review' }, async () => { ran = true; return {} }); const c = await fire('tool.call', { tool: 'Skill', skill: 'code-review' }, async () => ({})); return `${r?.deny ? 'deny' : 'pass'}:${ran ? 'ran' : 'held'}:builtin-${c?.deny ? 'deny' : 'pass'}` })()
     // the switch both ways: with the plug a brief stamps the PR gate and the prompt says so; without
     // it the next brief clears the stamp (the record is patched, so null must be written), the
@@ -2831,7 +2841,7 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
     await fire('turn.complete', { reason: 'answer', answer: 'suite green, handing back', turnId: 'bg5' }, async () => ({}))
     const bgMidTurn = recB().waiting_on === null
     const bgShell = `${bgHeld}:${bgReleased}:${bgMidTurn}`
-    console.log(JSON.stringify({ parkedHeld, parkedWakeDropped, parkedSent, parkedLine, parkedUnavailable, deadRecorded, deadNotified, deadCleared, quick, tddOrder, registered, paneHeld, paneCleared, sendToFork, sendToForkById, sendToRole, bandRead, armOffSection, refusedListed, refusedOther, refusedWhy, compacted, commitNoTest, commitWithTest, commitBackslashAdd, commitDeletedTest, commitLaterDeletedTest, commitPathLimited, commitAllDeleted, commitAddThenCommit, commitRmThenCommit, commitRestageDeleted, commitDashMAttached, commitScopedAddAll, commitPathRestored, commitAfterMv, mvNotReplayed, commitTwice, commitDashCSrc, commitAmendOnly, commitRmAddAll, rmNotReplayed, commitPathspecFile, commitRepeatedC, commitDotUntracked, commitDotStaged, commitSkippedAdd, commitRmNoCached, fileSurvived, commitOrAdd, commitEchoAdd, commitRmAbsent, commitSubstQuoted, testStillStaged, commitWorkTree, commitConfigOpt, commitSubstApos, commitBacktickDouble, commitSubstLiteral, commitConfigEnv, commitCommentedAdd, commitAbbrevOpt, commitMessageEq, commitRedirect, commitFdDup, ampNamed, commitHeredocMsg, commitHeredocOpen, commitHeredocExtra, commitHeredocBare, substFixNamed, noScratchLeft, wakeup, wakeupStop, armOpenNamed, bypassHint, sendToBareRef, sendToDoneRef, sendToDoneName, sendToDoneId, sendToUnknownRef, bandText, log , tabsNamed, subSend, bgShell, reviewInBuilder, gateSwitch}))
+    console.log(JSON.stringify({ parkedHeld, parkedWakeDropped, parkedSent, parkedLine, parkedUnavailable, deadRecorded, deadNotified, deadCleared, quick, tddOrder, registered, paneHeld, paneCleared, sendToFork, sendToForkById, sendToRole, bandRead, armOffSection, refusedListed, refusedOther, refusedWhy, compacted, commitNoTest, commitWithTest, commitBackslashAdd, commitDeletedTest, commitLaterDeletedTest, commitPathLimited, commitAllDeleted, commitAddThenCommit, commitRmThenCommit, commitRestageDeleted, commitDashMAttached, commitScopedAddAll, commitPathRestored, commitAfterMv, mvNotReplayed, commitTwice, commitDashCSrc, commitAmendOnly, commitRmAddAll, rmNotReplayed, commitPathspecFile, commitRepeatedC, commitDotUntracked, commitDotStaged, commitSkippedAdd, commitRmNoCached, fileSurvived, commitOrAdd, commitEchoAdd, commitRmAbsent, commitSubstQuoted, testStillStaged, commitWorkTree, commitConfigOpt, commitSubstApos, commitBacktickDouble, commitSubstLiteral, commitConfigEnv, commitCommentedAdd, commitAbbrevOpt, commitMessageEq, commitRedirect, commitFdDup, ampNamed, commitHeredocMsg, commitHeredocOpen, commitHeredocExtra, commitHeredocBare, substFixNamed, noScratchLeft, wakeup, wakeupStop, armOpenNamed, bypassHint, sendToBareRef, sendToDoneRef, sendToDoneName, sendToDoneId, sendToUnknownRef, bandText, log , tabsNamed, subSend, bgShell, reviewInBuilder, gateSwitch, skillByTool}))
     return
   }
   await fire('session.start', {}, async () => ({}))
@@ -3356,6 +3366,11 @@ EOS
     ok "agent sends (5.0.7/5.0.8): a bare ref of the pane's own LIVE fork goes to it by name; a finished own agent takes no message by ref, name or id; a bare ref no agent carries is refused; none is readdressed to the dispatcher"
   else
     bad "agent sends (5.0.8)" "$(printf '%s' "$out" | grep -o '"sendToBareRef":"[^"]*","sendToDoneRef":"[^"]*","sendToDoneName":"[^"]*","sendToDoneId":"[^"]*","sendToUnknownRef":"[^"]*"' | head -1)"
+  fi
+  if says "$out" '"skillByTool":"true:1"'; then
+    ok "a Skill call is recorded from the tool call when the engine withholds skill.prompt, and once when both fire (7.0.4)"
+  else
+    bad "skill recorded without skill.prompt (7.0.4)" "$(printf '%s' "$out" | grep -o '"skillByTool":"[^"]*"' | head -1)"
   fi
   if says "$out" '"reviewInBuilder":"deny:held:builtin-pass"'; then
     ok "a Builder briefed under the PR gate is refused astra-review: the review is the PR Reviewer's (7.0.0)"
