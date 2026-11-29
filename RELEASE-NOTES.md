@@ -1,3 +1,28 @@
+# Astragentic 7.0.6
+
+Field fixes from nizzy's BA pane and from the 7.0.5 field scan (2026-11-29), on the owner's word.
+Rows 58, 58b and 59 in `docs/audit/2026-11-27-700-field-incidents.md`. Carries 7.0.5.
+
+| fix | số đo | nguồn |
+|---|---|---|
+| A project's role overlay (`.astraler/project/overlays/<role>.md`) reaches the pane through a SessionStart hook, `scripts/hook-role-overlay.py`, at startup, clear and compact. The mod no longer adds the file itself, so an account where both run reads it once | On a Team or Enterprise Claude account the built-in `cc-plugin-sec-default` skips the mod's `prompt.compose`: the runtime's notice in 23 nizzy sessions after 7.0.5 (11 QA, 10 Builder, 2 Quick, 1 BA, 1 Thomas), 60 before. Settings hooks run on that account (the git guard refused BA commands there the same day). Planted: a hook that ignores `ASTRA_DISPATCH` hands QA the Thomas overlay and the case names it | row 59 |
+| The read-only guard (BA, PR Reviewer) matches git subcommands, not words: `merge-base`, `merge-tree`, `worktree list`, `stash list/show`, `tag -l/--contains` pass; `git merge`, `stash push`, `tag v1` are still refused | nizzy BA panes: 3 refusals of `git merge-base` (11-29), 3 of `git worktree list` (11-12, 11-28), each killing the script it sat in. Planted: the 7.0.5 guard denies merge-base and worktree list, 7.0.6 allows them, `git merge --no-ff` denied on both | row 58 |
+| QA Safety b names the standing grant: a project may authorize mutations per venue (local, staging, production) in `overlays/qa.md`, with the operations and the condition that ends it; outside it the non-mutating default holds. Consent to drive a live session (a) stays per run | Every nizzy staging and production walk since 11-21 ran "Authorized mutations: NONE"; the last write-chain walk (11-24, local) ended FAIL at P0 | row 58b |
+
+By hand downstream:
+- Upgrade; the installer merges the new SessionStart entry into `.claude/settings.json`. Start
+  each pane afresh (a resumed pane does not get the overlay again; it already has it, or, on a
+  Team account before 7.0.6, it never had it: restart those).
+- A project that wants standing QA authorization writes it in `overlays/qa.md` on the owner's word.
+
+Not covered: the mod's other `prompt.compose` sections (ARM or Claude lens off, `KIND: quick`,
+`REVIEW: pr`, the dispatcher's address) still do not reach a pane on a Team account: their effect
+is `chưa đo`. `prompt.attachment` is skipped there too, so a background job that ends mid-turn
+leaves the held-wake count until the next turn start (`chưa đo` how often). A live canary that the
+model lacked the overlay text was not run; the evidence is the runtime's own notice. The Codex lane
+has no read-only role guard and no overlay hook; its QA reads `overlays/qa.md` itself. The walk
+coverage ledger (row 58c) stays in nizzy until a release cycle measures it.
+
 # Astragentic 7.0.5
 
 Field fixes from nizzy's report after ~16 merges on 7.0.3 (items 2–8), measured on its

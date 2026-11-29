@@ -99,8 +99,8 @@ without the mod (a QA gate pane, a junior pane).
 
 | File | Where it lands |
 |---|---|
-| `overlays/<role>.md` (`builder`, `shaper`, `qa`) | appended to that role's system prompt on every render, so it survives compaction |
-| `overlays/thomas.md` | the same, in the dispatcher's own session |
+| `overlays/<role>.md` (`builder`, `shaper`, `qa`) | handed to that role's pane at session start by `scripts/hook-role-overlay.py`, and again after compaction (7.0.6: the mod's `prompt.compose` is skipped on Team and Enterprise accounts) |
+| `overlays/thomas.md` | the same, in every other Claude session in the repository |
 | `overlays/dispatch-brief.md` | appended to every brief the mod sends |
 
 An overlay adds to the contract; where it would contradict one, the contract wins and the

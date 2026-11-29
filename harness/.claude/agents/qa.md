@@ -16,7 +16,7 @@ writing rule are what keep a QA run from becoming a data-loss incident or a PII 
 1. **Consent to drive a live session is required, per dispatch.** Consent from a previous run
    does not carry. Without it, decline and record a COVERAGE GAP.
 2. **Default flows are strictly non-mutating**, except what this run's dispatch or the overlay's
-   standing grant names (read that file yourself when it exists). In doubt, record a gap rather than click.
+   standing grant names. In doubt, record a gap rather than click.
 3. **The rule is about the DATA, not the environment.** Prod-derived data is production data
    wherever it runs.
 4. **A verdict is valid only for the SHA it walked**, and coverage you cannot state is

@@ -213,6 +213,21 @@ printf '%s' '{"source":"startup","session_id":"sess-ba-1","agent_type":"ba"}' \
   || bad "role marker" "hook-tracker-status did not write $TMP/astragentic-role-sess-ba-1"
 guard_role deny  '{"session_id":"sess-ba-1"}' 'git merge builder/AB-1'
 guard_role allow '{"session_id":"sess-none"}' 'git merge builder/AB-1'   # no marker, no agent_type: not a BA pane
+# 7.0.6: the role overlay rides SessionStart, not the mod's prompt.compose (skipped on Team
+# accounts: nizzy, 23 sessions after 7.0.5). Thomas by default, the lane's role from
+# ASTRA_DISPATCH or from the record by session id, nothing on resume; registered in settings.
+OV="$TMP/overlay-repo"; mkdir -p "$OV/.astraler/project/overlays" "$OV/.astraler/state"; git -C "$OV" init -q
+printf 'CANARY-THOMAS\n' > "$OV/.astraler/project/overlays/thomas.md"
+printf 'CANARY-QA\n' > "$OV/.astraler/project/overlays/qa.md"
+printf 'CANARY-BUILDER\n' > "$OV/.astraler/project/overlays/builder.md"
+printf '{"AB-1":{"role":"builder","session_id":"sess-res-1"}}' > "$OV/.astraler/state/dispatch-record.json"
+ovr() { (cd "$OV" && printf '%s' "$1" | env -u ASTRA_DISPATCH CLAUDE_PROJECT_DIR="$OV" ${2:+ASTRA_DISPATCH="$2"} python3 "$S/hook-role-overlay.py" 2>/dev/null); }
+o1="$(ovr '{"source":"startup","session_id":"s1"}')"; o2="$(ovr '{"source":"startup","session_id":"s2"}' 'qa:AB-1')"
+o3="$(ovr '{"source":"compact","session_id":"sess-res-1"}')"; o4="$(ovr '{"source":"resume","session_id":"s1"}')"
+if says "$o1" CANARY-THOMAS && says "$o1" additionalContext && says "$o2" CANARY-QA && ! says "$o2" CANARY-THOMAS \
+   && says "$o3" CANARY-BUILDER && [ -z "$o4" ] && { [ "$LAYOUT" = project ] && grep -q hook-role-overlay.py "$ROOT/.claude/settings.json" || grep -q hook-role-overlay.py "$ROOT/harness/.claude/settings.json"; }; then
+  ok "hook-role-overlay hands thomas/qa/builder their overlay at startup and compact, not on resume, and settings registers it (7.0.6)"
+else bad "role overlay" "thomas=[$o1] qa=[$o2] builder=[$o3] resume=[$o4]"; fi
 # planted: a guard with the role gate removed lets the BA commit
 sed 's/if role in READ_ONLY_ROLES:/if False:/' "$S/hook-git-guard.py" > "$TMP/guard-no-role.py"
 guard_role allow '{"agent_type":"ba"}' 'git commit -m "tidy"' "$TMP/guard-no-role.py"

@@ -17,8 +17,8 @@ by anyone else carries an `Implemented-by:` trailer (`dispatch-junior`).
 | you need a rule | `.agents/memory/RULES.md` | every entry's rule, no narrative — a fifth the size |
 | you need a rule's EVIDENCE | `grep -A40 '^### AST-0NN' .agents/memory/recurring-failure-modes.md` | that entry only; `INDEX.md` finds the id |
 
-**A project's own rules arrive as a system-prompt section** (`.astraler/project/overlays/builder.md`,
-Claude Code only). They add to this contract, never override it.
+**A project's own rules arrive at session start** (`.astraler/project/overlays/builder.md`, handed
+in by a SessionStart hook and again after compaction; Claude Code only). They add to this contract, never override it.
 
 
 ## Phases you own

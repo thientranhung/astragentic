@@ -40,6 +40,15 @@
             "command": "d=\"${CLAUDE_PROJECT_DIR:-$PWD}\"; s=\"$d/scripts/hook-tracker-status.py\"; [ -f \"$s\" ] || s=\"$d/harness/scripts/hook-tracker-status.py\"; if [ -f \"$s\" ]; then if python3 -c 'import sys; open(sys.argv[1], \"rb\").read(1)' \"$s\" 2>/dev/null; then exec python3 \"$s\"; else echo \"hook-tracker-status: python3 cannot open $s ([Errno 1], macOS TCC or a sandbox); running it from a shell read\" >&2; exec python3 -c \"$(cat \"$s\")\"; fi; else cat >/dev/null; echo \"hook-tracker-status: NOT FOUND under $d — tracker counts are not injected at session start\" >&2; L=\"${HARNESS_HOOK_LOG:-$HOME/.local/state/astragentic/harness-hook-events.log}\"; mkdir -p \"${L%/*}\" 2>/dev/null; echo \"$(date -u +%FT%TZ) hook-tracker-status MISSING under $d\" >> \"$L\"; fi"
           }
         ]
+      },
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "d=\"${CLAUDE_PROJECT_DIR:-$PWD}\"; s=\"$d/scripts/hook-role-overlay.py\"; [ -f \"$s\" ] || s=\"$d/harness/scripts/hook-role-overlay.py\"; if [ -f \"$s\" ]; then if python3 -c 'import sys; open(sys.argv[1], \"rb\").read(1)' \"$s\" 2>/dev/null; then exec python3 \"$s\"; else echo \"hook-role-overlay: python3 cannot open $s ([Errno 1], macOS TCC or a sandbox); running it from a shell read\" >&2; exec python3 -c \"$(cat \"$s\")\"; fi; else cat >/dev/null; echo \"hook-role-overlay: NOT FOUND under $d — the role overlay is not handed to this session\" >&2; L=\"${HARNESS_HOOK_LOG:-$HOME/.local/state/astragentic/harness-hook-events.log}\"; mkdir -p \"${L%/*}\" 2>/dev/null; echo \"$(date -u +%FT%TZ) hook-role-overlay MISSING under $d\" >> \"$L\"; fi"
+          }
+        ]
       }
     ],
     "SubagentStop": [

@@ -1619,7 +1619,10 @@ export const register: Register = on => {
     const res = await next(e)
     if (!root) return res
     if (strayNote) return { sections: [...res.sections, { id: 'astragentic-dispatch:overlay', text: `STOP — ${strayNote}`, scope: 'session' as const }] }
-    let text = await overlay($, root, me?.role ?? 'thomas')
+    // 7.0.6: the overlay file itself rides the SessionStart hook (scripts/hook-role-overlay.py):
+    // on a Team or Enterprise account this hook is skipped (nizzy, 23 sessions after 7.0.5), and
+    // where it runs the file would arrive twice. The sections below are built from the record.
+    let text = ''
     const off = await armOff($, root)
     const scope = me ? ARM_SCOPE_BY_ROLE[me.role] : undefined
     if (me && scope && off.has(scope)) {
