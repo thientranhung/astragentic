@@ -154,9 +154,16 @@ DISPATCH = (r"\bherdr\s+(?:agent\s+start|pane\s+run|command\s+run)\b"
 # 7.0.0: the PR Reviewer judges a Builder's PR and never writes the repository; `gh pr review`
 # and `gh pr comment` (its verdict and its findings) are not in the forbidden list below.
 READ_ONLY_ROLES = {"ba", "pr-reviewer"}
+# 7.0.6: the words are matched as subcommands, not as text. A nizzy BA pane was refused
+# `git merge-base --is-ancestor` (3 times, 2026-11-29) and `git worktree list` (3 times,
+# 11-12..28), each refusal killing the whole script it sat in; the dev gate already read them
+# as queries (5.x). `merge-tree`, `stash list|show`, `worktree list` and `tag -l|--contains`
+# write nothing.
 READ_ONLY_FORBIDDEN = re.compile(
-    GIT_PRE + r"(?:commit|push|merge|rebase|cherry-pick|revert|am|apply|stash|worktree|"
-    r"reset|checkout\s+-b|switch\s+-c|branch\s+-[dDm]|tag)\b"
+    GIT_PRE + r"(?:commit|push|merge(?![\w-])|rebase|cherry-pick|revert|am|apply|"
+    r"stash(?!\s+(?:list|show)\b)|worktree(?!\s+list\b)|"
+    r"reset|checkout\s+-b|switch\s+-c|branch\s+-[dDm]|"
+    r"tag(?!\s+(?:-l|--list|--contains|--no-contains|--points-at|--merged|--no-merged)\b))\b"
     r"|\bgh\s+pr\s+(?:create|merge|close|edit|ready)\b"
     r"|\bticket-done\.sh\b"
     r"|" + DISPATCH)
@@ -180,7 +187,7 @@ QUICK_FORBIDDEN = re.compile(
     r"|" + GIT_PRE + r"reset\s+(?:-[^\s]+\s+)*--hard\b"
     r"|" + GIT_PRE + r"push\b[^\n;&|]*(?:\s--force\b|\s-f\b|\s--force-with-lease\b|\s--delete\b|\s-d\b|\s--mirror\b)"
     r"|--no-verify\b")
-QUICK_UNREADABLE = re.compile(r"\bgit\s+(?:-[^\s]+\s+)*(?:commit|merge|push|worktree|checkout|switch|branch|add|rm|mv)\b")
+QUICK_UNREADABLE = re.compile(r"\bgit\s+(?:-[^\s]+\s+)*(?:commit|merge(?![\w-])|push|worktree|checkout|switch|branch|add|rm|mv)\b")
 
 
 def quick_gate(cmd):

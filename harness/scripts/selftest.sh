@@ -196,6 +196,15 @@ guard_role allow '{"agent_type":"ba"}' 'gh issue create --title "AB-9: x" --body
 # 6.1.27: the BA reproduces a defect in its own local stack and scoped tests; no worktree for it
 guard_role allow '{"agent_type":"ba"}' 'cd apps/server && make dev-up DEV_SLUG=ba && go test ./internal/fulfillment/ -run TestRekey'
 guard_role deny  '{"agent_type":"ba"}' 'git worktree add /x/.claude/worktrees/ba HEAD'
+# 7.0.6: queries that only share a word with a write (nizzy BA, 2026-11-29: merge-base refused 3 times)
+guard_role allow '{"agent_type":"ba"}' 'git merge-base --is-ancestor abc123 HEAD'
+guard_role allow '{"agent_type":"ba"}' 'git merge-tree --write-tree main HEAD'
+guard_role allow '{"agent_type":"ba"}' 'git worktree list --porcelain'
+guard_role allow '{"agent_type":"ba"}' 'git stash list'
+guard_role allow '{"agent_type":"ba"}' 'git tag --contains abc123'
+guard_role deny  '{"agent_type":"ba"}' 'git merge --no-ff feat/x'
+guard_role deny  '{"agent_type":"ba"}' 'git stash push -m x'
+guard_role deny  '{"agent_type":"ba"}' 'git tag v1.0'
 guard_role allow '{"agent_type":"builder"}' 'git commit -m "tidy"'    # the gate is the role's, not everyone's
 # the marker path: no agent_type on the call, the SessionStart hook wrote the role for this session
 printf '%s' '{"source":"startup","session_id":"sess-ba-1","agent_type":"ba"}' \
