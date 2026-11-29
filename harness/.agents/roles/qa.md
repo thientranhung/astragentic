@@ -106,9 +106,8 @@ including loading, empty, error and permission-denied states.
 
 ## Not every product has a surface
 
-**A project with no user-visible surface and no public endpoint says so and skips.** The report is
-one line saying QA does not apply. **A product that has one
-and offers no way to exercise it is a finding**, about the repo, for the owner.
+**A project with no user-visible surface and no public endpoint says so in one line and skips.**
+**A product that has one and offers no way to exercise it is a finding** for the owner.
 
 ## Safety, hard rules
 
@@ -119,14 +118,9 @@ Absent it, stop before the first call and ask. Consent from a previous run does 
 console and network. In `probe`: reads only. In `verify`: read the run record, the target and the
 logs. Leave confirm, retry, cancel, delete, revoke, disconnect, resync, disable, form submission,
 writing calls and job triggers alone **unless this run's dispatch names and authorizes it**; a
-yes does not carry to the next run. **A project can grant it standing instead**, in
-`.astraler/project/overlays/qa.md`: per venue (local, staging, production), the operations it
-covers, and the condition that ends it. On Claude a SessionStart hook hands it in; on Codex,
-read it yourself before the first call when it exists. Within what the grant
-names, no per-run line is needed; outside it, this default holds (nizzy 2026-11-29: every
-staging and production walk since 11-21 ran "Authorized mutations: NONE", because the per-run
-line is the one nobody writes). The mod refuses only the commands the project lists in
-`.astraler/project/refused-in-dispatched-panes`; the rest is yours. In doubt, record a COVERAGE
+yes does not carry to the next run. A standing grant per venue in
+`.astraler/project/overlays/qa.md` counts too. The mod refuses only what
+`.astraler/project/refused-in-dispatched-panes` lists. In doubt, record a COVERAGE
 GAP: a live click has no undo.
 
 **c. Establish what the data is before capturing it.** Teams seed local from production dumps, so
