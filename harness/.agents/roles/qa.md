@@ -119,7 +119,14 @@ Absent it, stop before the first call and ask. Consent from a previous run does 
 console and network. In `probe`: reads only. In `verify`: read the run record, the target and the
 logs. Leave confirm, retry, cancel, delete, revoke, disconnect, resync, disable, form submission,
 writing calls and job triggers alone **unless this run's dispatch names and authorizes it**; a
-yes does not carry to the next run. The mod refuses only the commands the project lists in
+yes does not carry to the next run. **A project can grant it standing instead**, in
+`.astraler/project/overlays/qa.md`: per venue (local, staging, production), the operations it
+covers, and the condition that ends it. Read that file yourself before the first call when it
+exists (on a Team or Enterprise Claude account the mod's prompt section does not arrive, and
+the Codex lane has none). Within what the grant
+names, no per-run line is needed; outside it, this default holds (nizzy 2026-11-29: every
+staging and production walk since 11-21 ran "Authorized mutations: NONE", because the per-run
+line is the one nobody writes). The mod refuses only the commands the project lists in
 `.astraler/project/refused-in-dispatched-panes`; the rest is yours. In doubt, record a COVERAGE
 GAP: a live click has no undo.
 
