@@ -2882,7 +2882,7 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
     await fire('tool.call', { tool: 'Monitor', description: 'tail the server log', persistent: true }, async () => ({ result: { taskId: 'mon1', timeoutMs: 0, persistent: true } }))
     await fire('turn.complete', { reason: 'answer', answer: 'waiting for the background run', turnId: 'bg1' }, async () => ({}))
     const bgHeldW = recB().waiting_on
-    const bgHeld = bgHeldW?.n === 1 && bgHeldW?.what?.[0] === 'shell: go test -tags=integration ./... [running]'
+    const bgHeld = bgHeldW?.n === 1 && bgHeldW?.what?.[0] === 'shell bsh1: go test -tags=integration ./... [running]'
     await fire('turn.start', { text: '<task-notification>\n<task-id>bsh1</task-id>\n<status>completed</status>\n</task-notification>', turnId: 'bg2' }, async () => ({}))
     await fire('turn.complete', { reason: 'answer', answer: 'tests green, handing back', turnId: 'bg3' }, async () => ({}))
     const bgReleased = recB().waiting_on === null
@@ -2894,7 +2894,16 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
     await fire('prompt.attachment', { type: 'queued_command', text: '<task-notification>\n<task-id>bsh2</task-id>\n<status>completed</status>\n</task-notification>', origin: 'engine' }, async () => ({}))
     await fire('turn.complete', { reason: 'answer', answer: 'suite green, handing back', turnId: 'bg5' }, async () => ({}))
     const bgMidTurn = recB().waiting_on === null
-    const bgShell = `${bgHeld}:${bgReleased}:${bgMidTurn}`
+    // 7.0.7 — on a Team account the attachment is skipped and the same notice comes as a
+    // prompt.submit with origin task-notification (canary 2026-11-30); it releases the hold too
+    await new Promise(r => setTimeout(r, 300))
+    await fire('turn.start', { text: 'run the parity suite', turnId: 'bg6' }, async () => ({}))
+    await new Promise(r => setTimeout(r, 100))
+    await fire('tool.call', { tool: 'Bash', command: 'pnpm -r test', run_in_background: true }, async () => ({ result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'bsh3' } }))
+    await fire('prompt.submit', { text: '<task-notification>\n<task-id>bsh3</task-id>\n<status>completed</status>\n</task-notification>', origin: { kind: 'task-notification' } }, async () => ({}))
+    await fire('turn.complete', { reason: 'answer', answer: 'parity green, handing back', turnId: 'bg7' }, async () => ({}))
+    const bgSubmit = recB().waiting_on === null
+    const bgShell = `${bgHeld}:${bgReleased}:${bgMidTurn}:${bgSubmit}`
     console.log(JSON.stringify({ parkedHeld, parkedWakeDropped, parkedSent, parkedLine, parkedUnavailable, deadRecorded, deadNotified, deadCleared, quick, tddOrder, registered, paneHeld, paneCleared, sendToFork, sendToForkById, sendToRole, bandRead, armOffSection, refusedListed, refusedOther, refusedWhy, compacted, commitNoTest, commitWithTest, commitBackslashAdd, commitDeletedTest, commitLaterDeletedTest, commitPathLimited, commitAllDeleted, commitAddThenCommit, commitRmThenCommit, commitRestageDeleted, commitDashMAttached, commitScopedAddAll, commitPathRestored, commitAfterMv, mvNotReplayed, commitTwice, commitDashCSrc, commitAmendOnly, commitRmAddAll, rmNotReplayed, commitPathspecFile, commitRepeatedC, commitDotUntracked, commitDotStaged, commitSkippedAdd, commitRmNoCached, fileSurvived, commitOrAdd, commitEchoAdd, commitRmAbsent, commitSubstQuoted, testStillStaged, commitWorkTree, commitConfigOpt, commitSubstApos, commitBacktickDouble, commitSubstLiteral, commitConfigEnv, commitCommentedAdd, commitAbbrevOpt, commitMessageEq, commitRedirect, commitFdDup, ampNamed, commitHeredocMsg, commitHeredocOpen, commitHeredocExtra, commitHeredocBare, substFixNamed, noScratchLeft, wakeup, wakeupStop, armOpenNamed, bypassHint, sendToBareRef, sendToDoneRef, sendToDoneName, sendToDoneId, sendToUnknownRef, bandText, log , tabsNamed, subSend, bgShell, reviewInBuilder, gateSwitch, skillByTool, heldWake}))
     return
   }
@@ -3463,7 +3472,7 @@ EOS
   else
     bad "review-gate plug switch (7.0.0 option B)" "$(printf '%s' "$out" | grep -o '"gateSwitch":"[^"]*"' | head -1)"
   fi
-  if says "$out" '"bgShell":"true:true:true"'; then
+  if says "$out" '"bgShell":"true:true:true:true"'; then
     ok "a backgrounded shell job holds the pane's TURN-END like a live agent; its task-notification turn releases it; a persistent Monitor is not a hold (6.1.24)"
   else
     bad "background shell hold (6.1.24)" "$(printf '%s' "$out" | grep -o '"bgShell":"[^"]*"' | head -1)"

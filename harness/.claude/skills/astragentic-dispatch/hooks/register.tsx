@@ -1845,7 +1845,7 @@ export const register: Register = on => {
     // The record notes what is waited on, the board shows it, and the one TURN-END goes when
     // the first turn ends with nothing live. An aborted or errored turn is sent as it is.
     if (e.reason === 'answer' && me.role !== 'resident') {
-      const live = [...await liveAgents($), ...[...bgShells.values()].map(c => ({ description: `shell: ${c.slice(0, 80)}`, status: 'running' }))]
+      const live = [...await liveAgents($), ...[...bgShells.entries()].map(([id, c]) => ({ description: `shell ${id}: ${c.slice(0, 80)}`, status: 'running' }))]
       if (live.length > 0) {
         if (root) {
           // The status rides with the description (5.0.8): the one held-stale bell nizzy could
@@ -2265,6 +2265,13 @@ export const register: Register = on => {
   })
 
   on('prompt.submit', async ($, e, next) => {
+    // 7.0.7 — a background job that ends mid-turn is also delivered here, origin task-notification:
+    // on a Team or Enterprise account prompt.attachment is skipped, so this was the only sight of it
+    // (canary 2026-11-30 on that account: attachment skipped, prompt.submit carried the <task-id>).
+    // Missed, the shell stayed listed and held the TURN-END: nizzy, 40+ min, 2 hand-backs lost.
+    if ((e as any).origin?.kind === 'task-notification') {
+      for (const m of String(e.text ?? '').matchAll(/<task-id>([^<]+)<\/task-id>/g)) bgShells.delete(m[1].trim())
+    }
     if (me) {
       isNoticeTurn = e.text.startsWith('[Cross-session delivery notice]')
       return next(e)

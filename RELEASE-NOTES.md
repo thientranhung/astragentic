@@ -1,3 +1,19 @@
+# Astragentic 7.0.8
+
+One field fix, measured before it was built (2026-11-30). Row 57 (4/7) in
+`docs/audit/2026-11-27-700-field-incidents.md`. Carries 7.0.7.
+
+| fix | số đo | nguồn |
+|---|---|---|
+| A background shell that ends in the middle of a turn releases the pane's held TURN-END on a Team or Enterprise account too: the mod also reads its notice from `prompt.submit` (origin `task-notification`). The held line names the task id (`shell <id>: <command>`), so a dispatcher can hand a compacted pane the id for `TaskStop` | nizzy TRA-1775 (7.0.6): TURN-END held 40+ min on a `pnpm -r test` that had ended, 2 hand-backs lost; released within seconds after TaskStop of the id pulled from the transcript (record `last_turn_end_at` 21:18:53Z). Canary on the same kind of account: `prompt.attachment` skipped by cc-plugin-sec-default, `prompt.submit` delivered `<task-id>` with origin `task-notification`. Planted `bgShell` case 4: 7.0.7 keeps the hold, 7.0.8 releases it | row 57 (4/7) |
+
+By hand downstream:
+- Upgrade, then restart each dispatched Claude pane so it loads the new mod. A pane holding a
+  stale shell now: `TaskStop <id>` in that pane (the id is on its held line after the upgrade).
+
+Not covered: the canary ran under `claude -p`; an interactive pane's delivery is the same code
+path by the type documentation, `chưa đo` live. The Codex lane has no dispatch mod.
+
 # Astragentic 7.0.7
 
 Two field fixes on the owner's word (2026-11-30, under the 7.0.x freeze). Rows 60 and 61 in
