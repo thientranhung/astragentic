@@ -1,3 +1,22 @@
+# Astragentic 7.0.7
+
+Two field fixes on the owner's word (2026-11-30, under the 7.0.x freeze). Rows 60 and 61 in
+`docs/audit/2026-11-27-700-field-incidents.md`. Carries 7.0.6.
+
+| fix | số đo | nguồn |
+|---|---|---|
+| `orca terminal create` is refused when `ASTRA_DISPATCH` has no role prefix (`ASTRA_DISPATCH=TRA-1774` instead of `ticket:TRA-1774`). Such a pane matched no identity and ran as a root session, silently: the brief went in as plain text, its slash command never ran, no RECEIVED, no TURN-END, nothing on the record | nizzy 2026-11-30: one Thomas session wrote 6 bare creates (TRA-1707, 1770, 1771, 1773, 1774, 1777); the 4 open entries held only kind/role/dispatched_at. Prefixed creates since 11-20: `ticket:` 94, `qa:` 100, `spec:` 10, all registered. After a relaunch with `ticket:` and `--resume`, 3 of 3 panes registered and acked. Planted `bareKey`: 7.0.6 lets both bare forms run, 7.0.7 refuses them, the prefixed create runs on both | row 60 |
+| The git guard judges a subagent's call by the pane's role as well as the subagent's: a `general-purpose` or `Explore` subagent inside a BA pane can no longer commit or push | Stub: marker `ba` plus a subagent payload (`agent_id`, `agent_type: general-purpose`): `git commit` allowed on 7.0.6, denied on 7.0.7; `git log` allowed on both; the BA pane's own commit denied on both. Field exposure: subagent_type `general-purpose` 9239, `qa` 76 raw transcript lines (nizzy + inception) | row 61 |
+
+By hand downstream:
+- Upgrade. Nothing else: a correct dispatch is unchanged. A Thomas that writes a bare
+  `ASTRA_DISPATCH` now gets a refusal that names the `ticket:<KEY>` form.
+
+Not covered: whether a live subagent payload carries `agent_id` and the subagent's own
+`agent_type` is taken from Claude Code's hook documentation and the stub, not from a live session
+(`chưa đo`); no field case of a subagent commit in a read-only pane was found. The Codex lane runs
+neither the dispatch mod nor this guard: not covered there.
+
 # Astragentic 7.0.6
 
 Field fixes from nizzy's BA pane and from the 7.0.5 field scan (2026-11-29), on the owner's word.

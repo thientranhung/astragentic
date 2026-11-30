@@ -2701,6 +2701,14 @@ export const register: Register = on => {
     // AN UNEXPANDED LANE KEY IS REFUSED (6.1.7): this runs before the shell, so a loop
     // `for t in …; do orca terminal create … ASTRA_DISPATCH=ticket:$t …` claimed a record entry keyed
     // `$t` with the dispatcher stamp, and the real keys had none (nizzy 2026-11-11, repaired by hand).
+    // A LANE VALUE NEEDS ITS ROLE PREFIX (7.0.7): whoAmI matches only `<role>:<key>`, so
+    // `ASTRA_DISPATCH=AB-1774` opened a pane with no identity: it ran as a root session, the brief
+    // went in as plain text, no RECEIVED, no TURN-END, nothing on the record (nizzy 2026-11-30, one
+    // Thomas session, 6 creates; 204 prefixed creates since 11-20 registered).
+    const bareLane = cmd.match(new RegExp(AT_COMMAND + String.raw`(?:(?:do|then|else)\s+)*(?:\S*/)?orca\s+terminal\s+create\b[^\n]*?\bASTRA_DISPATCH=\\?['"]?(?!(?:ticket|spec|qa|review|resident):)([^\s'"\\&;|]*)`))
+    if (bareLane) {
+      return { deny: `astragentic-dispatch: ASTRA_DISPATCH=${bareLane[1] || '(empty)'} has no role prefix. The pane reads only \`<role>:<key>\` (ticket:, spec:, qa:, review:, resident:); without it the pane has no identity, runs the brief as plain text and never sends RECEIVED or TURN-END. Write \`ASTRA_DISPATCH=ticket:${bareLane[1] || '<KEY>'}\` for a Builder (dispatch-ticket/ORCA.md).` }
+    }
     const claimUnexpanded = cmd.match(new RegExp(AT_COMMAND + String.raw`(?:(?:do|then|else)\s+)*(?:\S*/)?orca\s+terminal\s+create\b[^\n]*?\bASTRA_DISPATCH=['"]?(?:ticket|spec|qa|review|resident):[^\s'"&;|]*[$\x60]`))
     if (claimUnexpanded) {
       return { deny: `astragentic-dispatch: the lane key after ASTRA_DISPATCH= is not literal (\`$\` or a backtick). This hook reads the command before the shell expands it, so the record would be claimed under the variable's name, not the ticket. Write one \`orca terminal create\` per lane with the key written out (ORCA.md § The pane).` }

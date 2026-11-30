@@ -198,6 +198,13 @@ guard_role allow '{"agent_type":"ba"}' 'cd apps/server && make dev-up DEV_SLUG=b
 guard_role deny  '{"agent_type":"ba"}' 'git worktree add /x/.claude/worktrees/ba HEAD'
 # 7.0.6: queries that only share a word with a write (nizzy BA, 2026-11-29: merge-base refused 3 times)
 guard_role allow '{"agent_type":"ba"}' 'git merge-base --is-ancestor abc123 HEAD'
+# 7.0.7 — a subagent's call carries the subagent's agent_type; the pane's marker still binds it
+# (stub 2026-11-30: a general-purpose subagent in a BA pane committed). Row 61.
+printf 'ba' > "$TMP/astragentic-role-sidSubBA"
+guard_role deny  '{"session_id":"sidSubBA","agent_id":"a1","agent_type":"general-purpose"}' 'git commit -m "from a subagent"'
+guard_role deny  '{"session_id":"sidSubBA","agent_id":"a1","agent_type":"Explore"}' 'git push origin main'
+guard_role allow '{"session_id":"sidSubBA","agent_id":"a1","agent_type":"general-purpose"}' 'git log --oneline -5'
+guard_role deny  '{"session_id":"sidSubBA"}' 'git commit -m "the pane itself"'
 guard_role allow '{"agent_type":"ba"}' 'git merge-tree --write-tree main HEAD'
 guard_role allow '{"agent_type":"ba"}' 'git worktree list --porcelain'
 guard_role allow '{"agent_type":"ba"}' 'git stash list'
@@ -274,7 +281,7 @@ if ! says "$out" '"deny"' && git -C "$DX" -c user.email=t@t -c user.name=t commi
   ok "a dev pane's draft commit lands on dev/x and main does not move"
 else bad "dev commit" "guard: $out; dev/x=$(git -C "$DR" log -1 --format=%s dev/x 2>&1)"; fi
 # planted: a guard with the dev gate removed lets the dev pane push to main
-sed 's/if role in DEV_ROLES:/if False:/' "$S/hook-git-guard.py" > "$TMP/guard-no-dev.py"
+sed 's/if any(r in DEV_ROLES for r in roles):/if False:/' "$S/hook-git-guard.py" > "$TMP/guard-no-dev.py"
 guard_role allow "$(dv "$DX")" 'git push origin main' "$TMP/guard-no-dev.py"
 # an investigator reads history and gate scripts: these are reads, judged per command, not as text
 guard_role allow "$(dv "$DX")" 'git merge-base main HEAD'
@@ -345,7 +352,7 @@ says "$out" '"permissionDecision": "deny"' && ok "quick deny under the pre-4.6.0
 quick deny  'bash scripts/ticket-done.sh AB-1'
 quick allow 'go run ./cmd/curated-images-upload --dir /tmp/imgs && git status --short'
 # planted: a guard whose quick gate never runs lets the rebase through
-sed 's/if role in QUICK_ROLES:/if False:/' "$S/hook-git-guard.py" > "$TMP/guard-no-quick.py"
+sed 's/if any(r in QUICK_ROLES for r in roles):/if False:/' "$S/hook-git-guard.py" > "$TMP/guard-no-quick.py"
 quick allow 'git rebase main' "$TMP/guard-no-quick.py"
 ( cd "$QR" && git reset -q )
 
@@ -2335,6 +2342,13 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
     // 6.1.7 — a lane key the shell has not expanded yet is refused at the create (nizzy 2026-11-11: a loop claimed `$t`)
     const claimLoop = (await cmdOf('for t in AB-11 AB-12; do orca terminal create --title "ticket:$t" --command "cd /w && ASTRA_DISPATCH=ticket:$t claude"; done')).slice(0, 9)
     const claimLoopNoEntry = !('$t' in JSON.parse(fs.readFileSync(recPath, 'utf8')))
+    // 7.0.7 — a lane value with no role prefix is refused at the create: the pane would match no
+    // identity and run as a root session, silently (nizzy 2026-11-30: 6 creates, ASTRA_DISPATCH=AB-1774)
+    const bareKey = [
+      (await cmdOf('orca terminal create --worktree "path:/p" --title "ticket:AB-30" --json --command "cd /w && ASTRA_DISPATCH=AB-30 claude --agent builder"')).slice(0, 9),
+      (await cmdOf("orca terminal create --worktree 'path:/p' --title ticket:AB-31 --json --command 'cd /w && ASTRA_DISPATCH=\"AB-31\" claude'")).slice(0, 9),
+      (await cmdOf('orca terminal create --worktree "path:/p" --title "ticket:AB-32" --json --command "cd /w && ASTRA_DISPATCH=ticket:AB-32 claude"')).slice(0, 8),
+    ].join(',')
     // 6.1.12 — a pane is opened from the base checkout's workspace, never from the ticket's
     // (nizzy 2026-11-13: 28 of 28 creates named the base before a compaction, 15 of 15 named the
     // ticket checkout after it, every one a pane the owner could not see); a refused create
@@ -2372,7 +2386,7 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
     const after7 = JSON.parse(fs.readFileSync(recPath, 'utf8'))['AB-7']
     const restartBell = `${rung.filter(b => b.includes('builder AB-7 ended its turn (answer)')).length}:${Boolean(after7?.turn_end_pending?.woken_at)}:${after7?.pane_id === 'tab7:leaf7'}`
     selfSock = undefined
-    console.log(JSON.stringify({ closeSubst, closeBacktick, closeLiteral, closeLiteralReaped, orphanLiveKept, disconnectedReaped, createClaim, claimLoop, claimLoopNoEntry, paneHome, paneHomeNoClaim, restartBell, goneMidTurn }))
+    console.log(JSON.stringify({ closeSubst, closeBacktick, closeLiteral, closeLiteralReaped, orphanLiveKept, disconnectedReaped, createClaim, claimLoop, claimLoopNoEntry, bareKey, paneHome, paneHomeNoClaim, restartBell, goneMidTurn }))
     return
   }
   if (isPane) {
@@ -3476,7 +3490,7 @@ EOS
     bad "mod orca pane" "$out"
   fi
   out="$(mod_drive "$MOD" orcadisp)"
-  if says "$out" '"closeSubst":"deny:held:literal","closeBacktick":"deny:held:literal","closeLiteral":"pass:ran:-","closeLiteralReaped":true,"orphanLiveKept":true,"disconnectedReaped":true,"createClaim":"true,true","claimLoop":"deny:held","claimLoopNoEntry":true,"paneHome":"deny:held,deny:held,deny:held,pass:ran","paneHomeNoClaim":true,"restartBell":"1:true:true","goneMidTurn":"pass,deny,pass:removed,deny:kept"'; then
+  if says "$out" '"closeSubst":"deny:held:literal","closeBacktick":"deny:held:literal","closeLiteral":"pass:ran:-","closeLiteralReaped":true,"orphanLiveKept":true,"disconnectedReaped":true,"createClaim":"true,true","claimLoop":"deny:held","claimLoopNoEntry":true,"bareKey":"deny:held,deny:held,pass:ran","paneHome":"deny:held,deny:held,deny:held,pass:ran","paneHomeNoClaim":true,"restartBell":"1:true:true","goneMidTurn":"pass,deny,pass:removed,deny:kept"'; then
     ok "orca dispatcher (6.1.1): a terminal close with a substituted --terminal is refused and told to pass the literal handle; a literal close on an entry whose worktree is gone removes the entry; at git worktree remove an orphaned-but-connected terminal keeps its entry and a disconnected one goes; the session that creates a pane claims its entry as dispatcher; a create or a worktree activate that names a ticket checkout is refused and claims nothing, the base form runs (6.1.12); a pending turn end whose dispatcher socket is gone (both restarted, 6.1.9) rings once here and the entry stays; a mid-turn entry whose terminal shows connected: false is closed and its worktree removed, a connected one is refused"
   else
     bad "mod orca close" "$out"

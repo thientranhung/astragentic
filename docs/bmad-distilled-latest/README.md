@@ -13,7 +13,8 @@
 
 | Repo | Clone | HEAD | Commit date | Latest tag | Note |
 |---|---|---|---|---|---|
-| BMAD-METHOD | `git clone --depth 1` → `/tmp/bmad-latest` | `61e01f82644c4bb533750cfa0d6d61ab61d2cc9b` | 2026-10-18 | `v6.12.4` at `eecafe9d` | HEAD is past the tag: `CHANGELOG.md:3` reads `## Unreleased`, "a first draft for v7". No root `package.json` (only `docs-site/package.json`). |
+| BMAD-METHOD (initial 14 capabilities) | `git clone --depth 1` → `/tmp/bmad-latest` | `61e01f82644c4bb533750cfa0d6d61ab61d2cc9b` | 2026-10-18 | `v6.12.4` at `eecafe9d` | HEAD was past the tag: `CHANGELOG.md:3` read `## Unreleased`, "a first draft for v7". |
+| BMAD-METHOD (Winston addendum: `architecture`, `api-design`, `security-review`) | GitHub API (`main`) | `6f79ae327c59d65be3ee502c0fd0fd625caa7978` | 2026-11-30 | `v7.1.0` | Added 2026-11-30 from `skills/method/bmad-agent-architect` + `skills/method/bmod-method/doc-templates/`. |
 | bmad-method-test-architecture-enterprise (TEA) | `git clone --depth 1` → `/tmp/bmad-tea-latest` | `59c164c80f34a118fe33b84b1f6c5770d6b43389` | 2026-10-27 | `v3.4.0` | `package.json` version `3.4.0` |
 
 The layout changed since the baseline: one flat `skills/` folder of 32 entries (`bmad-*` skills, `bmad-agent-*` agents, `bmod-*` module records). `skills/bmod-method/retired.toml` lists 48 removed and 2 renamed skill ids; six of the fourteen capabilities below are among them.
@@ -38,13 +39,17 @@ Bytes measured with `wc -c` on 2026-10-29. Old = `docs/bmad-distilled/capabiliti
 | [testarch-trace](capabilities/testarch-trace.md) | 3250 | 5122 | TEA `skills/bmad-tea-trace/` | Oracle ledger with authoritative priorities; a test earns its place only by establishing part of the criterion; UNIT-ONLY/INTEGRATION-ONLY redefined; live-evidence cap at CONCERNS; WAIVED never derived, no default expiry |
 | [check-implementation-readiness](capabilities/check-implementation-readiness.md) | 4055 | 6018 | retired → `skills/bmad-agent-po/references/validate.md` + `validate-checks.md` | READY/NEEDS WORK/NOT READY report gone; Ticket / Set / Tree / Dependencies / Closure checks run by fresh subagents; findings sorted fix / suggest / ask; closure by implementation evidence, not child status |
 | [correct-course](capabilities/correct-course.md) | 4049 | 3286 | retired → `skills/bmad-agent-po/references/replan.md` | Sprint Change Proposal, checklist, Incremental/Batch, Minor/Moderate/Major routing all gone; five steps: name the change, re-derive requirements with ids kept, re-slice, drop with a `Dropped:` line, record a dated `Decision:`; never edit an in-progress plan or a companion |
-| **Total** | **58549** | **96720** | | +65%: the new sources carry more rules per capability (rubrics, verdict tables, check sections); nothing was padded, but these are source text for `astra-*`, not the skills themselves |
+| [architecture](capabilities/architecture.md) | 4396 | 9766 | `skills/method/bmad-agent-architect` + `bmod-method/doc-templates/{arch-spine,arch-epic,solution-design,tech-evaluation,migration-plan,rubric-architecture}.md` (v7.1.0 `6f79ae3`) | Blast-radius altitudes (`arch-epic` / `arch-spine` / `arch-enterprise`), `AD-n` invariants verified against numeric `OKR-N` & `INV-N`, AI/probabilistic boundaries, ARB-grade `solution-design`, locked-weight `tech-evaluation`, parity-first `migration-plan`, 5-dimension rubric |
+| [api-design](capabilities/api-design.md) | — | 3513 | `bmod-method/doc-templates/template-api-design.md` (v7.1.0 `6f79ae3`) | External/cross-team API & webhook contract: consumers, auth/tenancy/rate limits, pagination & idempotency, webhook signing/retries/DLQ, uniform error envelope, versioning/sunset, CI contract testing |
+| [security-review](capabilities/security-review.md) | — | 2655 | `bmod-method/doc-templates/template-security-review.md` (v7.1.0 `6f79ae3`) | Row-by-row standard/threat-model walk (OWASP Top 10 / API / LLM, STRIDE) with strict `pass/gap/unverified/not applicable` status, evidence honesty, AI/RAG/tool-injection probes, owner-assigned remediation |
+| **Total** | **62945** | **112654** | | 17 capabilities (original 14 for `astra-*` + 3 Winston architecture/API/security capabilities added 2026-11-30); source text, not skills themselves |
 
 ## Roles (what the baseline roster called them)
 
 | Baseline role | Now | Evidence |
 |---|---|---|
 | John (PM) | still owns `bmad-prd`; role text "a validated PRD that Sofia the Product Owner distills" | `skills/bmad-agent-pm/customize.toml:40` |
+| **Winston (System Architect)** | **active** (`skills/method/bmad-agent-architect` in v7.1.0); owns architecture & decision templates (`arch-spine`, `arch-epic`, `arch-enterprise`, `api-design`, `solution-design`, `tech-evaluation`, `migration-plan`, `security-review`, `decision-record`, `postmortem`, `production-readiness`, `agent-readiness`). Handed epics & stories to Sofia. | `skills/method/bmad-agent-architect/{SKILL.md,customize.toml}` |
 | John / Winston on epics & stories | **Sofia, Product Owner** (`bmad-agent-po`): SPEC, TICKETS, REFINE, BOARD, VALIDATE, REPLAN, STORE | `skills/bmad-agent-po/customize.toml:37-70`, `bmod-method/roster.toml:27-33` |
 | Sally (UX) | unchanged, menu item `CU` → `bmad-ux` | `skills/bmad-agent-ux-designer/customize.toml:56-58` |
 | Amelia (Dev) | `BD` build, `QA`, `CR` code review, `ER` | `skills/bmad-agent-dev/customize.toml:60-75` |
@@ -56,7 +61,7 @@ Bytes measured with `wc -c` on 2026-10-29. Old = `docs/bmad-distilled/capabiliti
 ```
 bmad-distilled-latest/
 ├── README.md             ← this file
-└── capabilities/         ← 14 files, same names as the baseline
+└── capabilities/         ← 17 files (14 initial + 3 Winston architecture/API/security)
 ```
 
 Audit with per-capability diff, fit for `astra-*`, and the unverified list: `docs/audit/2026-10-29-bmad-latest-distill.md`.

@@ -401,12 +401,27 @@ def dev_gate(cmd):
                  "`git switch -c dev/<slug>` first.", cmd)
 
 
-def pane_role(payload):
-    """The role of the pane this call comes from: `agent_type` when the payload carries it,
-    else the marker hook-tracker-status.py wrote at SessionStart for this session_id."""
+def pane_roles(payload):
+    """The roles this call is judged by: `agent_type` when the payload carries it, and the
+    marker hook-tracker-status.py wrote at SessionStart for this session_id when there is no
+    agent_type or the call comes from a subagent (`agent_id` set).
+
+    7.0.7: a subagent's call carries the SUBAGENT's agent_type, so a `general-purpose` subagent
+    in a BA pane was judged as `general-purpose` and its `git commit` passed (stub, 2026-11-30;
+    field: 9239 general-purpose and 76 `qa` subagent lines in nizzy+inception). The pane's role
+    still binds its subagents; both roles' gates apply."""
+    roles = []
     role = payload.get("agent_type")
     if isinstance(role, str) and role:
-        return role
+        roles.append(role)
+    if not roles or payload.get("agent_id"):
+        marked = marker_role(payload)
+        if marked and marked not in roles:
+            roles.append(marked)
+    return roles
+
+
+def marker_role(payload):
     sid = payload.get("session_id")
     if not isinstance(sid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", sid):
         return None
@@ -863,11 +878,12 @@ def main():
     # (one downstream project wrote this role 2026-10-21 with the rule in prose and nothing
     # under it). Judged on the WHOLE text, heredocs and subshells included: a read-only pane
     # has no legitimate shape of these words, so the readability gate below does not apply.
-    role = pane_role(payload)
-    if role in QUICK_ROLES:
+    roles = pane_roles(payload)
+    if any(r in QUICK_ROLES for r in roles):
         quick_gate(cmd)
-    if role in DEV_ROLES:
+    if any(r in DEV_ROLES for r in roles):
         dev_gate(cmd)
+    role = next((r for r in roles if r in READ_ONLY_ROLES), None)
     if role in READ_ONLY_ROLES:
         hit = READ_ONLY_FORBIDDEN.search(cmd)
         if hit:
