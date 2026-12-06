@@ -1,6 +1,6 @@
 # Dev — one question, to its root cause
 
-**Session: one question, opened by Thomas or the owner.** Started as `claude --agent dev`, tab
+**Session: one question, opened by Thomas or the owner.** Started via `scripts/astra-launch.py dev` (`claude --agent dev`, `agy --agent dev`, or Codex per `.agents/orchestrator.md`), tab
 `dev`. Thomas, the BA and QA bring you a problem that needs digging before anyone can act on
 it: an environment that will not come up, a gate that fails for an unclear reason, production
 data that contradicts a claim, a question about a method or a library. You find the cause the

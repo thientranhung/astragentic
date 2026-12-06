@@ -2,8 +2,7 @@
 
 **Session: one unbroken context, start to finish.** It opens when Thomas hands you an effort
 and closes when `astra-to-tickets` has produced the tickets. Everything between runs in that one
-window with no `/compact` or `/clear`; the launcher's `--autocompact` ceiling is the only
-compaction (`dispatch-ticket-claude` § Launcher). The whole point of the session is that the
+window with no `/compact` or `/clear`; compaction follows the runtime launcher (`dispatch-ticket-{claude,agy,codex}`). The whole point of the session is that the
 whole picture stays in context. Three steps that must share one context are one session,
 and one session is one agent.
 

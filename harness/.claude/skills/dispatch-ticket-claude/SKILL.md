@@ -22,7 +22,7 @@ and every Claude session in the project loads it with no flag and no setup.
 | Claim before the brief | a brief for a ticket the tracker reports unclaimed is not sent |
 | Tracker write-back after a merge | the merge result carries the note, the line turns red, and no brief is sent until `scripts/ticket-done.sh` has stamped it |
 | Release a worktree's resources | `release-worktree-resources.sh` runs at `git worktree remove`; the record entry goes with the worktree when its tab is gone (an Orca terminal that `show`s `connected: false` is gone; `orphaned: true` alone is a live PTY with no UI pane, 6.1.1), else at the tab close; `orca terminal close --terminal $(…)` is refused — the handle must be literal for the guard and the record to find the entry |
-| Show which step a pane is at | the band shows chips from the record the gates read. Builder: implement · tdd · ui · review · arm (under the PR gate the review chip is the built-in's and arm is not shown) (the tdd chip lights from a RED run in the test log, not from a call; the review chip from `astra-review`, or from the built-in alone on a quick ticket); Shaper: align · spec · arm:spec · test-design · tickets; QA: the role chip only. `✓` the step completed; `…` the step invoked most recently, in progress until a later step is invoked or a turn ends with nothing live, with the pane's live agent count (session-wide, not the step's own); `→` the next step; `○` pending; `n/a` exempted by the brief (`TDD: n/a`, `REVIEW: n/a`, `UX: n/a`, or a `FLOW:` line without `astra-ui`); the ui chip appears only once a brief has said whether it is owed (4.5.3) |
+| Show which step a pane is at | the band shows chips from the record the gates read. Builder: implement · ui · review · arm (under the PR gate the review chip is the built-in's and arm is not shown; the review chip lights from `astra-review`, or from the built-in alone on a quick ticket or under the PR gate); Shaper: align · spec · arm:spec · test-design · tickets; QA: the role chip only. `✓` the step completed; `…` the step invoked most recently, in progress until a later step is invoked or a turn ends with nothing live, with the pane's live agent count (session-wide, not the step's own); `→` the next step; `○` pending; `n/a` exempted by the brief (`REVIEW: n/a`, `UX: n/a`, or a `FLOW:` line without `astra-ui`); the ui chip appears only once a brief has said whether it is owed (4.5.3) |
 | Seed a new worktree | `.astraler/project/setup-worktree.sh <path>` runs after a successful `git worktree add`; a failure is named in the result and the worktree is not to be dispatched into |
 | Record which flow steps ran | every Skill call the Builder makes, as the engine expands it; `TURN-END` carries the list and a merge names the steps with no record |
 
@@ -107,25 +107,10 @@ An overlay adds to the contract; where it would contradict one, the contract win
 conflict goes upstream. A rule that must refuse belongs in a plug script (`ticket-done.sh`, the
 pre-push hook), not an overlay: prose can instruct, only a hook can stop.
 
-## Two steps are refused, not noted
+## Steps that are refused, not noted
 
-The Builder's pane refuses a content commit until a test file is staged with it or
-already on the branch since dispatch (pattern: `.astraler/project/test-file-pattern`, or the
-default `_test.`/`.test.`/`.spec.`/`tests/`/`__tests__/`); refuses the FIRST content commit
-after a brief until a test run has gone RED after the brief (4.5.2, from the test-run hook's
-log; 5.0.0 dropped the skill-name half: the gate asks for no call, and the merge gate reads the
-red-run stamp against the first content commit); and refuses the
-arm (`codex-arm`) until the record shows the built-in `code-review`; under the PR gate it refuses `astra-review` and the arm, which are the PR Reviewer's, and the built-in stays the Builder's own check, owed at merge.
-The merge gate asks the same test questions of the branch and the record, and, under the PR gate, asks the record for
-the Reviewer's `approve` at the branch head (recorded when its `gh pr review` succeeded) and a QA
-turn after it when the brief declared QA; a lane briefed without the gate is judged by the in-Builder rule (`astra-review`, the built-in, the arm). **The
-exemption is the dispatcher's and travels in the brief**: a line `TDD: n/a — <why>` (docs-only,
-no seam), or `UX: n/a — <why>` (also implied by a `FLOW:` line that omits `astra-ui`). **A
-ticket labelled `quick` on the tracker is exempt as a whole** from tdd
-and the ui pass, by the record's `kind` the mod wrote at the send (`dispatch-ticket` § The kind); the
-Reviewer still reads its PR, with the correctness lens alone. The mod reads it from the brief it delivers, never from the Builder's
-handback. A brief delivered outside the mod carries no exemption the mod can see, so on a
-pane prompted by hand the gate holds until the brief is re-sent through SendMessage.
+Since 8.0.0 ("Thin Harness, Native Engine"), the Builder's pane has no commit-time test-file or RED-run gate — Build & Verify runs via `Validation:` and project overlays (`.astraler/project/overlays/builder.md`). The mod still refuses `codex-arm` until the record shows the built-in `code-review`; under the PR gate it refuses `astra-review` and the arm, which are the PR Reviewer's, and the built-in stays the Builder's own check, owed at merge.
+At merge, under the PR gate, the mod requires the Reviewer's `approve` at the branch head (recorded when Claude's `gh pr review` succeeded, or read from GitHub's latest submitted PR review via `--json reviews` when `pr-reviewer` ran on Agy or Codex; a newer GitHub `changes` review overrides a stale local `approve`) and a QA pass after it when the brief declared QA (from Claude's record or `.astraler/state/lanes/qa-<key>.md` for Agy/Codex QA); a lane briefed without the PR gate is judged by the in-Builder rule (`astra-review` and the built-in `code-review`). **Any exemption is the dispatcher's and travels in the brief**: `REVIEW: n/a — <why>`, or `UX: n/a — <why>` (also implied by a `FLOW:` line that omits `astra-ui`). **A ticket labelled `quick` on the tracker is exempt** from the ui pass and `astra-review`, by the record's `kind` the mod wrote at the send (`dispatch-ticket` § The kind); the Reviewer still reads its PR with the correctness lens alone. The mod reads exemptions from the brief it delivers, never from the Builder's handback. A brief delivered outside the mod carries no exemption the mod can see, so on a Claude pane prompted by hand the gate holds until the brief is re-sent through SendMessage.
 
 **A Shaper brief is refused until the journeys exist** (5.0.9). `/astra-grill-with-docs` is
 not sent without a `UX:` line: `UX: <prd path> — UJ-n, …` names the PRD `astra-ux` wrote with
@@ -170,10 +155,10 @@ the default, which says the owner runs it.
 The brief's `FLOW:` line names the Skill calls in order: the anti-slop skill and `astra-ui` (UI
 ticket), then the PR. The Builder's pane records
 each at the moment the engine expands it, under `skills_run` in its record entry; the brief's
-own `astra-implement-with-tdd` lands there too. Tdd is read from the test log, not the record.
+own `astra-implement-with-tdd` lands there too.
 
 - **`TURN-END` carries `Skills run: …`.**
-- **A merge names the gaps**: *"ABC-123 merged with no record of: tdd, built-in code-review"*.
+- **A merge names the gaps**: *"ABC-123 merged with no record of: built-in code-review"*.
   It is a note, not a refusal. A step the handback names `n/a` with its reason is legitimate,
   and the mod cannot read reasons. Any other gap is a step that did not run.
 - **Only a pane the mod registered is judged.** A junior pane has no `session_id` in its entry;

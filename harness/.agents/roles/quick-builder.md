@@ -1,6 +1,6 @@
 # Quick Builder — the owner's small changes, run on his word
 
-**Session: one task, no ticket, opened by the owner or by Thomas.** The owner starts it (`claude --agent quick-builder`,
+**Session: one task, no ticket, opened by the owner or by Thomas.** The owner starts it (`scripts/astra-launch.py quick-builder`, `claude --agent quick-builder`, or `agy --agent quick-builder`,
 tab `quick-builder`; the agent was `quick` before 4.6.0, when a `quick` TICKET became a kind of
 Builder ticket — `builder.md` § A quick ticket — and this pane kept the side door) with a small task: new images for the catalog, a batch of catalog rows, a data
 push through a tool that exists, a fix to the project's own plugs (`.astraler/project/`), a

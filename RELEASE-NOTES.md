@@ -1,3 +1,17 @@
+# Astragentic 8.0.1
+
+Patch release closing role and dispatch-skill wording leftovers from 8.0.0 so every role contract and Claude dispatch doc matches 8.0.0 behavior.
+
+| change | số đo | nguồn |
+|---|---|---|
+| `dispatch-ticket/GATE.md` publishes non-Claude QA verdict to `.astraler/state/lanes/qa-<artifact-key>.md` beside gate history | 1 step wired to match `register.tsx` `qaLaneFileVerdict` | `GATE.md` § 3, `register.tsx:381` |
+| `dispatch-ticket-claude/SKILL.md` & `dispatch-ticket/SKILL.md` synced to 8.0.0 (removed retired TDD RED-run / test-file gate & `TDD: n/a` references; documented cross-vendor PR/QA fallbacks) | 0 remaining RED-run/test-file-gate contradictions in `dispatch-ticket*` | `grep` sweep + `docs-staleness-audit.sh` |
+| `thomas-claude.md`, `ba.md`, `quick-builder.md`, `dev.md`, `shaper.md` aligned to 3-runtime routing (`scripts/astra-launch.py`, `dispatch-ticket-{claude,agy,codex}`) | 5 role contracts updated; `shaper.md` stays under word budget | `docs-staleness-audit.sh`, `check-reachability.py` |
+
+No manual migration required from 8.0.0.
+
+---
+
 # Astragentic 8.0.0
 
 **Thin Harness, Native Engine** — one thin orchestration harness spanning 3 runtimes (`claude`,

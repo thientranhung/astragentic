@@ -93,6 +93,9 @@ DEST="$GATE_HISTORY/<artifact-key>-<mode>-<short-sha>.md"   # mode: walk | probe
 [ -e "$DEST" ] && { echo "STOP: $DEST exists, a concurrent gate on the same artifact, mode AND SHA; take it to the owner"; exit 1; }
 cp "$GATE_FILE" "$DEST"
 test -s "$DEST"                                               # MUST pass before cleanup
+# For Agy/Codex QA panes (no Claude mod), also publish the verdict file where Claude Thomas's merge gate reads it:
+mkdir -p "$(git rev-parse --show-toplevel)/.astraler/state/lanes"
+cp "$GATE_FILE" "$(git rev-parse --show-toplevel)/.astraler/state/lanes/qa-<artifact-key>.md"
 rm -f "$GATE_FILE"                                            # only what THIS dispatch made
 ```
 

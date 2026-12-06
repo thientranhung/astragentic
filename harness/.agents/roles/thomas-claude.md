@@ -5,11 +5,13 @@ differs when dispatching to Claude Code builders.
 
 ## Dispatch routing
 
-Before every dispatch, invoke both skills to load the protocol:
+Before every dispatch, read the target role's `Runtime` row in `.agents/orchestrator.md` and invoke `dispatch-ticket` plus that runtime's adapter:
 
 ```
 Skill(skill: "dispatch-ticket")
-Skill(skill: "dispatch-ticket-claude")
+Skill(skill: "dispatch-ticket-claude")   # when target Runtime is claude
+# Use dispatch-ticket-agy or dispatch-ticket-codex (with scripts/astra-launch.py and brief-by-file)
+# when the target role's Runtime row is agy or codex.
 ```
 
 Follow the loaded instructions. Do not dispatch from memory or reasoning alone.

@@ -248,7 +248,7 @@ a cited `UJ-n` has no heading in it (`dispatch-ticket-claude` § refused steps).
 project's anti-slop skill then `astra-ui`, then `astra-review` and `codex-arm` (arm row `ticket` on); under the PR gate, the built-in `code-review` and then the PR, the three-lens review and the ticket arm being the PR Reviewer's (§ The PR Reviewer). Build & Verify lives inside
 `astra-implement-with-tdd` (validation commands plus tests per the brief or project overlay;
 red-first is encouraged, never a commit gate). A step that cannot apply is exempted by
-a `TDD: n/a — <why>` or `REVIEW: n/a — <why>` brief line, read by the mod
+a `REVIEW: n/a — <why>` brief line, read by the mod
 (`dispatch-ticket-claude` § refused steps).
 
 **The kind — `quick` or `full` — is the ticket's label, never a brief line** (4.6.0). The mod
