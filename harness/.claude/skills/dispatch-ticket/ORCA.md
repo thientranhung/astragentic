@@ -92,10 +92,14 @@ dispatcher's poll rings it (driver; a real restart chưa đo). The brief is not 
 ```bash
 # 1. read the handle from the record (a separate call: the mod reads the close before the shell runs)
 python3 -c "import json;print(json.load(open('.astraler/state/dispatch-record.json'))['<KEY>']['terminal'])"
-# 2. close with the handle written out; `--terminal $(…)` is refused (6.1.1)
+# 2. verify <handle> != $ORCA_TERMINAL_HANDLE, then close with the handle written out (`--terminal $(…)` is refused, 6.1.1)
 orca terminal show --terminal term_… --json         # alive? `connected: false` means already closed
 orca terminal close --terminal term_… --tab --json
 ```
+
+**Self-close guard:** verify `<handle>` != `$ORCA_TERMINAL_HANDLE` before calling `orca terminal
+close` (enforced by the Claude mod, `scripts/hook-git-guard.py`, and `scripts/astra-merge.sh`;
+measured 2026-12-06: closing own handle killed Thomas mid-cleanup).
 
 The mod refuses the close while the pane is mid-turn, as it does `herdr tab close`, unless the
 terminal shows `connected: false` (6.1.9: a pane that is gone is not mid-turn, at the close and at

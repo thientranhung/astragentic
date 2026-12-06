@@ -14,7 +14,9 @@ answer "what ran, how often, at what context"; the rule since then is that no pl
 to the owner without a count and its source. This is the count. Sources it cannot see: hook
 passes (only denials reach the transcript), UI chips and toasts, advisor calls.
 """
-import argparse, collections, glob, json, os, statistics, sys, time
+from __future__ import annotations
+
+import argparse, collections, glob, json, os, re, statistics, sys, time
 
 RATES = {  # $/M tokens: (input, cache_read, cache_write, output)
     "sonnet": (2.0, 0.20, 2.5, 10.0),
@@ -23,6 +25,11 @@ RATES = {  # $/M tokens: (input, cache_read, cache_write, output)
     "haiku": (0.10, 0.01, 0.125, 0.50),
 }
 GATE_PREFIXES = ("astragentic-dispatch:", "hook-git-guard", "PreToolUse:Bash hook error")
+_ROLE_SCAN_LINES = 60
+_RE_AGENT_BA = re.compile(r"--agent(?:=|\s+)ba\b")
+_RE_AGENT_QUICK_BUILDER = re.compile(r"--agent(?:=|\s+)quick-builder\b")
+_RE_AGENT_DEV = re.compile(r"--agent(?:=|\s+)dev\b")
+_RE_THOMAS_MD = re.compile(r"(?<![A-Za-z0-9_-])thomas\.md\b")
 
 
 def family(model):
@@ -33,21 +40,100 @@ def family(model):
     return "sonnet"
 
 
+_KNOWN_AGENTS = {
+    "thomas", "ba", "shaper", "builder", "quick-builder", "pr-reviewer", "qa", "dev",
+}
+
+
+def _scan_role_markers(path, max_lines=_ROLE_SCAN_LINES):
+    """Scan the first ~60 lines of a root-directory transcript for role markers.
+
+    Claude Code writes `{"type":"agent-setting","agentSetting":"<name>"}` near the top
+    of each transcript; that is authoritative (otherwise SessionStart hooks that inject
+    `overlays/thomas.md` into every root session would misclassify ad-hoc chats such as
+    `astra-crew:architect` as Thomas).
+    """
+    fallback = None
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for i, line in enumerate(fh):
+                if i >= max_lines:
+                    break
+                if '"agent-setting"' in line:
+                    try:
+                        rec = json.loads(line)
+                    except ValueError:
+                        rec = None
+                    if isinstance(rec, dict) and rec.get("type") == "agent-setting":
+                        agent = str(rec.get("agentSetting") or "").strip().lower()
+                        if agent in _KNOWN_AGENTS:
+                            return agent
+                        if agent:
+                            return "other"
+                if fallback is None:
+                    if "roles/ba.md" in line or _RE_AGENT_BA.search(line):
+                        fallback = "ba"
+                    elif "roles/quick-builder.md" in line or _RE_AGENT_QUICK_BUILDER.search(line):
+                        fallback = "quick-builder"
+                    elif "roles/dev.md" in line or _RE_AGENT_DEV.search(line):
+                        fallback = "dev"
+                    elif (
+                        "roles/thomas.md" in line
+                        or "thomas-claude.md" in line
+                        or "astragentic-dispatch" in line
+                        or "dispatch-ticket" in line
+                        or _RE_THOMAS_MD.search(line)
+                    ):
+                        fallback = "thomas"
+    except OSError:
+        return None
+    return fallback
+
+
 def role_of(path, dir_name):
+    # Worktree-directory suffixes identify dispatched lanes directly.
+    if "quick-" in dir_name or "builder-quick" in dir_name:
+        return "quick-builder"
     if "builder-" in dir_name or "ticket-" in dir_name:
         return "builder"
     if "spec-" in dir_name or "shaper" in dir_name:
         return "shaper"
     if "qa-" in dir_name or "gate-" in dir_name:
         return "qa"
-    return "thomas"
+    if "review-" in dir_name:
+        return "pr-reviewer"
+    if "dev-" in dir_name:
+        return "dev"
+
+    # Root checkout transcripts: classify by role markers in the transcript head,
+    # never blindly attributing ad-hoc owner sessions to Thomas.
+    role = _scan_role_markers(path)
+    if role:
+        return role
+
+    # Subagent transcript (<dir>/<session>/subagents/<file>.jsonl): inherit parent session role.
+    norm = os.path.normpath(path)
+    parts = norm.split(os.sep)
+    if len(parts) >= 3 and parts[-2] == "subagents":
+        parent_jsonl = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.dirname(norm))),
+            parts[-3] + ".jsonl",
+        )
+        if os.path.isfile(parent_jsonl):
+            parent_role = _scan_role_markers(parent_jsonl)
+            if parent_role:
+                return parent_role
+
+    return "other"
 
 
 def ticket_of(dir_name):
     # The key after the lane prefix, not the first key-shaped token: a transcript directory
     # encodes the whole cwd, and "/2.DEV/2.PRIVATE/" read as ticket DEV-2 for every call.
-    import re
-    m = re.search(r"(?:builder|ticket|spec|shaper|qa|gate)-([A-Z][A-Z0-9]*-[0-9]+)", dir_name)
+    m = re.search(
+        r"(?:builder|ticket|spec|shaper|qa|gate|review|dev|quick)-([A-Z][A-Z0-9]*-[0-9]+)",
+        dir_name,
+    )
     return m.group(1) if m else "-"
 
 

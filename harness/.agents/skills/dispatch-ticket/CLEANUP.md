@@ -5,10 +5,28 @@ worktree, branch, tab or workspace. The stopping is yours, in the order below, o
 runtime. On a Claude root `scripts/hook-git-guard.py` refuses a removal while a dirty tree, a
 live process or a bound broker remains; it releases nothing.
 
+## 1-shot merge, write-back and cleanup
+
+Once an independent `pr-reviewer` approved the exact `HEAD` SHA and `Validation:` is green, run
+the 1-shot helper instead of piecemeal shell calls:
+
+```bash
+scripts/astra-merge.sh <ticket> --pr <n> [--worktree <path>] [--terminal <handle> | --tab <id>]
+```
+
+It merges the PR, runs frontier write-back (`scripts/ticket-done.sh`), releases and removes the
+worktree, deletes the branch, and closes the dispatched terminal/tab.
+
+**Self-close guard:** never pass your own `$ORCA_TERMINAL_HANDLE`, `$HERDR_TAB_ID`, or
+`$HERDR_PANE_ID` to `orca terminal close`, `herdr tab|pane close`, or `scripts/astra-merge.sh`.
+Both the Claude dispatch mod and `scripts/hook-git-guard.py` refuse self-close, and
+`scripts/astra-merge.sh` verifies the target is not your own session before closing.
+
 ## Review and cleanup
 
-The Builder pushes and returns the artifact. Thomas reads the real diff and alone decides
-merge. A settled Herdr status does not authorize cleanup: capture the final transcript and
+The Builder pushes and returns the artifact. Under the PR gate, an independent `pr-reviewer`
+approval at `HEAD` authorizes merge via `scripts/astra-merge.sh`; without the PR gate, Thomas
+reads the real diff and decides merge. A settled Herdr status does not authorize cleanup: capture the final transcript and
 verify the merge or an explicit owner-approved abandonment first. Herdr refuses to close the
 last tab in a workspace, so resolve the topology first (Orca: `ORCA.md` § Cleanup, one handle, no workspace):
 
@@ -18,7 +36,7 @@ herdr pane list --workspace <returned-workspace-id>
 ```
 
 - Another tab remains: `herdr tab close <tab_id>`, with `tab_id` read from this ticket's entry
-  in `.astraler/state/dispatch-record.json`. On a Claude root the mod refuses the close while
+  in `.astraler/state/dispatch-record.json` (never your own `$HERDR_TAB_ID` or `$HERDR_PANE_ID`). On a Claude root the mod refuses the close while
   the pane is mid-turn, which means the Builder is still working. After the worktree removal
   the release has reaped the Builder and herdr has usually closed the tab: not-found is expected.
 - The ticket tab is last AND the inherited `workspace_managed_by_root=true` AND no owner

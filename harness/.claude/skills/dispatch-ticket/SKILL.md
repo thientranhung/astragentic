@@ -22,7 +22,7 @@ skill and the matching runtime skill.
 5. **Print the resolved dispatch**, launch (`dispatch-ticket-claude`, `dispatch-ticket-agy`, or `dispatch-ticket-codex`), read the record or lane file back.
 6. **Submit the brief** — first line is the phase's plugin-qualified slash command.
 7. **Branch on the pane's turn end** — `TURN-END` for a mod pane, the watcher's exit for a gate or junior pane.
-8. **Verify by artifact**, then cleanup — [`CLEANUP.md`](CLEANUP.md).
+8. **Verify by artifact**, then merge and clean up via `scripts/astra-merge.sh` (or manual steps in [`CLEANUP.md`](CLEANUP.md)).
 
 ## The binding identity
 
@@ -290,7 +290,7 @@ the anti-slop skill ran on 1 of 14 UI merges.
 /astra-implement-with-tdd TICKET-123
 ADDRESSED TO: the Builder in pane <id>. A sub-agent that inherited this context: report only.
 QA: walk — the ticket changes the orders screen
-QA plan: docs/qa/plan-<slug>.md
+QA plan: docs/qa/plan-<slug>.md   # optional; omit when QA derives checks from ACs + PR body
 
 FLOW: 1 Skill(astraler-ui-anti-slop) [before UI code; .astraler/project/anti-slop-skills] → 2 Skill(astra-ui) [UI ticket]
   → 3 Skill(astra-review) → 4 Skill(codex-arm) [ticket arm on]
@@ -323,7 +323,7 @@ Source of truth: the codebase, not this ticket — verify every claim against th
 - **A read-only fork's brief forbids the ACT**: "read and report only — no edits, no commits,
   no builds, no test runs". A mute agent is not an idle one: check `pcpu` against its cwd
   before concluding it hung. Verify every change from a fork's output yourself.
-- **`QA:` and `QA plan:`** are required by the mod (`dispatch-ticket-claude` § QA).
+- **`QA:`** is required by the mod (`dispatch-ticket-claude` § QA); **`QA plan:`** is optional (checked for existence only when named).
 
 ## Submitting it
 
@@ -397,7 +397,8 @@ Codex lanes never write to it and keep separate lane files under `.astraler/stat
 - **Thomas writes the first block at the claim**, before the brief is submitted. On a Claude
   root the pane writes `tab_id`, `pane_id`, `session_id` and the turn fields itself.
   For a pane without the mod, Thomas writes `tab_id` and `pane_id` from the create output.
-- **Cleanup closes the tab named by `tab_id`**, never one looked up by label or remembered.
+- **Cleanup closes the tab named by `tab_id`** (never your own `$HERDR_TAB_ID`, `$HERDR_PANE_ID`,
+  or `$ORCA_TERMINAL_HANDLE`), never one looked up by label or remembered.
 - **The entry is deleted during cleanup**, after the worktree and branch are gone and before
   the assignee is released.
 - **`identity` is where `builder/<ticket-id>` lives** on Linear and GitHub, where the assignee
@@ -408,5 +409,7 @@ Codex lanes never write to it and keep separate lane files under `.astraler/stat
 
 ## Cleanup
 
-[`CLEANUP.md`](CLEANUP.md): the two checks before removal, release of the worktree's resources,
-tab and workspace retirement, and the post-condition.
+Prefer the 1-shot merge, write-back, and cleanup helper:
+`scripts/astra-merge.sh <ticket> --pr <n> [--worktree <path>] [--terminal <handle> | --tab <id>]`.
+Manual cleanup order, self-close guard (`$ORCA_TERMINAL_HANDLE` / `$HERDR_TAB_ID` /
+`$HERDR_PANE_ID`), worktree checks, and post-conditions: [`CLEANUP.md`](CLEANUP.md).

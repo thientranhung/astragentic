@@ -396,6 +396,36 @@ if [ -f "$DL" ] && [ "$(wc -l < "$DL" | tr -d ' ')" -eq 1 ] && [ "$(grep -cE '^[
 else
   bad "guard default log path" "expected one line in $DL, found: $(cat "$DL" 2>/dev/null || echo 'no file')"
 fi
+
+echo "hook-git-guard — self-close guard refuses closing this session's own Orca terminal or Herdr tab/pane (8.1.0)"
+guard_self_close() { # <want deny|allow> <cmd> [script] [want_substr]
+  local want="$1" cmd="$2" script="${3:-$S/hook-git-guard.py}" sub="${4:-}"
+  local out got
+  out="$(printf '%s' "$cmd" | python3 -c '
+import sys, json
+print(json.dumps({"hook_event_name":"PreToolUse","tool_name":"Bash",
+                  "tool_input":{"command":sys.stdin.read()},"cwd":sys.argv[1]}))' "$TMP" \
+    | ORCA_TERMINAL_HANDLE=term_SELF HERDR_TAB_ID=tab_SELF HERDR_PANE_ID=pane_SELF \
+      HARNESS_HOOK_LOG="$TMP/hook.log" python3 "$script" 2>/dev/null)"
+  if [ -n "$out" ]; then got=deny; else got=allow; fi
+  if [ "$want" = "$got" ] && { [ -z "$sub" ] || says "$out" "$sub"; }; then
+    ok "self-close guard $want: $cmd"
+  else
+    bad "self-close guard $cmd" "expected $want${sub:+ ($sub)}, got $got: $out"
+  fi
+}
+guard_self_close deny  'git push origin main; orca terminal close --terminal term_SELF --json; echo after' "$S/hook-git-guard.py" 'ORCA_TERMINAL_HANDLE'
+guard_self_close deny  '/usr/local/bin/orca terminal close --terminal=term_SELF --tab' "$S/hook-git-guard.py" 'ORCA_TERMINAL_HANDLE'
+guard_self_close allow 'orca terminal close --terminal term_WORKER --json'
+guard_self_close allow 'echo "orca terminal close --terminal term_SELF --json"'
+guard_self_close deny  'herdr tab close tab_SELF' "$S/hook-git-guard.py" 'HERDR_TAB_ID'
+guard_self_close deny  'git push origin main && herdr pane close pane_SELF' "$S/hook-git-guard.py" 'HERDR_PANE_ID'
+guard_self_close allow 'herdr tab close tab_WORKER'
+guard_self_close allow 'herdr pane close pane_WORKER'
+sed 's/check_self_close(cmds, cmd)/pass/' "$S/hook-git-guard.py" > "$TMP/guard-no-self-close.py"
+guard_self_close allow 'git push origin main; orca terminal close --terminal term_SELF --json; echo after' "$TMP/guard-no-self-close.py"
+guard_self_close allow 'herdr tab close tab_SELF' "$TMP/guard-no-self-close.py"
+guard_self_close allow 'herdr pane close pane_SELF' "$TMP/guard-no-self-close.py"
 # the settings file of the layout this runs in: a project has no harness/ (nizzy, 4.1.0 receipt)
 SJ="$ROOT/harness/.claude/settings.json"; [ "$LAYOUT" = project ] && SJ="$ROOT/.claude/settings.json"
 if python3 - "$SJ" <<'PY' 2>/dev/null
@@ -2138,9 +2168,12 @@ let everyFn = async () => {}
 let ghShows = ''   // what `gh pr view --json reviews` prints in the stub
 let selfSock
 let homeDir
+let selfOrca
+let selfTab
+let selfPane
 const every = () => everyFn()
 const $ = {
-  env: { get: async k => k === 'HARNESS_HOOK_LOG' ? process.env.HARNESS_HOOK_LOG : k === 'CLAUDE_CODE_MESSAGING_SOCKET' ? selfSock : k === 'ASTRAGENTIC_REPO' ? root : k === 'HOME' ? homeDir : k === 'ASTRA_TURN_END_GRACE_MS' ? '120' :(isOrcaHost && k === 'ORCA_PANE_KEY') ? 'tab5:leaf5' : (isOrcaHost && k === 'ORCA_TAB_ID') ? 'tab5' : (isOrcaHost && k === 'ORCA_TERMINAL_HANDLE') ? 'term_5' : (isOrca && k === 'ASTRA_DISPATCH') ? 'ticket:AB-5' : (isOrcaHost && k === 'ORCA_CLI_BIN_DIR') ? '/orca/bin' : isOrcaHost ? undefined : k === 'HERDR_ENV' ? '1' : (isPane && k === 'HERDR_TAB_ID') ? 't5' : (isPane && k === 'HERDR_PANE_ID') ? 'p5' : undefined },
+  env: { get: async k => k === 'HARNESS_HOOK_LOG' ? process.env.HARNESS_HOOK_LOG : k === 'CLAUDE_CODE_MESSAGING_SOCKET' ? selfSock : k === 'ASTRAGENTIC_REPO' ? root : k === 'HOME' ? homeDir : k === 'ASTRA_TURN_END_GRACE_MS' ? '120' : (k === 'ORCA_TERMINAL_HANDLE' && selfOrca !== undefined) ? selfOrca : (k === 'HERDR_TAB_ID' && selfTab !== undefined) ? selfTab : (k === 'HERDR_PANE_ID' && selfPane !== undefined) ? selfPane : (isOrcaHost && k === 'ORCA_PANE_KEY') ? 'tab5:leaf5' : (isOrcaHost && k === 'ORCA_TAB_ID') ? 'tab5' : (isOrcaHost && k === 'ORCA_TERMINAL_HANDLE') ? 'term_5' : (isOrca && k === 'ASTRA_DISPATCH') ? 'ticket:AB-5' : (isOrcaHost && k === 'ORCA_CLI_BIN_DIR') ? '/orca/bin' : isOrcaHost ? undefined : k === 'HERDR_ENV' ? '1' : (isPane && k === 'HERDR_TAB_ID') ? 't5' : (isPane && k === 'HERDR_PANE_ID') ? 'p5' : undefined },
   clock: { now: async () => { tick = Math.max(tick + 1, Date.now()); return tick }, every: (_ms, fn) => { everyFn = fn } },
   command: { register: () => {}, run: async () => ({}) },
   session: { id: async () => 'disp', send: async () => ({ isDelivered: true }), usage: async () => ({ startedAt: 0, context: { tokens: 1000, window: 1_000_000, percent: 0 } }), compact: async () => ({}) },
@@ -2388,7 +2421,21 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
     const after7 = JSON.parse(fs.readFileSync(recPath, 'utf8'))['AB-7']
     const restartBell = `${rung.filter(b => b.includes('builder AB-7 ended its turn (answer)')).length}:${Boolean(after7?.turn_end_pending?.woken_at)}:${after7?.pane_id === 'tab7:leaf7'}`
     selfSock = undefined
-    console.log(JSON.stringify({ closeSubst, closeBacktick, closeLiteral, closeLiteralReaped, orphanLiveKept, disconnectedReaped, createClaim, claimLoop, claimLoopNoEntry, bareKey, paneHome, paneHomeNoClaim, restartBell, goneMidTurn }))
+    // 8.1.0 — self-close guard: refusing to close THIS session's own ORCA_TERMINAL_HANDLE
+    // even inside a chained command, while allowing a worker's handle
+    selfOrca = 'term_SELF'
+    const selfCloseOrcaChained = await (async () => {
+      let ran = false
+      const r = await fire('tool.call', { tool: 'Bash', command: 'git push origin main; orca terminal close --terminal term_SELF --json; echo after' }, async () => { ran = true; return {} })
+      return `${r?.deny ? 'deny' : 'pass'}:${ran ? 'ran' : 'held'}:${/ORCA_TERMINAL_HANDLE/.test(String(r?.deny ?? '')) ? 'self' : '-'}`
+    })()
+    const selfCloseOrcaWorker = await (async () => {
+      let ran = false
+      const r = await fire('tool.call', { tool: 'Bash', command: 'orca terminal close --terminal term_WORKER --json' }, async () => { ran = true; return {} })
+      return `${r?.deny ? 'deny' : 'pass'}:${ran ? 'ran' : 'held'}`
+    })()
+    selfOrca = undefined
+    console.log(JSON.stringify({ closeSubst, closeBacktick, closeLiteral, closeLiteralReaped, orphanLiveKept, disconnectedReaped, createClaim, claimLoop, claimLoopNoEntry, bareKey, paneHome, paneHomeNoClaim, restartBell, goneMidTurn, selfCloseOrcaChained, selfCloseOrcaWorker }))
     return
   }
   if (isPane) {
@@ -3034,6 +3081,15 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
   const orchText = fs.readFileSync(orchPath, 'utf8')
   // (1) a brief with no QA line
   const briefNoQa = await sendBrief('/astra-implement-with-tdd AB-9\nWorktree: x · Branch: y · Base: main')
+  // (1a) 8.1.0 — QA plan is optional: `QA: walk` without `QA plan:` goes; a nonexistent `QA plan:`
+  // path is still refused to catch typos; an existing `QA plan:` path goes
+  const briefWalkNoPlan = await sendBrief('/astra-implement-with-tdd AB-9\nQA: walk — checkout flow')
+  const briefWalkBadPlan = await sendBrief('/astra-implement-with-tdd AB-9\nQA: walk — checkout flow\nQA plan: docs/qa/nonexistent.md')
+  fs.mkdirSync(path.join(root, 'docs/qa'), { recursive: true })
+  fs.writeFileSync(path.join(root, 'docs/qa/plan-ab-9.md'), '# QA plan\n')
+  const briefWalkGoodPlan = await sendBrief('/astra-implement-with-tdd AB-9\nQA: walk — checkout flow\nQA plan: docs/qa/plan-ab-9.md')
+  fs.unlinkSync(path.join(root, 'docs/qa/plan-ab-9.md'))
+  const briefQaPlan = { briefWalkNoPlan, briefWalkBadPlan, briefWalkGoodPlan }
   // (1b) 5.0.0 — a UI brief (FLOW names astra-ui) without the ticket's three sections is not sent;
   // with them it goes; a brief whose FLOW has no astra-ui is not asked for them
   const briefUiNoSections = await sendBrief('/astra-implement-with-tdd AB-9\nQA: none — no surface\nFLOW: 1 Skill(astra-ui) [UI ticket] → 2 Skill(astra-review)\n## Glance\n- **Orders:** the seller must see the overdue row first.\nAcceptance criteria: …')
@@ -3087,6 +3143,26 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
   let closeRan = false
   const closeR = await fire('tool.call', { tool: 'Bash', command: 'herdr pane close p9' }, async () => { closeRan = true; return {} })
   const closeRefusal = `${closeR?.deny ? 'deny' : 'pass'}:${closeRan ? 'ran' : 'held'}`
+  // (4b) 8.1.0 — self-close guard for Herdr tab/pane: closing this session's own tab/pane is
+  // refused even in a chained command, while closing a worker's pane is allowed
+  selfTab = 'tab_SELF'; selfPane = 'pane_SELF'
+  const selfCloseHerdrTab = await (async () => {
+    let ran = false
+    const r = await fire('tool.call', { tool: 'Bash', command: 'herdr tab close tab_SELF' }, async () => { ran = true; return {} })
+    return `${r?.deny ? 'deny' : 'pass'}:${ran ? 'ran' : 'held'}:${/HERDR_TAB_ID/.test(String(r?.deny ?? '')) ? 'self' : '-'}`
+  })()
+  const selfCloseHerdrPane = await (async () => {
+    let ran = false
+    const r = await fire('tool.call', { tool: 'Bash', command: 'git push origin main && herdr pane close pane_SELF' }, async () => { ran = true; return {} })
+    return `${r?.deny ? 'deny' : 'pass'}:${ran ? 'ran' : 'held'}:${/HERDR_PANE_ID/.test(String(r?.deny ?? '')) ? 'self' : '-'}`
+  })()
+  const selfCloseHerdrOther = await (async () => {
+    let ran = false
+    const r = await fire('tool.call', { tool: 'Bash', command: 'herdr pane close pane_WORKER' }, async () => { ran = true; return {} })
+    return `${r?.deny ? 'deny' : 'pass'}:${ran ? 'ran' : 'held'}`
+  })()
+  selfTab = undefined; selfPane = undefined
+  const selfCloseHerdr = { selfCloseHerdrTab, selfCloseHerdrPane, selfCloseHerdrOther }
   const roleAtDispatch = (() => { fs.writeFileSync(recPath, '{}'); return null })()
   // a delivered Builder brief writes the role on the record at dispatch
   await sendBrief('/astra-implement-with-tdd AB-9\nQA: none — no surface')
@@ -3179,7 +3255,7 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
   const deployNewMerge = r2d?.deny && /1 merge\(s\) since the last integration round/.test(String(r2d.deny)) && /Merge deploy-side two/.test(String(r2d.deny)) ? 'deny:named' : 'wrong'
   fs.unlinkSync(deployPlug); gd('branch', '-q', '-D', 'deploy-side')
   const deployGate = [deployNoPlug, deployNoRound, deployAfterRound, deployOther, deployNewMerge].join(',')
-  console.log(JSON.stringify({ deployGate, owedWhen, agentBuilder, agentPlugin, agentExplore, agentDev, agentPr, orcaInHerdr, orcaDocInHerdr, deadRow, deadBell, launchDoubled, launchPlain, kind, shaper, afterSend, afterAck, afterRetire, stubBells, stubLeft, deadTurnBellHeld, deadTurnBellRerung, deadTurnNoDouble, staleBells, staleRow, ownerBells, herdrClaim, subagentHeld, heldCleared, latestChip, mergeGap, mergeFull, mergeUi, mergeEmpty, mergeTddByBranch, mergeTddNoTest, prGate, prGhFallback, armOffDispatcher, armOffIntegration, mergeByShaLiveGapped, mergeByShaLiveFull, elsewhere, briefNoQa, briefUiNoSections, briefUiStd, briefUiSections, briefNoUi, briefUpgrade, briefAdvisor, closeRefusal, roleWritten, briefOverTarget, briefUnderTarget, briefToRegistered, log }))
+  console.log(JSON.stringify({ deployGate, owedWhen, agentBuilder, agentPlugin, agentExplore, agentDev, agentPr, orcaInHerdr, orcaDocInHerdr, deadRow, deadBell, launchDoubled, launchPlain, kind, shaper, afterSend, afterAck, afterRetire, stubBells, stubLeft, deadTurnBellHeld, deadTurnBellRerung, deadTurnNoDouble, staleBells, staleRow, ownerBells, herdrClaim, subagentHeld, heldCleared, latestChip, mergeGap, mergeFull, mergeUi, mergeEmpty, mergeTddByBranch, mergeTddNoTest, prGate, prGhFallback, armOffDispatcher, armOffIntegration, mergeByShaLiveGapped, mergeByShaLiveFull, elsewhere, briefNoQa, briefQaPlan, briefUiNoSections, briefUiStd, briefUiSections, briefNoUi, briefUpgrade, briefAdvisor, closeRefusal, selfCloseHerdr, roleWritten, briefOverTarget, briefUnderTarget, briefToRegistered, log }))
 })().catch(e => { console.error(e); process.exit(2) })
 DRVEOS
   mod_drive() {  # $1 mod dir → prints {afterSend, afterAck, afterRetire}
@@ -3219,6 +3295,18 @@ DRVEOS
     ok "merge gate (8.0.0): a recorded pane missing astra-review is refused before the merge runs; under the PR gate only the Reviewer's approve at the branch head (local record or cross-vendor GitHub PR fallback taking ONLY the latest verdict) and QA after it admit the merge; a commit after approve or newer changes verdict is refused; merges without TDD test file or RED run pass; UI and anti-slop checks stay enforced; the dispatcher's prompt names the off arm scope and its marker"
   else
     bad "mod merge gate" "$out"
+  fi
+  # 8.1.0 — QA plan is optional on Builder briefs; if named, the path must exist
+  if says "$out" '"briefQaPlan":{"briefWalkNoPlan":"sent","briefWalkBadPlan":"refused:' && says "$out" 'QA plan: docs/qa/nonexistent.md does not exist' && says "$out" '"briefWalkGoodPlan":"sent"}'; then
+    ok "QA plan optional (8.1.0): QA: walk without QA plan is delivered; QA plan pointing at a nonexistent path is refused; QA plan pointing at an existing file is delivered"
+  else
+    bad "mod optional QA plan (8.1.0)" "$(printf '%s' "$out" | grep -o '"briefQaPlan":{[^}]*}')"
+  fi
+  # 8.1.0 — Herdr self-close guard in the mod
+  if says "$out" '"selfCloseHerdr":{"selfCloseHerdrTab":"deny:held:self","selfCloseHerdrPane":"deny:held:self","selfCloseHerdrOther":"pass:ran"}'; then
+    ok "mod self-close guard (Herdr, 8.1.0): closing this session's own HERDR_TAB_ID or HERDR_PANE_ID is refused (including in chained commands), while closing a worker's pane is allowed"
+  else
+    bad "mod self-close guard (Herdr, 8.1.0)" "$(printf '%s' "$out" | grep -o '"selfCloseHerdr":{[^}]*}')"
   fi
   # 4.1.0 — the four gates no field data had seen fire, each shown firing on its planted defect
   if says "$out" '"briefNoQa":"refused:' && says "$out" 'no \"QA:' && says "$out" '"briefUiNoSections":"refused:' && says "$out" 'FLOW names astra-ui' && says "$out" '"briefUiNoSpine":"refused:' && says "$out" 'declares no design spine' && says "$out" '"briefUiSpineUncommitted":"refused:' && says "$out" 'not committed on the base' && says "$out" '"briefUiNoSlopPlug":"refused:' && says "$out" 'declares no anti-slop skill' && says "$out" '"briefUiSlopUnresolved":"refused:' && says "$out" 'none resolves to a SKILL.md' && says "$out" '"briefUiSlopNotInFlow":"refused:' && says "$out" 'not the project' && says "$out" '"uiStampWritten":"x-anti-slop"' && says "$out" '"briefUiHomeSymlink":"sent"' && says "$out" '"briefUiSections":"sent"' && says "$out" '"briefNoUi":"sent"' && says "$out" '"briefUpgrade":"refused:' && says "$out" '"briefAdvisor":"refused:' && says "$out" '"closeRefusal":"deny:held"' && says "$out" '"roleWritten":true' && says "$out" '"briefOverTarget":"refused:' && says "$out" '"briefUnderTarget":"sent"' && says "$out" '"briefToRegistered":"sent"' && says "$out" '"deployGate":"pass:ran,deny:held,pass:ran,pass:ran,deny:named"'; then
@@ -3370,8 +3458,8 @@ EOS
     bad "mod orca pane" "$out"
   fi
   out="$(mod_drive "$MOD" orcadisp)"
-  if says "$out" '"closeSubst":"deny:held:literal","closeBacktick":"deny:held:literal","closeLiteral":"pass:ran:-","closeLiteralReaped":true,"orphanLiveKept":true,"disconnectedReaped":true,"createClaim":"true,true,true","claimLoop":"deny:held","claimLoopNoEntry":true,"bareKey":"deny:held,deny:held,pass:ran","paneHome":"deny:held,deny:held,deny:held,pass:ran","paneHomeNoClaim":true,"restartBell":"1:true:true","goneMidTurn":"pass,deny,pass:removed,deny:kept"'; then
-    ok "orca dispatcher (6.1.1): a terminal close with a substituted --terminal is refused and told to pass the literal handle; a literal close on an entry whose worktree is gone removes the entry; at git worktree remove an orphaned-but-connected terminal keeps its entry and a disconnected one goes; the session that creates a pane claims its entry as dispatcher; a create or a worktree activate that names a ticket checkout is refused and claims nothing, the base form runs (6.1.12); a pending turn end whose dispatcher socket is gone (both restarted, 6.1.9) rings once here and the entry stays; a mid-turn entry whose terminal shows connected: false is closed and its worktree removed, a connected one is refused"
+  if says "$out" '"closeSubst":"deny:held:literal","closeBacktick":"deny:held:literal","closeLiteral":"pass:ran:-","closeLiteralReaped":true,"orphanLiveKept":true,"disconnectedReaped":true,"createClaim":"true,true,true","claimLoop":"deny:held","claimLoopNoEntry":true,"bareKey":"deny:held,deny:held,pass:ran","paneHome":"deny:held,deny:held,deny:held,pass:ran","paneHomeNoClaim":true,"restartBell":"1:true:true","goneMidTurn":"pass,deny,pass:removed,deny:kept","selfCloseOrcaChained":"deny:held:self","selfCloseOrcaWorker":"pass:ran"'; then
+    ok "orca dispatcher (6.1.1 / 8.1.0): a terminal close with a substituted --terminal is refused and told to pass the literal handle; a literal close on an entry whose worktree is gone removes the entry; at git worktree remove an orphaned-but-connected terminal keeps its entry and a disconnected one goes; the session that creates a pane claims its entry as dispatcher; a create or a worktree activate that names a ticket checkout is refused and claims nothing, the base form runs (6.1.12); a pending turn end whose dispatcher socket is gone (both restarted, 6.1.9) rings once here and the entry stays; a mid-turn entry whose terminal shows connected: false is closed and its worktree removed, a connected one is refused; closing this session's own ORCA_TERMINAL_HANDLE (including in a chained command) is refused while closing a worker's handle is allowed (8.1.0)"
   else
     bad "mod orca close" "$out"
   fi
@@ -3484,6 +3572,29 @@ EOS
     ok "planted: a send keyed by the typed string stays \"sent\" through the ack and past the lane's retirement; a stub entry rings; a hold never times out; a subagent's turn.start holds the bell; a flushed bell leaves its held status standing; a merge with a gapped record goes through"
   else
     bad "mod send/ack planted defect" "the driver did not show the stuck chip: $out"
+  fi
+  # 8.1.0 — planted defect on self-close guard in register.tsx: removing the handle/id check
+  # admits closing this session's own Orca terminal and Herdr tab/pane
+  rm -rf "$TMP/mod-no-self-close"; cp -R "$MOD" "$TMP/mod-no-self-close"
+  python3 - "$TMP/mod-no-self-close/hooks/register.tsx" <<'EOS'
+import sys
+p = sys.argv[1]; s = open(p).read()
+old1 = "if (handle === myOrca) {"
+assert old1 in s, "orca self-close check not found"
+s = s.replace(old1, "if (false) {", 1)
+old2 = "if (kind === 'pane' && myHerdrPane && id === myHerdrPane) {"
+assert old2 in s, "herdr pane self-close check not found"
+s = s.replace(old2, "if (false) {", 1)
+old3 = "if (kind === 'tab' && myHerdrTab && id === myHerdrTab) {"
+assert old3 in s, "herdr tab self-close check not found"
+open(p, 'w').write(s.replace(old3, "if (false) {", 1))
+EOS
+  out_sc_orca="$(mod_drive "$TMP/mod-no-self-close" orcadisp)"
+  out_sc_herdr="$(mod_drive "$TMP/mod-no-self-close")"
+  if says "$out_sc_orca" '"selfCloseOrcaChained":"pass:ran:-"' && says "$out_sc_herdr" '"selfCloseHerdrTab":"pass:ran:-","selfCloseHerdrPane":"pass:ran:-"'; then
+    ok "planted: removing the mod's self-close guard admits closing this session's own Orca terminal and Herdr tab/pane (8.1.0)"
+  else
+    bad "mod self-close planted defect" "orca=$out_sc_orca herdr=$(printf '%s' "$out_sc_herdr" | grep -o '"selfCloseHerdr":{[^}]*}')"
   fi
   # 8.0.0 — planted defect on GitHub PR fallback: reading the earliest verdict instead of the latest
   # lets an older approve pass even after a newer changes verdict

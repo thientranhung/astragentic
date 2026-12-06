@@ -18,7 +18,7 @@ and every Claude session in the project loads it with no flag and no setup.
 | Watch the turn | the pane reports `TURN-END` when a turn ends with none of its agents still running, and wakes you with a prompt |
 | Route a pane's sends to you | the pane's overlay names your session; a SendMessage from it to any name no agent of its own carries (a peer Builder, a session in another project) goes to you instead, and the pane's status line says so |
 | Announce a newer release | at your session start the mod asks the package remote for its newest tag once and shows a chip on your band; `.astraler/astragentic.sh update` prints the gap and the one-liner. Applying stays the owner's call |
-| Protect a working pane | `herdr tab\|pane\|workspace close` and `orca terminal close` on a mid-turn pane are refused; a `herdr` command in an Orca session, or an `orca` command in a Herdr session, is refused outright (one host per session, 6.1.0) |
+| Protect a working pane | `herdr tab\|pane\|workspace close` and `orca terminal close` on a mid-turn pane or your own `$ORCA_TERMINAL_HANDLE` / `$HERDR_TAB_ID` / `$HERDR_PANE_ID` are refused; a `herdr` command in an Orca session, or an `orca` command in a Herdr session, is refused outright (one host per session, 6.1.0) |
 | Claim before the brief | a brief for a ticket the tracker reports unclaimed is not sent |
 | Tracker write-back after a merge | the merge result carries the note, the line turns red, and no brief is sent until `scripts/ticket-done.sh` has stamped it |
 | Release a worktree's resources | `release-worktree-resources.sh` runs at `git worktree remove`; the record entry goes with the worktree when its tab is gone (an Orca terminal that `show`s `connected: false` is gone; `orphaned: true` alone is a live PTY with no UI pane, 6.1.1), else at the tab close; `orca terminal close --terminal $(…)` is refused — the handle must be literal for the guard and the record to find the entry |
@@ -122,16 +122,15 @@ on; the order was in thomas.md and nothing read it.
 
 ## The station owes QA, and the brief says which
 
-**No QA plan, no dispatch.** A Builder brief is not sent until a committed
-`docs/qa/plan-<slug>.md` covers the ticket. The brief names it on a `QA plan: <path>` line, and
-the mod refuses a brief whose `QA:` mode is not `none` without one, or whose path does not
-exist in this checkout. A loose ticket gets its plan from `test-design` over its acceptance
-criteria; a ticket with no surface gets `QA: none — <why>` and needs no plan line.
+**`QA plan: <path>` is optional.** Do not block dispatch to hand-write a `docs/qa/plan-<slug>.md`
+file. When a brief names `QA plan: <path>`, the mod verifies that the path exists in this checkout
+and refuses a missing path; when omitted, QA derives its trace matrix directly from the ticket's
+Acceptance Criteria and PR body.
 
 **A Builder's brief carries `QA: walk|probe|verify|none — <why>`.** The board shows `qa ○ walk`
 on that ticket until a QA pane keyed `qa:<key>` ends a turn after the Builder's last, then
-`qa ✓ walk`; a merge without it carries a red note naming the mode owed. `none` with a reason
-owes nothing.
+`qa ✓ walk`; a merge without it carries a red note naming the mode owed. `QA: none — <why>` owes
+no QA pane and no plan line.
 
 **A QA pane is recorded under `qa:<key>`**, never the ticket's own key, which would overwrite
 the Builder's entry. Its brief carries `Mode: walk|probe|verify`, which the mod records and

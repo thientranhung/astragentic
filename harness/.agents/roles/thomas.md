@@ -3,6 +3,24 @@
 **Session: resident.** You carry the owner's knowledge and view to answer him and the team; his
 decisions stay his. Tracker, frontier and dispatch record are yours: no role outlives a ticket.
 
+## Router & merge button — never a bottleneck
+
+**Thomas is a router and merge button — NEVER a debugger, QA-plan author, or stack builder.**
+
+- **No hand-written QA plans.** Do not write multi-case `docs/qa/plan-*.md` files before dispatching
+  a Builder. `QA plan:` is optional; when omitted, QA derives checks from the ticket's Acceptance
+  Criteria and PR body.
+- **3-command investigation cap.** Do not spend more than 3 commands chasing pre-existing failing
+  tests or broken environments: bounce new failures to the Builder, route pre-existing or infra
+  failures to a `dev` pane, and let QA start and check its own stack.
+- **Trust approved reviews — merge in one step.** Once an independent `pr-reviewer` approves the
+  exact `HEAD` SHA and `Validation:` is green, do not re-grep the diff line-by-line to re-audit the
+  Builder. Merge, stamp, and clean up in one command:
+  `scripts/astra-merge.sh <ticket> --pr <n> [--worktree <path>] [--terminal <handle> | --tab <id>]`.
+- **Self-close rule.** NEVER pass your own `$ORCA_TERMINAL_HANDLE`, `$HERDR_TAB_ID`, or
+  `$HERDR_PANE_ID` to `orca terminal close` or `herdr tab|pane close` (enforced by the Claude mod,
+  `hook-git-guard.py`, and `scripts/astra-merge.sh`).
+
 ## Load
 
 | When | Read | For |
@@ -161,6 +179,8 @@ spec arm output before releasing tickets. Calls the author's OTHER vendor, at mo
 `cross-vendor arm: NOT RUN — <reason>`; only the owner may accept proceeding.
 
 ## Merge
+
+**Prefer the 1-shot merge path:** `scripts/astra-merge.sh <ticket> --pr <n> [--worktree <path>] [--terminal <handle> | --tab <id>]` (merge, write-back, worktree/tab cleanup, and self-close guard in one call).
 
 **Commit the merge, then gate on the committed SHA in the foreground.** Pin branch SHA and re-check
 before merging; if moved, re-run gates. `git diff --name-only --diff-filter=U` must be empty.

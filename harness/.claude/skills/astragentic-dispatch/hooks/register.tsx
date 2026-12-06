@@ -1857,13 +1857,10 @@ export const register: Register = on => {
     // stamp, so a lane dispatched before the plug existed is judged by its own brief, not by a
     // plug written later. Null on a brief with no UI step clears a stale stamp from a prior brief.
     let uiStandardStamp: string[] | null = null
-    // NO QA PLAN, NO DISPATCH — the owner's rule (2026-10-10), replacing the payload's earlier
-    // default where QA inferred a plan and capped its verdict at CONCERNS. A Builder brief
-    // carries `QA: walk|probe|verify|none — <why>` and, unless none, `QA plan: <path>` naming a
-    // committed docs/qa/plan-*.md that exists in this checkout. A loose ticket with no spec gets
-    // its plan from test-design run over its acceptance criteria; a ticket with no surface gets a
-    // plan line saying none. The gate is here because the brief is the one moment every dispatch
-    // passes through.
+    // QA DECLARATION AT DISPATCH (8.1.0: QA plan optional). A Builder brief carries
+    // `QA: walk|probe|verify|none — <why>`. `QA plan: <path>` is optional: when omitted, QA reads
+    // Acceptance Criteria + PR body directly; when named, the path must exist in this checkout so
+    // typos are caught before dispatch.
     if (!me && root && e.origin.kind === 'model' && e.agentId === undefined && /^\/astra-implement-with-tdd\b/.test(first)) {
       const body = e.text.replace(/```[\s\S]*?```/g, '')
       const qa = body.match(/^[ \t]*QA[ \t]*:[ \t]*(walk|probe|verify|none)\b/im)?.[1]?.toLowerCase()
@@ -1871,13 +1868,10 @@ export const register: Register = on => {
       if (!qa) {
         return { isDelivered: false, reason: `${MARK} not sent. The brief carries no "QA: walk|probe|verify|none — <why>" line. Every Builder brief declares what the station owes the ticket before merge (dispatch-ticket-claude § The station owes QA).` }
       }
-      if (qa !== 'none') {
-        if (!plan) {
-          return { isDelivered: false, reason: `${MARK} not sent. QA: ${qa} is declared but no "QA plan: docs/qa/plan-<slug>.md" line names the plan. No QA plan, no dispatch: run test-design over the spec, or over the ticket's acceptance criteria when it has no spec, commit the plan, then send this brief again.` }
-        }
+      if (qa !== 'none' && plan) {
         const planPath = plan.startsWith('/') ? plan : `${root}/${plan}`
         if (!(await exists($, planPath))) {
-          return { isDelivered: false, reason: `${MARK} not sent. QA plan: ${plan} does not exist in this checkout. Commit the plan test-design wrote, then send this brief again.` }
+          return { isDelivered: false, reason: `${MARK} not sent. QA plan: ${plan} does not exist in this checkout. Commit the plan, fix the path, or omit the optional QA plan line, then send this brief again.` }
         }
       }
       // A UI TICKET CARRIES GLANCE, STATES AND CRITERIA (5.0.0). The brief's FLOW line naming
@@ -2259,6 +2253,53 @@ export const register: Register = on => {
     }
     if (host === 'herdr' && orca) {
       return { deny: `astragentic-dispatch: this session runs in Herdr (HERDR_ENV=1); \`orca ${orca[1]}\` would put the work in Orca. Use the Herdr rows of dispatch-ticket, or stop and tell the owner.` }
+    }
+    return next(e)
+  })
+
+  // -- self-close guard (8.1.0) --------------------------------------------------------------
+  // Measured downstream 2026-12-06: a dispatcher ran `git push origin main ...;
+  // orca terminal close --terminal <own handle>` using its own ORCA_TERMINAL_HANDLE, killing
+  // its own tab mid-cleanup. Inspect EVERY close match across chained commands (matchAll) for
+  // any session (root dispatcher or dispatched worker) and refuse closing its own handle/id.
+  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
+    const cmd = runnable(e.command)
+    const orcaCloseRe = new RegExp(AT_COMMAND + String.raw`(?:(?:do|then|else)\s+)*(?:\S*/)?orca\b[^\n;&|]*?\sterminal\s+close\b[^\n;&|]*?--terminal[\s=]+['"]?([A-Za-z0-9:_-]+)`, 'g')
+    const herdrCloseRe = new RegExp(AT_COMMAND + String.raw`(?:(?:do|then|else)\s+)*(?:\S*/)?herdr\b[^\n;&|]*?\s(tab|pane)\s+close\s+(?:-[A-Za-z0-9-]+\s+)*['"]?([A-Za-z0-9:_-]+)`, 'g')
+    const orcaMatches = [...cmd.matchAll(orcaCloseRe)]
+    const herdrMatches = [...cmd.matchAll(herdrCloseRe)]
+    if (orcaMatches.length > 0) {
+      const myOrca = (await $.env.get('ORCA_TERMINAL_HANDLE'))?.trim() || ''
+      if (myOrca) {
+        for (const m of orcaMatches) {
+          const handle = m[1]
+          if (handle === myOrca) {
+            if (me && root) await logRefusal($, root, me.key, 'self-close', `orca terminal close --terminal ${handle}`)
+            return {
+              deny: `astragentic-dispatch: refusing to close ${handle} — that is THIS session's own ORCA_TERMINAL_HANDLE. Closing it kills your own pane mid-command. Read the worker's handle from .astraler/state/dispatch-record.json (or .astraler/state/lanes/) and close only the worker's handle.`,
+            }
+          }
+        }
+      }
+    }
+    if (herdrMatches.length > 0) {
+      const myHerdrTab = (await $.env.get('HERDR_TAB_ID'))?.trim() || ''
+      const myHerdrPane = (await $.env.get('HERDR_PANE_ID'))?.trim() || ''
+      for (const m of herdrMatches) {
+        const [, kind, id] = m
+        if (kind === 'pane' && myHerdrPane && id === myHerdrPane) {
+          if (me && root) await logRefusal($, root, me.key, 'self-close', `herdr pane close ${id}`)
+          return {
+            deny: `astragentic-dispatch: refusing to close pane ${id} — that is THIS session's own HERDR_PANE_ID. Closing it kills your own pane mid-command. Read the worker's pane_id from .astraler/state/dispatch-record.json (or .astraler/state/lanes/) and close only the worker's pane.`,
+          }
+        }
+        if (kind === 'tab' && myHerdrTab && id === myHerdrTab) {
+          if (me && root) await logRefusal($, root, me.key, 'self-close', `herdr tab close ${id}`)
+          return {
+            deny: `astragentic-dispatch: refusing to close tab ${id} — that is THIS session's own HERDR_TAB_ID. Closing it kills your own tab mid-command. Read the worker's tab_id from .astraler/state/dispatch-record.json (or .astraler/state/lanes/) and close only the worker's tab.`,
+          }
+        }
+      }
     }
     return next(e)
   })

@@ -1,3 +1,22 @@
+# Astragentic 8.1.0
+
+**Thin Thomas — Zero-Bottleneck Merge & Self-Close Guard.** Eliminates Thomas's merge-path friction,
+removes the mandatory hand-written QA plan dispatch blocker, guards against self-closing Thomas's own
+terminal/tab/pane, and fixes `usage-report.py` root-session misattribution. Measured on `nizzy`
+(2026-12-06).
+
+| change | số đo | nguồn |
+|---|---|---|
+| **Self-close guard in Claude mod, `scripts/hook-git-guard.py`, and `scripts/astra-merge.sh`:** refuses passing the caller's own `$ORCA_TERMINAL_HANDLE`, `$HERDR_TAB_ID`, or `$HERDR_PANE_ID` to `orca terminal close` or `herdr tab\|pane close` | `2026-12-06T11:47:10Z` (TRA-1892): `orca terminal close --terminal term_35c8e9cf-...` killed Thomas's own tab mid-cleanup (`ptyKilled: true, cause: operator_close`) | `nizzy` 2026-12-06 incident log |
+| **1-shot `scripts/astra-merge.sh` merge, write-back & cleanup helper:** merges the approved PR, runs `scripts/ticket-done.sh`, releases/removes the worktree, deletes the branch, and closes the dispatched terminal/tab (with self-close check) in one command | Thomas session `5dbeec7a`: 430 model calls / 364 Bash calls (91%) in 5 h; 25–40 piecemeal Bash calls per merge | `nizzy` 2026-12-06 session `5dbeec7a` |
+| **Optional `QA plan:` (retired "No QA plan, no dispatch" refusal):** mod verifies `QA plan: <path>` only when named; `qa.md` derives its trace matrix directly from the ticket's Acceptance Criteria + PR body when omitted, and runs its own stack/env check inside the QA pane | Thomas session `5dbeec7a`: 220 min between TRA-1885 → TRA-1886 for a 5-line patch (gate ~3 min) due to hand-writing a 24-case QA plan, chasing 2 pre-existing failing selftests, and pre-building the QA env | `nizzy` 2026-12-06 session `5dbeec7a` |
+| **Thin Thomas contract (`thomas.md`) & synced dispatch skills (`dispatch-ticket/{SKILL,CLEANUP,ORCA}.md`, `dispatch-ticket-claude/SKILL.md`):** defines Thomas strictly as a router & merge button — no hand-written QA plans, 3-command cap on pre-existing/env failures (bounce to Builder / `dev` / QA), trust independent `pr-reviewer` approval at `HEAD` without re-grepping the diff, and never self-close | `thomas.md` & `qa.md` stay inside always-on word budgets (`docs-staleness-audit.sh` clean); `.agents/skills/` ↔ `.claude/skills/` 100% byte-identical | `docs-staleness-audit.sh`, `diff -q` |
+| **Accurate `scripts/usage-report.py` role attribution:** excludes non-Thomas root-directory Q&A sessions from the `thomas` bucket so per-role turn and cost metrics measure real orchestration load | Root-dir Q&A session `f1f46f21` (3,232 turns / 3,060 `Read` calls) was misclassified into `thomas` | `nizzy` 2026-12-06 `usage-report.py` audit |
+
+No manual migration required from 8.0.x.
+
+---
+
 # Astragentic 8.0.1
 
 Patch release closing role and dispatch-skill wording leftovers from 8.0.0 so every role contract and Claude dispatch doc matches 8.0.0 behavior.

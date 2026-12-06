@@ -853,6 +853,67 @@ def find_broker_pid(resident):
     return None
 
 
+def check_self_close(cmds, cmd):
+    """Defense-in-depth self-close guard (8.1.0, measured downstream 2026-12-06).
+    Refuse any command segment that closes THIS session's own Orca terminal or Herdr tab/pane,
+    for any role (resident or worker, even without the dispatch mod)."""
+    my_orca = os.environ.get("ORCA_TERMINAL_HANDLE", "").strip()
+    my_herdr_tab = os.environ.get("HERDR_TAB_ID", "").strip()
+    my_herdr_pane = os.environ.get("HERDR_PANE_ID", "").strip()
+    if not (my_orca or my_herdr_tab or my_herdr_pane):
+        return
+    for argv in cmds:
+        if not argv:
+            continue
+        exe = posixpath.basename(argv[0])
+        words = argv[1:]
+        if exe == "orca" and my_orca:
+            if any(words[i] == "terminal" and words[i + 1] == "close" for i in range(len(words) - 1)):
+                handles = []
+                i = 0
+                while i < len(words):
+                    w = words[i]
+                    if w == "--terminal" and i + 1 < len(words):
+                        handles.append(words[i + 1])
+                        i += 2
+                        continue
+                    if w.startswith("--terminal="):
+                        handles.append(w.split("=", 1)[1])
+                    i += 1
+                for h in handles:
+                    if h == my_orca:
+                        deny(
+                            "refusing to close %s — that is THIS session's own "
+                            "ORCA_TERMINAL_HANDLE. Closing it kills your own pane mid-command. "
+                            "Read the worker's handle from .astraler/state/dispatch-record.json "
+                            "(or .astraler/state/lanes/) and close only the worker's handle." % h,
+                            cmd,
+                        )
+        elif exe == "herdr" and (my_herdr_tab or my_herdr_pane):
+            for i in range(len(words) - 1):
+                if words[i] in ("tab", "pane") and words[i + 1] == "close":
+                    kind = words[i]
+                    operands = [a for a in words[i + 2:] if not a.startswith("-")]
+                    target = operands[0] if operands else ""
+                    if kind == "pane" and my_herdr_pane and target == my_herdr_pane:
+                        deny(
+                            "refusing to close pane %s — that is THIS session's own "
+                            "HERDR_PANE_ID. Closing it kills your own pane mid-command. "
+                            "Read the worker's pane_id from .astraler/state/dispatch-record.json "
+                            "(or .astraler/state/lanes/) and close only the worker's pane." % target,
+                            cmd,
+                        )
+                    if kind == "tab" and my_herdr_tab and target == my_herdr_tab:
+                        deny(
+                            "refusing to close tab %s — that is THIS session's own "
+                            "HERDR_TAB_ID. Closing it kills your own tab mid-command. "
+                            "Read the worker's tab_id from .astraler/state/dispatch-record.json "
+                            "(or .astraler/state/lanes/) and close only the worker's tab." % target,
+                            cmd,
+                        )
+                    break
+
+
 def main():
     try:
         payload = json.load(sys.stdin)
@@ -905,6 +966,8 @@ def main():
         # guard examined from one it declined to have an opinion about.
         log("no-opinion(%s)" % OUT_OF_SCOPE[0], cmd)
         sys.exit(0)
+
+    check_self_close(cmds, cmd)
 
     for argv in cmds:
         exe = posixpath.basename(argv[0]) if argv else ""

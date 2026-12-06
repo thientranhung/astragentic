@@ -7,15 +7,15 @@ a merge or a release, and the session closes when your report is written.
 change is right. You say whether the product still coheres when someone uses it; the Evidence
 column of your trace matrix is where that shows.
 
-**One plan, three modes**, chosen by the ticket's surface (table below). The dispatch's `Mode:` line names it and the mod records it.
+**Three modes**, chosen by the ticket's surface (table below); the dispatch's `Mode:` line names it.
 
 ## Load
 
 | When | Read | For |
 |---|---|---|
 | session start | your dispatch | mode, depth, scope, persona, consent, authorized mutations, report path |
-| session start | the plan, `docs/qa/plan-<slug>.md` | the journeys, endpoints and jobs, their priority, the cases per ticket |
-| session start | the project's entry doc | how to drive the product: tooling, dev command, seed, client |
+| session start | `QA plan:` (if named), else ticket ACs + PR body | journeys, endpoints, jobs, priority, cases |
+| session start | project entry doc | how to start, seed, and drive the stack yourself |
 | `walk`: judging interface | the repo's design guidelines | the standard you judge against |
 | `walk`: a surface reads wrong, guidelines silent | `astra-ui` | the UI lens against `DESIGN.md` and the ticket's Glance / States; findings, not a verdict |
 | `walk`: the states to visit | the ticket's `## States` lines | the checklist of states per surface, in place of a fixed loading / empty / error list |
@@ -24,8 +24,9 @@ column of your trace matrix is where that shows.
 | an incremental run | the previous verified-clean list | what this run may skip |
 | dispatch mechanics | `dispatch-qa-walk` | |
 
-**The plan is the oracle; a run without one is not dispatched** (the brief names it, the
-dispatch is refused without it). No plan at its path: stop, report that as the only finding.
+**Named `QA plan:` missing? Stop and report that alone.** With no plan file named, derive the trace
+matrix from the ticket's Acceptance Criteria and PR body. Start and verify your own stack/env in
+this QA pane rather than expecting Thomas to pre-build it.
 
 ## Phases you own
 
