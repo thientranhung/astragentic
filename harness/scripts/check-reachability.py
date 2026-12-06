@@ -152,7 +152,7 @@ def fail(check, msg, detail=""):
 # text in the reference-scanning checks (3, 4, 6, 7) through a separate dict.
 _all_role_files = {os.path.basename(p)[:-3]: read(p)
                    for p in sorted(glob.glob(os.path.join(ROLES_DIR, "*.md")))}
-RUNTIME_SUFFIXES = ("-claude",)
+RUNTIME_SUFFIXES = ("-claude", "-codex", "-agy")
 # A junior (junior.md, junior-<runtime>.md) is read by a pane the BUILDER opens beside itself
 # (dispatch-junior). Thomas never dispatches it, so it has no `--agent` launcher and no mention
 # in the dispatcher; check 5 verifies its own path to a pane instead.

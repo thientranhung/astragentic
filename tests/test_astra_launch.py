@@ -1,0 +1,400 @@
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / 'harness' / 'scripts' / 'astra-launch.py'
+SCAFFOLD_ORCH = ROOT / 'harness' / '.agents' / 'orchestrator.md'
+
+MIXED_ORCHESTRATOR = """# Orchestrator
+
+## Workspace identity
+
+| Field | Value |
+|---|---|
+| workspace-label | `demo-proj` |
+| builder-target | `4` |
+
+## Active assignments
+
+| Role | Runtime | Model | Effort | Advisor |
+|---|---|---|---|---|
+| thomas | claude | claude-opus-5 | medium | fable |
+| ba | agy | gemini-3.1-pro | medium | |
+| shaper | claude | claude-opus-5 | high | fable |
+| builder | codex | gpt-5.4 | high | opus |
+| builder-quick | agy | gemini-3.1-flash | low | opus |
+| qa | agy | gemini-3.1-pro | low | |
+| pr-reviewer | codex | gpt-5.4 | medium | |
+| dev | claude | claude-sonnet-5 | medium | |
+
+## Junior
+
+| Role | Runtime | Model | Effort |
+|---|---|---|---|
+| builder | none | | |
+| dev | grok | grok-4.7 | high |
+
+## Cross-vendor arm
+
+| Scope | Codex | Claude lens |
+|---|---|---|
+| ticket | no | yes |
+"""
+
+
+class AstraLaunchTests(unittest.TestCase):
+    def run_cli(self, *args, env=None):
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), *args],
+            text=True,
+            capture_output=True,
+            env=env,
+        )
+
+    def write_orchestrator(self, tmpdir: str, content: str) -> Path:
+        orch = Path(tmpdir) / '.agents' / 'orchestrator.md'
+        orch.parent.mkdir(parents=True, exist_ok=True)
+        orch.write_text(content, encoding='utf-8')
+        return orch
+
+    def test_script_is_executable(self):
+        self.assertTrue(SCRIPT.is_file())
+        self.assertTrue(os.access(SCRIPT, os.X_OK))
+
+    def test_scaffold_orchestrator_has_advisor_header_and_all_roles(self):
+        text = SCAFFOLD_ORCH.read_text(encoding='utf-8')
+        self.assertIn('| Role | Runtime | Model | Effort | Advisor |', text)
+        for role in (
+            'thomas',
+            'ba',
+            'shaper',
+            'builder',
+            'builder-quick',
+            'quick-builder',
+            'pr-reviewer',
+            'qa',
+            'dev',
+        ):
+            with self.subTest(role=role):
+                res = self.run_cli(
+                    role,
+                    '--project',
+                    str(ROOT / 'harness'),
+                    '--dry-run',
+                )
+                self.assertEqual(res.returncode, 0, res.stderr)
+                data = json.loads(res.stdout)
+                self.assertEqual(data['role'], role)
+                self.assertEqual(data['runtime'], 'claude')
+                self.assertEqual(data['argv'][0], 'claude')
+
+    def test_parses_only_active_assignments_and_ignores_junior_builder_collision(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.write_orchestrator(tmp, MIXED_ORCHESTRATOR)
+            res = self.run_cli('builder', '--project', tmp, '--dry-run')
+            self.assertEqual(res.returncode, 0, res.stderr)
+            data = json.loads(res.stdout)
+            self.assertEqual(data['runtime'], 'codex')
+            self.assertEqual(data['model'], 'gpt-5.4')
+            self.assertEqual(data['effort'], 'high')
+            # dev row in ## Junior (grok) must also be ignored
+            dev_res = self.run_cli('dev', '--project', tmp, '--dry-run')
+            self.assertEqual(dev_res.returncode, 0, dev_res.stderr)
+            dev_data = json.loads(dev_res.stdout)
+            self.assertEqual(dev_data['runtime'], 'claude')
+            self.assertEqual(dev_data['model'], 'claude-sonnet-5')
+
+    def test_claude_argv_with_advisor_effort_and_optional_yolo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.write_orchestrator(tmp, MIXED_ORCHESTRATOR)
+            res = self.run_cli('thomas', '--project', tmp, '--dry-run')
+            self.assertEqual(res.returncode, 0, res.stderr)
+            data = json.loads(res.stdout)
+            self.assertEqual(
+                data['argv'],
+                [
+                    'claude',
+                    '--agent',
+                    'thomas',
+                    '--model',
+                    'claude-opus-5',
+                    '--effort',
+                    'medium',
+                    '--advisor',
+                    'fable',
+                ],
+            )
+            self.assertFalse(data['readonly'])
+            self.assertNotIn('--dangerously-skip-permissions', data['argv'])
+
+            # Explicit --yolo adds --dangerously-skip-permissions
+            yolo_res = self.run_cli('thomas', '--project', tmp, '--yolo', '--dry-run')
+            self.assertEqual(yolo_res.returncode, 0, yolo_res.stderr)
+            yolo_data = json.loads(yolo_res.stdout)
+            self.assertEqual(yolo_data['argv'][-1], '--dangerously-skip-permissions')
+
+            # Blank advisor omits --advisor
+            dev_res = self.run_cli('dev', '--project', tmp, '--dry-run')
+            dev_data = json.loads(dev_res.stdout)
+            self.assertNotIn('--advisor', dev_data['argv'])
+
+    def test_agy_argv_write_readonly_yolo_and_ignores_advisor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.write_orchestrator(tmp, MIXED_ORCHESTRATOR)
+
+            # Write role without yolo
+            qa_res = self.run_cli('qa', '--project', tmp, '--dry-run')
+            self.assertEqual(qa_res.returncode, 0, qa_res.stderr)
+            qa_data = json.loads(qa_res.stdout)
+            self.assertEqual(
+                qa_data['argv'],
+                ['agy', '--agent', 'qa', '--model', 'gemini-3.1-pro', '--effort', 'low'],
+            )
+            self.assertFalse(qa_data['readonly'])
+
+            # Write role with --yolo
+            qa_yolo = json.loads(
+                self.run_cli('qa', '--project', tmp, '--yolo', '--dry-run').stdout
+            )
+            self.assertEqual(
+                qa_yolo['argv'],
+                [
+                    'agy',
+                    '--agent',
+                    'qa',
+                    '--model',
+                    'gemini-3.1-pro',
+                    '--effort',
+                    'low',
+                    '--dangerously-skip-permissions',
+                ],
+            )
+
+            # Readonly role (ba) gets --mode plan --sandbox even if --yolo is passed
+            ba_res = self.run_cli('ba', '--project', tmp, '--yolo', '--dry-run')
+            self.assertEqual(ba_res.returncode, 0, ba_res.stderr)
+            ba_data = json.loads(ba_res.stdout)
+            self.assertTrue(ba_data['readonly'])
+            self.assertEqual(
+                ba_data['argv'],
+                [
+                    'agy',
+                    '--agent',
+                    'ba',
+                    '--model',
+                    'gemini-3.1-pro',
+                    '--effort',
+                    'medium',
+                    '--mode',
+                    'plan',
+                    '--sandbox',
+                ],
+            )
+            self.assertNotIn('--dangerously-skip-permissions', ba_data['argv'])
+
+            # Advisor on non-Claude agy row (builder-quick has `opus`) is ignored
+            bq_data = json.loads(
+                self.run_cli('builder-quick', '--project', tmp, '--dry-run').stdout
+            )
+            self.assertNotIn('--advisor', bq_data['argv'])
+            self.assertIsNone(bq_data['advisor'])
+
+    def test_codex_argv_builder_readonly_yolo_and_bootstrap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.write_orchestrator(tmp, MIXED_ORCHESTRATOR)
+
+            # Builder on codex without --yolo
+            res = self.run_cli('builder', '--project', tmp, '--dry-run')
+            self.assertEqual(res.returncode, 0, res.stderr)
+            data = json.loads(res.stdout)
+            argv = data['argv']
+            self.assertEqual(
+                argv[:-1],
+                ['codex', '-m', 'gpt-5.4', '-c', 'model_reasoning_effort=high'],
+            )
+            self.assertIn('.agents/roles/builder.md', argv[-1])
+            self.assertIn('.agents/roles/builder-codex.md', argv[-1])
+            self.assertNotIn('builder-claude', argv[-1])
+            self.assertNotIn('--advisor', argv)
+            self.assertNotIn('--dangerously-bypass-approvals-and-sandbox', argv)
+
+            # Builder on codex with explicit --yolo
+            yolo_data = json.loads(
+                self.run_cli('builder', '--project', tmp, '--yolo', '--dry-run').stdout
+            )
+            self.assertEqual(
+                yolo_data['argv'][:-1],
+                [
+                    'codex',
+                    '-m',
+                    'gpt-5.4',
+                    '-c',
+                    'model_reasoning_effort=high',
+                    '--dangerously-bypass-approvals-and-sandbox',
+                ],
+            )
+
+            # Readonly pr-reviewer on codex gets -s read-only even with --yolo
+            pr_res = self.run_cli('pr-reviewer', '--project', tmp, '--yolo', '--dry-run')
+            self.assertEqual(pr_res.returncode, 0, pr_res.stderr)
+            pr_data = json.loads(pr_res.stdout)
+            self.assertTrue(pr_data['readonly'])
+            self.assertEqual(
+                pr_data['argv'][:-1],
+                ['codex', '-m', 'gpt-5.4', '-c', 'model_reasoning_effort=medium', '-s', 'read-only'],
+            )
+            self.assertIn('.agents/roles/pr-reviewer.md', pr_data['argv'][-1])
+            self.assertNotIn('builder-codex.md', pr_data['argv'][-1])
+            self.assertNotIn('--dangerously-bypass-approvals-and-sandbox', pr_data['argv'])
+
+    def test_distinguishes_builder_quick_config_from_quick_builder_role(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.write_orchestrator(tmp, MIXED_ORCHESTRATOR)
+
+            # builder --kind full uses `builder` row and `builder` agent
+            b_full = json.loads(
+                self.run_cli('builder', '--kind', 'full', '--project', tmp, '--dry-run').stdout
+            )
+            self.assertEqual(b_full['config_row'], 'builder')
+            self.assertEqual(b_full['agent'], 'builder')
+            self.assertEqual(b_full['runtime'], 'codex')
+
+            # builder --kind quick uses `builder-quick` row and `builder` agent
+            b_quick = json.loads(
+                self.run_cli('builder', '--kind', 'quick', '--project', tmp, '--dry-run').stdout
+            )
+            self.assertEqual(b_quick['config_row'], 'builder-quick')
+            self.assertEqual(b_quick['agent'], 'builder')
+            self.assertEqual(b_quick['runtime'], 'agy')
+            self.assertEqual(b_quick['argv'][0:3], ['agy', '--agent', 'builder'])
+
+            # builder-quick directly also uses `builder-quick` row and `builder` agent
+            bq_direct = json.loads(
+                self.run_cli('builder-quick', '--project', tmp, '--dry-run').stdout
+            )
+            self.assertEqual(bq_direct['config_row'], 'builder-quick')
+            self.assertEqual(bq_direct['agent'], 'builder')
+            self.assertEqual(bq_direct['argv'][0:3], ['agy', '--agent', 'builder'])
+
+            # quick-builder with no own row falls back to `builder-quick` config,
+            # but keeps `--agent quick-builder`!
+            qb = json.loads(
+                self.run_cli('quick-builder', '--project', tmp, '--dry-run').stdout
+            )
+            self.assertEqual(qb['config_row'], 'builder-quick')
+            self.assertEqual(qb['agent'], 'quick-builder')
+            self.assertEqual(qb['runtime'], 'agy')
+            self.assertEqual(qb['argv'][0:3], ['agy', '--agent', 'quick-builder'])
+
+            # When quick-builder has its own row, it uses its own row
+            custom = MIXED_ORCHESTRATOR.replace(
+                '| builder-quick | agy | gemini-3.1-flash | low | opus |',
+                '| builder-quick | agy | gemini-3.1-flash | low | opus |\n'
+                '| quick-builder | codex | gpt-5.4-mini | low | |',
+            )
+            self.write_orchestrator(tmp, custom)
+            qb_own = json.loads(
+                self.run_cli('quick-builder', '--project', tmp, '--dry-run').stdout
+            )
+            self.assertEqual(qb_own['config_row'], 'quick-builder')
+            self.assertEqual(qb_own['agent'], 'quick-builder')
+            self.assertEqual(qb_own['runtime'], 'codex')
+            self.assertIn('.agents/roles/quick-builder.md', qb_own['argv'][-1])
+            self.assertNotIn('builder-codex.md', qb_own['argv'][-1])
+
+    def test_argv_only_and_dry_run_host_args_never_wrap_orca_or_herdr(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            orch = self.write_orchestrator(tmp, MIXED_ORCHESTRATOR)
+            env = {
+                **os.environ,
+                'ORCA_PANE_KEY': 'tab:leaf',
+                'HERDR_ENV': '1',
+                'YOLO': '1',
+                'ASTRA_YOLO': '1',
+            }
+            dry = self.run_cli('builder', '--orchestrator', str(orch), '--dry-run', env=env)
+            self.assertEqual(dry.returncode, 0, dry.stderr)
+            data = json.loads(dry.stdout)
+
+            # Required JSON fields
+            for key in ('role', 'runtime', 'model', 'effort', 'readonly', 'argv', 'host_args'):
+                self.assertIn(key, data)
+            self.assertEqual(data['host_args']['herdr_kind'], 'codex')
+            self.assertEqual(data['host_args']['runtime_args'], data['argv'][1:])
+            self.assertEqual(shlex.split(data['host_args']['command']), data['argv'])
+
+            # Never wraps orca or herdr commands, never infers yolo from env
+            self.assertNotIn('orca', data['argv'])
+            self.assertNotIn('herdr', data['argv'])
+            self.assertFalse(data['yolo'])
+            self.assertNotIn('--dangerously-bypass-approvals-and-sandbox', data['argv'])
+
+            # --dry-run --json is also accepted cleanly (used by dispatch-ticket-{agy,codex})
+            dry_json = self.run_cli('builder', '--orchestrator', str(orch), '--dry-run', '--json', env=env)
+            self.assertEqual(dry_json.returncode, 0, dry_json.stderr)
+            self.assertEqual(json.loads(dry_json.stdout), data)
+
+            # --argv-only round-trips cleanly through shlex.split
+            argv_only = self.run_cli('builder', '--orchestrator', str(orch), '--argv-only', env=env)
+            self.assertEqual(argv_only.returncode, 0, argv_only.stderr)
+            self.assertEqual(shlex.split(argv_only.stdout.strip()), data['argv'])
+
+    def test_error_conditions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.write_orchestrator(tmp, MIXED_ORCHESTRATOR)
+
+            # --kind on non-builder role
+            res = self.run_cli('thomas', '--kind', 'quick', '--project', tmp, '--dry-run')
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn('--kind', res.stderr)
+
+            # Unsupported runtime in Active assignments
+            bad_rt = MIXED_ORCHESTRATOR.replace(
+                '| qa | agy | gemini-3.1-pro | low | |',
+                '| qa | grok | grok-4.7 | low | |',
+            )
+            self.write_orchestrator(tmp, bad_rt)
+            res = self.run_cli('qa', '--project', tmp, '--dry-run')
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn('Unsupported runtime', res.stderr)
+
+            # Placeholder model
+            bad_model = MIXED_ORCHESTRATOR.replace(
+                '| qa | agy | gemini-3.1-pro | low | |',
+                '| qa | agy | <set-me> | low | |',
+            )
+            self.write_orchestrator(tmp, bad_model)
+            res = self.run_cli('qa', '--project', tmp, '--dry-run')
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn('Invalid or unset model', res.stderr)
+
+            # Missing ## Active assignments
+            self.write_orchestrator(tmp, '# Empty\n\n## Junior\n| Role | Runtime | Model | Effort |\n|---|---|---|---|\n| builder | none | | |\n')
+            res = self.run_cli('builder', '--project', tmp, '--dry-run')
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn('Active assignments', res.stderr)
+
+            # Duplicate role in Active assignments
+            dup = MIXED_ORCHESTRATOR.replace(
+                '| dev | claude | claude-sonnet-5 | medium | |',
+                '| dev | claude | claude-sonnet-5 | medium | |\n| dev | agy | gemini-3.1-pro | low | |',
+            )
+            self.write_orchestrator(tmp, dup)
+            res = self.run_cli('dev', '--project', tmp, '--dry-run')
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn('Duplicate role assignment', res.stderr)
+
+            # Mutually exclusive --dry-run and --argv-only
+            self.write_orchestrator(tmp, MIXED_ORCHESTRATOR)
+            res = self.run_cli('thomas', '--project', tmp, '--dry-run', '--argv-only')
+            self.assertNotEqual(res.returncode, 0)
+
+
+if __name__ == '__main__':
+    unittest.main()

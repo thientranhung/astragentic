@@ -136,6 +136,37 @@ done
   exit 1
 }
 
+# Role-adapter parity by role name (8.0.0): every Claude adapter under .claude/agents/<role>.md
+# must have a matching Agy adapter under .agents/agents/<role>/agent.md, and vice versa.
+# Not byte-identical: Agy adapters declare explicit `tools:` frontmatter for write/read-only gating.
+AGENT_PARITY_FAIL=0
+for claude_agent in "$PAYLOAD/.claude/agents"/*.md; do
+  [ -f "$claude_agent" ] || continue
+  role_name="$(basename "$claude_agent" .md)"
+  agy_agent="$PAYLOAD/.agents/agents/$role_name/agent.md"
+  if [ ! -f "$agy_agent" ]; then
+    echo "ERROR: .claude/agents/$role_name.md has no .agents/agents/$role_name/agent.md adapter" >&2
+    AGENT_PARITY_FAIL=1
+  fi
+done
+for agy_dir in "$PAYLOAD/.agents/agents"/*; do
+  [ -d "$agy_dir" ] || continue
+  role_name="$(basename "$agy_dir")"
+  if [ ! -f "$agy_dir/agent.md" ]; then
+    echo "ERROR: .agents/agents/$role_name/ is missing agent.md" >&2
+    AGENT_PARITY_FAIL=1
+  fi
+  if [ ! -f "$PAYLOAD/.claude/agents/$role_name.md" ]; then
+    echo "ERROR: .agents/agents/$role_name/agent.md has no .claude/agents/$role_name.md twin" >&2
+    AGENT_PARITY_FAIL=1
+  fi
+done
+[ "$AGENT_PARITY_FAIL" -eq 0 ] || {
+  echo >&2
+  echo "Keep .claude/agents/<role>.md and .agents/agents/<role>/agent.md in role-name parity before staging." >&2
+  exit 1
+}
+
 # Auto-update the ledger header count from actual content before staging.
 # A hand-maintained count in a file copied wholesale on every release is a tax every
 # downstream project pays when it drifts — measured: two consecutive releases shipped with
@@ -171,6 +202,7 @@ for README in "$HARNESS_ROOT/README.md" "$HARNESS_ROOT/README.vn.md"; do
   sed -i '' -E "s|badge/version-[0-9]+\.[0-9]+\.[0-9]+-blue|badge/version-$VERSION-blue|g; \
                 s|badge/failure_modes-[0-9]+_measured-red|badge/failure_modes-${LEDGER_COUNT}_measured-red|g; \
                 s|releases/[0-9]+\.[0-9]+\.[0-9]+/ADAPT-HARNESS\.md|releases/$VERSION/ADAPT-HARNESS.md|g; \
+                s|releases/[0-9]+\.[0-9]+\.[0-9]+/ADAPT-RUNTIME\.md|releases/$VERSION/ADAPT-RUNTIME.md|g; \
                 s|releases/[0-9]+\.[0-9]+\.[0-9]+/check-requirements\.sh|releases/$VERSION/check-requirements.sh|g; \
                 s|bash -s -- [0-9]+\.[0-9]+\.[0-9]+|bash -s -- $VERSION|g" "$README"
   [ "$BEFORE" = "$(cat "$README")" ] || echo "$(basename "$README") badges auto-updated: version $VERSION, $LEDGER_COUNT failure modes"

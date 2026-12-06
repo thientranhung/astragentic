@@ -84,6 +84,7 @@ case "$CMD" in
     #      of the package; this asks it of the project after a partial apply or a hand edit)
     #   3. the dispatch mod's brief regex and flow table name skills that exist
     #   4. (5.1.0) a declared UI standard holds: spine files committed, an anti-slop skill reachable
+    #   5. (8.0.0) the 8 release-managed roles installed under .claude/agents/<role>.md have matching .agents/agents/<role>/agent.md adapters with frontmatter name: and tools:
     # Exit 1 on any finding, so a gate can read it (CLAUDE.md: verify exit codes, not strings).
     findings=0
     say() { printf '  %s\n' "$1"; }
@@ -158,6 +159,30 @@ EOF
       if [ "$kn" -eq 0 ]; then bad_ "anti-slop-skills: design-spine exists but .astraler/project/anti-slop-skills names no skill (one name per line; a SKILL.md under .claude/skills, .agents/skills or ~/.claude/skills)"
       elif [ "$kr" -eq 0 ]; then bad_ "anti-slop-skills: 0/$kn skill(s) resolve to a SKILL.md (.claude/skills, .agents/skills, ~/.claude/skills):$(printf '%s\n' "$slop" | tr '\n' ' ' | sed 's/^/ /;s/ *$//')"
       else say "ok   anti-slop-skills: $kr/$kn skill(s) resolve to a SKILL.md:$kres"; fi
+    fi
+    # 5. (8.0.0) Agy role adapters: check parity strictly on the 8 release-managed roles
+    #    (project-owned custom .claude/agents/<custom>.md files are ignored).
+    managed_roles="ba builder dev pr-reviewer qa quick-builder shaper thomas"
+    an=0; aok=0
+    for role in $managed_roles; do
+      [ -f "$ROOT/.claude/agents/$role.md" ] || continue
+      an=$((an+1))
+      ag="$ROOT/.agents/agents/$role/agent.md"
+      if [ ! -f "$ag" ]; then
+        bad_ "agy adapter $role: .agents/agents/$role/agent.md missing"
+      else
+        fm="$(awk 'NR==1 && $0=="---" {in_fm=1; next} in_fm && $0=="---" {exit} in_fm {print}' "$ag")"
+        if [ -z "$fm" ] || ! printf '%s\n' "$fm" | grep -qE "^name:[[:space:]]*[^[:space:]]" || ! printf '%s\n' "$fm" | grep -qE "^tools:"; then
+          bad_ "agy adapter $role: .agents/agents/$role/agent.md missing frontmatter name: or tools:"
+        else
+          aok=$((aok+1))
+        fi
+      fi
+    done
+    if [ "$an" -eq 0 ]; then
+      say "ok   0 release-managed .claude/agents/<role>.md roles installed (no Agy role adapters checked)"
+    else
+      say "ok   $aok/$an Agy role adapter(s) present in .agents/agents/<role>/agent.md with name: and tools: frontmatter"
     fi
     if [ "$findings" -eq 0 ]; then echo "doctor: clean"; exit 0; fi
     echo "doctor: $findings finding(s)"; exit 1 ;;

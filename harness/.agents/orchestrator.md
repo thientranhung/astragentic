@@ -1,16 +1,13 @@
 # Orchestrator — role → runtime, model, effort
 
-**This file is the owner's**, and it is the single home for which runtime each role runs on and
-with what model. Role contracts carry no model IDs; dispatch reads its answers from here. Thomas
-reads it at session start, and an edit takes effect at the next dispatch.
+**This file is the owner's** single home for each role's runtime, model, effort and advisor. Role
+contracts carry no model IDs; Thomas and `scripts/astra-launch.py` read from here, and edits take
+effect at the next dispatch.
 
-**Scaffold, not payload.** An install writes this file only when it is absent; an upgrade leaves
-it alone. Row *values* are yours and survive an upgrade untouched; the table's *structure*
-follows the package, so an upgrade may add rows or columns while carrying your values across.
-Where the shape changes, a release reports the difference and you merge it (AST-041).
+**Scaffold, not payload.** Installs write this file only when absent; upgrades preserve your row
+*values* and report any structural change for you to merge (AST-041).
 
-**Fill every `<set-me>` with a real id for your account before dispatching.** A placeholder that
-looks real resolves nowhere and fails like a provider outage.
+**Replace every `<set-me>` before dispatching.** Placeholders fail like provider outages.
 
 ## Workspace identity
 
@@ -19,15 +16,12 @@ looks real resolves nowhere and fails like a provider outage.
 | workspace-label | `<set-me>` |
 | builder-target | `4` |
 
-`workspace-label` is this project's herdr name, read before dispatch.
+`workspace-label` is this project's herdr name. `builder-target` caps live unmerged Builders
+(enforced on brief, 4.1.0; defaults to **4** when absent); Thomas tops up to it after every merge,
+handback and report.
 
-`builder-target` is how many Builders may be live at once. The mod reads it at every brief
-(4.1.0): a Builder brief is refused while that many recorded Builders are live and unmerged.
-**Absent, it defaults to 4**; the row tunes it, not enables it. Thomas tops the frontier up to it
-after every merge, handback and report.
-
-**One project, one workspace.** `herdr workspace list` → match label → reuse; no match →
-`herdr workspace create --label <workspace-label>`. Never a nickname, never a duplicate.
+**One project, one workspace.** `herdr workspace list` → match label → reuse; else `herdr workspace
+create --label <workspace-label>`. Never a duplicate.
 
 | Tab creator | Pattern | Example |
 |---|---|---|
@@ -41,14 +35,14 @@ after every merge, handback and report.
 | Dev (owner or Thomas) | `dev` | `dev` |
 | Owner (manual) | anything | `deploy` |
 
-**Owner tabs are not yours** — always create a fresh tab rather than splitting, renaming or
-closing one.
+**Owner tabs are not yours** — always create a fresh tab; never split, rename or close one.
 
 ## Active assignments
 
 | Role | Runtime | Model | Effort | Advisor |
 |---|---|---|---|---|
 | thomas | claude | claude-opus-5 | medium | fable |
+| ba | claude | claude-opus-5 | medium | fable |
 | shaper | claude | claude-opus-5 | high | fable |
 | builder | claude | claude-sonnet-5 | medium | opus |
 | builder-quick | claude | claude-sonnet-5 | low | |
@@ -62,12 +56,9 @@ closing one.
 |---|---|---|---|
 | builder | none | | |
 
-`none` means the Builder implements alone. Naming a runtime hands the typing to a junior pane
-the Builder opens beside itself, briefs, waits on and reads back (`dispatch-junior`); the PR
-and the handback stay the Builder's. The runtime names the supplement the
-junior reads, `.agents/roles/junior-<runtime>.md`, so a runtime with no such file is a
-misconfigured row, not a new option. Shipped: `grok` (Grok Build; Model e.g. `grok-4.7`, Effort
-`high`). Per project, per situation; blank it back to `none` to return the typing to the Builder.
+`none` means the Builder implements alone. Naming a runtime delegates typing to a junior pane
+(`dispatch-junior`) reading `.agents/roles/junior-<runtime>.md`; PR and handback stay the
+Builder's. Shipped: `grok` (e.g. `grok-4.7`, `high`). Reset to `none` anytime.
 
 ## Cross-vendor arm
 
@@ -77,31 +68,26 @@ misconfigured row, not a new option. Shipped: `grok` (Grok Build; Model e.g. `gr
 | spec | no | yes |
 | integration | no | yes |
 
-**Codex**: the Codex arm at that scope. **Claude lens**: Claude's adversarial lens
-(`astra-adversarial-lens`, Opus, about 109k tokens a run). `no` turns only that lens off:
-the ticket review lenses and the integration fan-out always run. An old `slice` row means `integration`. Absent column means `yes`.
+**Codex**: cross-vendor arm at that scope. **Claude lens**: `astra-adversarial-lens` (Opus, ~109k
+tokens/run); `no` disables only that lens (ticket review lenses and integration fan-out still run).
+Legacy `slice` means `integration`; absent column or row means `yes`.
 
-Codex `no` (the default since 6.1.23) turns that scope's Codex arm off: no Codex call, no
-`arm(<scope>):` receipt owed, `Arm: off (orchestrator)` in the handback.
-Unless its Claude lens is `no`, Claude still reads the scope adversarially (the lens above).
-`yes` adds the Codex arm on a machine that has Codex. Absent row or table means `yes`.
+Codex `no` (default since 6.1.23) skips the Codex arm: no `arm(<scope>):` receipt owed, handback
+says `Arm: off (orchestrator)`. `yes` enables it where Codex is installed.
 
 ## How the columns are read
 
-**Runtime** picks the launcher; `dispatch-ticket` owns the matrix. A row naming a runtime with
-no dispatch path for that role is a misconfigured row: take it to the owner. Moving a role to
-another runtime is a role-contract change — it needs a dispatch path and an adapter — not a row
-tune.
+**Runtime** is `claude`, `agy`, or `codex`. It selects the launcher command in
+`scripts/astra-launch.py` (which parses `## Active assignments` only, never `## Junior`) and the
+dispatch skill (`dispatch-ticket-claude`, `dispatch-ticket-agy`, or `dispatch-ticket-codex`). Any
+other value is misconfigured — take it to the owner.
 
-**Model** travels on the command line, so this table is its only home — nothing mirrors it
-and nothing can disagree with it.
+**Model** is passed on the CLI by `scripts/astra-launch.py`; nothing mirrors it.
 
-**Effort** is `low|medium|high|xhigh|max` on Claude. A junior row takes its runtime's values
-(`dispatch-junior` names them).
+**Effort** is `low|medium|high|xhigh|max` (`--effort <value>` on Claude/Agy, `-c
+model_reasoning_effort=<value>` on Codex). Junior rows use their runtime's values
+(`dispatch-junior`).
 
-**Advisor** (Claude only): `--advisor <value>` when the cell is set, blank means none. It must
-rank at or above the main model: Opus rows take `fable` (usage credits; one `/model fable`
-consent per machine), Sonnet rows `opus`. Junior rows have no advisor.
-
-**Every role runs on Claude Code.** Another runtime enters only as a junior under the Builder,
-never as a role of its own.
+**Advisor** (Claude only): `--advisor <value>` when set, blank for none; leave blank on `agy` and
+`codex` rows (ignored there). Must rank at or above the main model: Opus takes `fable`, Sonnet
+takes `opus`. Junior rows have no advisor.

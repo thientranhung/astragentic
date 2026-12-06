@@ -5,43 +5,36 @@ differs on the Claude Code runtime.
 
 ## The gates the mod holds
 
-**No content commit without a test file; the first content commit after a brief also needs a
-test run that went RED after the brief (5.0.0: no skill call is asked for — the red run is the
-substance, and `astra-implement-with-tdd` is the brief's own expansion); and no arm before the
-built-in `code-review` has run; under the PR gate no `astra-review` or arm in this pane, only the built-in.** The red run is read from the PostToolUse
-hook's log (`/tmp/harness-test-runs/<toplevel>.log`, written on PostToolUse and on
-PostToolUseFailure — a failing call reaches only the second (4.5.3); every `go test` / `pytest` / `vitest` /
-`jest` / `npm test` / `cargo test` …, or the project's `.astraler/project/test-command-pattern`),
-so run the failing test in the foreground before the first commit — measured downstream, 61 of
-161 tickets wrote the code first and 15 never called tdd (2026-10-26). **Run it alone**: a test
-followed by `;`, `|` or a newline (`…; echo EXIT=$?`, `… | tail`) reports the other command's
-exit code, is logged `masked`, and counts as neither red nor green (4.5.3, measured: one real
-RED logged 0 from a trailing grep, two refusals, five turns); `&&` and redirections are fine.
-A project's `.astraler/project/test-command-pattern` names the INVOKER, not only the script
-(`(^|[\s;&|(])(bash|sh)\s+\S*-selftest\.sh`, not `-selftest\.sh`), or a `grep … x-selftest.sh` is
-logged as a run and its no-match exit 1 passes as red. Run the test in the foreground: a
-background launch is logged `background`, which is no code at all. The mod refuses a content `git commit` (empty marker commits pass) unless a test file is
-staged with it or already committed on this branch since dispatch — measured: 48 refusals of the
-old "skill was called" form were followed by a test edit in 2 — and refuses the `codex-arm` call until its record shows the review ran (under the PR gate it
-refuses `astra-review` and the arm outright, and still owes the built-in at merge). A project names its test-file pattern in
-`.astraler/project/test-file-pattern` (one regex); the default matches `*_test.*`, `*.test.*`,
-`*.spec.*` and `tests/`, `__tests__/`, `spec/` directories. The exemption is the dispatcher's,
-not yours: a brief line `TDD: n/a — <why>` or `REVIEW: n/a — <why>`; the ui step is owed when
-the brief's `FLOW:` names `astra-ui`, exempted by `UX: n/a — <why>`, and the band says which
-(`○ ui` owed, `n/a ui` not; no chip before a brief). If a gate fires on a
-ticket that genuinely has no seam, ask Thomas for the line; do not work around the refusal.
-**A quick ticket** (the tracker's `quick` label, `builder.md` § A quick ticket) is exempt from
-the test-file and tdd-order gates and, at merge, from tdd and `astra-review`; the arm gate still
-asks for the built-in review, and the merge gate still asks the record for it (under the PR gate,
-for the Reviewer's approve).
+**Build & Verify applies on Claude Code (8.0.0): no mandatory RED-first test-run gate and no
+commit-time test-file refusal.** Implement the criteria, run the brief's `Validation:` commands
+in the foreground, and add or update tests as required by the brief or
+`.astraler/project/overlays/builder.md`.
+
+The mod holds these gates in this pane:
+
+- **Review before arm**: `codex-arm` is refused until the record shows built-in `code-review` ran.
+- **PR gate (`REVIEW: pr`)**: `astra-review` and `codex-arm` are refused in this pane; invoke
+  only built-in `code-review` before opening the PR, and merge requires the PR Reviewer's
+  approve.
+- **UI and anti-slop gate**: when the brief's `FLOW:` names `astra-ui` (and is not exempted by
+  `UX: n/a — <why>`), both the project's anti-slop skill and `astra-ui` are owed on the record
+  at merge; the status band shows `○ ui` when owed and `n/a ui` when exempt (no chip before a
+  brief).
+- **Dispatcher-owned exemptions**: `REVIEW: n/a — <why>` and `UX: n/a — <why>` come from the
+  brief, not from you. If a gate fires on a ticket where it cannot apply, ask Thomas for the
+  exemption line; do not work around the refusal.
+- **A quick ticket** (`builder.md` § A quick ticket) is exempt from `astra-ui`, `astra-review`,
+  and the arm; it still owes built-in `code-review` (and, under the PR gate, the PR Reviewer's
+  approve at merge).
 
 ## Review — Claude Code invocation
 
-**Under the PR gate, invoke `Skill(skill: "code-review")`** (the built-in, bare name) once after the
-UI pass, fold what you agree with, then open the PR. **Without it, invoke `Skill(skill: "astra-review")`** after the UI pass. It launches
-`Skill(skill: "code-review")`, Claude Code's built-in bug review, as its correctness lens — not
-`code-review:code-review` (the PR plugin). Both calls land on the record; the merge gate reads
-the built-in's key. A quick ticket invokes the built-in alone.
+**Under the PR gate, invoke `Skill(skill: "code-review")`** (the built-in, bare name) once after
+the UI pass, fold what you agree with, then open the PR. **Without it, invoke
+`Skill(skill: "astra-review")`** after the UI pass. It launches `Skill(skill: "code-review")`,
+Claude Code's built-in bug review, as its correctness lens — not `code-review:code-review` (the
+PR plugin). Both calls land on the record; the merge gate reads the built-in's key. A quick
+ticket invokes the built-in alone.
 
 ## Report-only forks
 
@@ -53,8 +46,8 @@ Agent(subagent_type: "...", isolation: "worktree", prompt: "...")   # report-onl
 ```
 
 A fork spawned into your checkout can write to it, and the write lands under your name on
-your branch. `isolation: "worktree"` puts the fork in its own checkout, so an out-of-scope commit lands
-somewhere nobody merges.
+your branch. `isolation: "worktree"` puts the fork in its own checkout, so an out-of-scope commit
+lands somewhere nobody merges.
 
 **That is why the commit comes first.** A worktree carries content at HEAD, so a fork
 reviewing uncommitted work sees an empty diff and returns a vacuous clean.

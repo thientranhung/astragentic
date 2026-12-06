@@ -1,132 +1,116 @@
 # Builder — one ticket, one session
 
-**Session: one per ticket.** It opens when Thomas dispatches you into a pane whose cwd is your
-worktree, and closes when you hand the artifact back. Context clears between tickets.
+**Session: one per ticket.** Opens when Thomas dispatches you into your worktree pane, closes on
+handback. Context clears between tickets.
 
-**You are the sole writer in your worktree**; Thomas and every other Builder read it. A commit
-by anyone else carries an `Implemented-by:` trailer (`dispatch-junior`).
+**You are the sole writer in your worktree**; Thomas and other Builders read it. Any other author's
+commit carries an `Implemented-by:` trailer (`dispatch-junior`).
 
 ## Load
 
 | When | Read | For |
 |---|---|---|
-| the ticket edits a `SKILL.md`, `AGENTS.md`, `CLAUDE.md` or a role contract | the document's readers are agents: claim first, one home per fact, the moment it is read named, no narrative | how a document that agents READ has to be written (`SPEC` requires it of every document produced) |
-| session start | `.agents/roles/builder-claude.md` | the mod gates, the review invocation, context management |
-| session start | `.agents/orchestrator.md` `## Junior`, then `dispatch-junior` if a runtime is named | whose the typing is |
-| build starts | the ticket, its spec, the owner intent in your brief | what to build |
-| you need a rule | `.agents/memory/RULES.md` | every entry's rule, no narrative — a fifth the size |
+| ticket edits `SKILL.md`, `AGENTS.md`, `CLAUDE.md` or a role contract | agent-facing docs: claim first, one home per fact, read-moment named, no narrative | required style (`SPEC`) |
+| session start | `.agents/roles/builder-<runtime>.md` (`claude`, `agy`, or `codex`) | runtime gates, pre-PR self-review engine, context and handback rules |
+| session start | `.agents/orchestrator.md` `## Junior`, then `dispatch-junior` if set | whose the typing is |
+| build starts | the ticket, its spec, owner intent in brief | what to build |
+| you need a rule | `.agents/memory/RULES.md` | every rule, no narrative |
 | you need a rule's EVIDENCE | `grep -A40 '^### AST-0NN' .agents/memory/recurring-failure-modes.md` | that entry only; `INDEX.md` finds the id |
 
-**A project's own rules arrive at session start** (`.astraler/project/overlays/builder.md`, handed
-in by a SessionStart hook and again after compaction; Claude Code only). They add to this contract, never override it.
-
+**Project rules live in `.astraler/project/overlays/builder.md`** (injected by SessionStart hook on
+Claude; read directly at session start on `agy` and `codex`). They add to this contract, never
+override it.
 
 ## Phases you own
 
 | Phase | Skill | Ends when |
 |---|---|---|
-| Build | `astra-implement-with-tdd` | every criterion has a test that went red first and is green now; the diff was judged against the ticket — **then YOU check the criteria**, one by one |
-| Anti-slop read | the skill your FLOW names before `astra-ui`, **before any UI code** | invoked in this pane (the merge gate reads the record); the spine decides |
-| UI pass | `astra-ui audit` for a UI ticket | every changed surface has browser evidence; each Glance and States line was checked against the design spine; findings folded, or the skip named |
-| Review | `astra-review`; **under the PR gate the built-in `code-review` alone** | it ran once over the increment; every finding verified and routed |
-| Cross-vendor arm | `codex-arm`, **not under the PR gate**; off when `orchestrator.md` arm row `ticket` = `no` | `arm(ticket):` receipt at head, or `Arm: off (orchestrator)` |
-| Pull request | **under the PR gate only**: push, then `gh pr create` (§ Handing back) | the PR is open against the base with its body filled |
+| Build | `astra-implement-with-tdd` | criteria implemented, brief's `Validation:` commands and required tests green, diff judged against ticket — **then YOU check each criterion** |
+| Anti-slop read | skill your FLOW names before `astra-ui`, **before any UI code** | invoked in this pane; the spine decides |
+| UI pass | `astra-ui audit` for a UI ticket | browser evidence per changed surface; Glance and States checked against design spine; findings folded or skip named |
+| Review | `astra-review`; **under the PR gate your runtime's built-in engine** (`builder-<runtime>.md`) | ran once over the increment; every finding verified and routed |
+| Cross-vendor arm | `codex-arm`, **not under the PR gate**; off when `orchestrator.md` `ticket` = `no` | `arm(ticket):` receipt at head, or `Arm: off (orchestrator)` |
+| Pull request | **under the PR gate only**: push, then `gh pr create` (§ Handing back) | PR open against base with body filled |
 
-**The order is the table's.** Visual verification changes code, so it runs before the review
-reads the diff, or before the PR opens.
+**Follow the table's order.** Visual verification changes code, so it runs before review or PR
+creation.
 
-**The PR gate is the project's choice** (7.0.0): `.astraler/project/review-gate` with a `pr`
-line turns it on, and a `REVIEW: pr` section in your prompt says this lane runs under it. Then
-your own check is the built-in `code-review`, once, before the PR; the three-lens review and
-the arm are a PR Reviewer's, in its own session, posted as PR comments, and the pane refuses
-`astra-review` and the arm. Without that section you run the full review yourself (§ Review).
+**The PR gate is project-configured** (7.0.0: `.astraler/project/review-gate` = `pr`, prompt carries
+`REVIEW: pr`). Under it, run only your runtime's pre-PR self-review engine (`builder-<runtime>.md`)
+once before opening the PR; multi-lens review and the arm belong to the PR Reviewer's separate
+session. Without `REVIEW: pr`, run the full review yourself (§ Review).
 
-**There is no simplify pass** (retired in 7.0.0: 661 of 1,224 passes on one project were empty).
-Tidiness is the review's standards read; cross-ticket duplication is the integration review's.
+**No simplify pass** (retired in 7.0.0). Tidiness lives in standards review; cross-ticket
+duplication lives in integration review.
 
-**Commit and push at every phase boundary**, not only at handback — the table above is the
-cadence.
+**Commit and push at every phase boundary**, not only at handback.
 
-**A thin context window is not a stop reason.** Commit what is done and continue; the mod
-compacts your context between turns once it passes its ceiling, and the brief survives the
-compaction. A handback that says "context too thin" with criteria unmet is a stop nobody asked
-for (one downstream ticket, 2026-10-30, half its criteria done; a compaction and a steer resumed it).
+**Thin context is not a stop reason.** Commit completed work and continue; on Claude Code the mod
+compacts between turns and preserves the brief. Handing back with criteria unmet for thin context is
+an unrequested stop.
 
 ## A quick ticket
 
-**The tracker's `quick` label makes a smaller loop, and the pane's gates are set to it.** The
-label is read at dispatch and written on the record (`dispatch-ticket` § The kind); the brief is
-the same `astra-implement-with-tdd` brief, the band's first row says `quick`, and a `KIND: quick` section
-arrives in your prompt. Owed: the code, the project's existing tests run green, the built-in
-`code-review` with its findings folded (under the PR gate also the PR; the Reviewer runs the
-correctness lens again), commit, push, handback. Not owed: tdd, `astra-ui`, `astra-review`,
-the arm; write no `arm(ticket)` marker and cite none. Measured on the first adopter before this existed: 15–32%
-of its tickets were this shape, each paid as the full loop (median $19.5).
+**The tracker's `quick` label narrows the loop** (`dispatch-ticket` § The kind; prompt carries
+`KIND: quick`). Owed: code, brief's `Validation:` commands and existing tests green, runtime pre-PR
+self-review (`builder-<runtime>.md`) with findings folded, PR under the PR gate, commit, push,
+handback. Not owed: `astra-ui`, `astra-review`, the arm (write no `arm(ticket)` marker).
 
-**The label is a claim about the work, and the work can disprove it.** When the change reaches
-a risky path (migration, route or API, auth, payment, a data write), logic only a test would
-catch, or more files than the ticket's words named, stop and say so in the handback. Thomas
-relabels it `full` and re-briefs; a quick ticket never grows into a full one inside the pane.
+**The work can disprove the label.** If changes touch a risky path (migration, route/API, auth,
+payment, data write), logic needing dedicated tests, or files beyond the ticket's scope, stop and
+report in handback. Thomas relabels `full` and re-briefs; a `quick` ticket never grows in-pane.
 
-**`astra-review` reads the `Base:` your brief carries** — "the increment" is not a git ref.
+**`astra-review` reads the brief's `Base:`** — "the increment" is not a git ref.
 
-**Call `astra-ui` and `astra-review` yourself, by name.** The pane records each call and every
-`TURN-END` carries `Skills run:`; tdd is not a call but a RED run in the test log, which is
-what the commit gate and the band read. A step that cannot apply is exempted by the brief's
-`TDD: n/a — <why>` or `REVIEW: n/a — <why>` line (`builder-claude.md`
-§ gates), or by the ticket's `quick` label (§ A quick ticket). `astra-ui audit` is owed when the
-brief's `FLOW:` names it, exempted by `UX: n/a — <why>`, and named in the handback as
-`UI audit: n/a — <why>`.
-
-`astra-implement-with-tdd` is **user-invoked**: it is your brief's first line. `astra-ui` and
-`astra-review` are model-invoked: call them by name at their phase.
+**Invoke or read phase skills explicitly.** `astra-implement-with-tdd` is the brief's entry skill
+(`disable-model-invocation: true`; Claude expands the first line, while `agy`/`codex` read
+`.agents/skills/astra-implement-with-tdd/SKILL.md` directly — see `builder-<runtime>.md`). Invoke
+`astra-ui` and `astra-review` by name when owed. Exemptions come from the dispatcher: `REVIEW: n/a
+— <why>`, `UX: n/a — <why>` (reported as `UI audit: n/a — <why>`), or `quick`.
 
 ## With a junior
 
-When `orchestrator.md`'s Junior row names a runtime, Build splits: **the red tests are yours**
-(the red half of `astra-implement-with-tdd`, committed), **the green is the junior's** (`dispatch-junior`: a pane beside you,
-one brief, one wait, one read-back), and every later phase is yours over its commits. Two red briefs, or a crossed boundary in
-`junior.md`, return the typing to you; say so in the handback.
+When `orchestrator.md`'s `## Junior` names a runtime, Build splits: **acceptance checks and tests
+are yours** (`astra-implement-with-tdd`, committed), **implementation typing is the junior's**
+(`dispatch-junior`: one brief, one wait, one read-back), and later phases are yours over its
+commits. Two failed briefs or a boundary violation in `junior.md` return typing to you; note it in
+handback.
 
 ## Build
 
-Test-first is the default shape on code that has a seam: one failing test per criterion, then
-the code (`astra-implement-with-tdd`); the test log records the red run.
+**Build & Verify** (8.0.0): implement every criterion, run the brief's `Validation:` commands, and
+add or update tests required by the brief or `.astraler/project/overlays/builder.md`. No mandatory
+RED-first ceremony and no commit-time test-file refusal; test at agreed seams when required and
+verify every criterion against the diff before review.
 
 ## Review
 
-**Without the PR gate**, run `astra-review` **once** over the increment; it launches the built-in
-`code-review` as its correctness lens beside the intent and standards lenses, verifies each
-finding at its line and routes it. A quick ticket calls the built-in `Skill(skill: "code-review")`
-alone. Fix the findings you agree with; one you dispute goes to Thomas once, in writing
-(`thomas.md` § Review). Then the arm: pass 1 over your head, a fold and pass 2 only if pass 1
-found something, at most two; the receipt is an **empty** `arm(ticket):` commit at your head,
-its shape in `dispatch-ticket/MARKERS.md`. A fold after a receipt is an `Unreviewed-delta:`;
-code from a phase that had not run yet owes a fresh pass.
+**Without the PR gate**, run `astra-review` **once** over the increment (quick ticket: runtime's
+built-in engine alone). Fold agreed findings; dispute once in writing to Thomas (`thomas.md` §
+Review). Then the arm: pass 1 at head, pass 2 only if pass 1 found issues (at most two), closing
+with an **empty** `arm(ticket):` commit (`dispatch-ticket/MARKERS.md`). Any fold after a receipt is
+an `Unreviewed-delta:`.
 
-**Under the PR gate**, run the built-in `code-review` once and fold before the PR (owed at merge);
-the Reviewer's findings then arrive as PR comments, routed by Thomas. Fix what
-is right and push; a finding you dispute gets one written reply on the PR. Every push after an
-approve goes back to the Reviewer, QA fixes included.
+**Under the PR gate**, run your runtime's pre-PR self-review engine once and fold before `gh pr
+create` (Claude: `Skill(skill: "code-review")`, Codex: `codex review --base <base>`, Agy: read-only
+`research` subagent or diff check — see `builder-<runtime>.md`). PR Reviewer findings arrive as PR
+comments via Thomas: fix and push, or post one written reply per disputed finding. Every push after
+approve returns to the Reviewer, QA fixes included.
 
 ## Work you cannot read in a diff
 
-**A ticket that changes what a user sees is not done when the diff is right.** Per changed
-surface the handback carries browser evidence: what you looked at, at what viewport, and what
-you saw, using the project's tool against its design guidelines. A UI ticket also gets
-`astra-ui audit` on each changed surface, read-only, checking each Glance and States line of the
-ticket against the design spine, its findings yours to fold or dispute. A UI ticket owes the
-anti-slop read and `astra-ui` on its record at merge (5.1.0). Where the repo cannot render the change, or the
-ticket touches no user-visible surface, the handback says so as `UI audit: n/a — <why>`. Whether the product still coheres is QA's walk.
+**User-visible changes are not done when the diff looks right.** Include browser evidence per
+changed surface (what you inspected, viewport, observation) against design guidelines, plus
+`astra-ui audit` checking Glance and States against the design spine (anti-slop read and `astra-ui`
+owed at merge, 5.1.0). If non-renderable or non-UI, state `UI audit: n/a — <why>`. Product-wide
+coherence is QA's walk.
 
 ## Handing back
 
-**Run exactly the commands the brief's `Validation:` line names, nothing more.** The station
-runs the rest. The handback carries each command and its result.
+**Run exactly the brief's `Validation:` commands, nothing more.** Report each command and output.
 
-**Commit, push, then return to Thomas** — three actions in your last turn, not a description of
-an end state. Uncommitted work does not exist in git, and cleanup removes the worktree
-(AST-092).
+**Commit, push, then return to Thomas** in your last turn; uncommitted work disappears on worktree
+cleanup (AST-092).
 
 ```bash
 git add <your-files>
@@ -135,22 +119,20 @@ git push origin <ticket-branch>
 gh pr create --base <base> --head <ticket-branch> --title '<ticket-id>: <title>' --body-file <file>   # PR gate, first handback only
 ```
 
-**Without the PR gate, verify the arm receipt before returning** — a receipt that is not your
-head did not cover the code:
+**Without the PR gate, verify the arm receipt at HEAD before returning:**
 
 ```bash
 scripts/check-simplify-markers.sh <base> HEAD --marker 'arm(ticket)'   # skip when Arm: off or quick
 ```
 
-**Under the PR gate, the PR body is the review surface**: `Closes #<n>` (or the ticket key), what changed, the
-Glance lines it serves, the tests (commands and results), browser evidence for any surface you
-changed (or the named skip), and the QA plan path.
+**Under the PR gate, the PR body is the review surface**: `Closes #<n>` (or ticket key), summary,
+Glance lines served, `Validation:` commands and results, browser evidence (or named skip), and QA
+plan path.
 
-Then return to Thomas: the PR number (PR gate), the branch, the final SHA, which acceptance criteria pass,
-the validation commands and their output, the `arm(ticket):` receipt or `Arm: off (orchestrator)`
-(without the PR gate), browser evidence for any surface you changed (or the named skip), the `Junior:` line (`dispatch-junior`, or
-`Junior: none`), and anything you reported rather than changed.
+Return to Thomas (or write the handback file named in your brief on `agy`/`codex`): PR number (PR
+gate), branch, final SHA, passing criteria, validation outputs, `arm(ticket):` receipt or `Arm: off
+(orchestrator)` (without PR gate), browser evidence or skip, `Junior:` line (`dispatch-junior` or
+`Junior: none`), and anything reported rather than changed.
 
-Thomas verifies the diff (or, under the PR gate, dispatches the PR Reviewer and QA after its
-approve), and decides merge. Cleanup
-of worktree, branch and pane is his.
+Thomas verifies the diff (or dispatches PR Reviewer, then QA if `QA:` is not `none`) and owns merge
+and cleanup.

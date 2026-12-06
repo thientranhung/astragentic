@@ -21,6 +21,16 @@ Claude files, model names or the tool used to launch a terminal:
   `ADAPT-HARNESS-CODEX.md` and execute it. Do not load the Claude adaptation or role
   contracts. Keep legacy applied-version untouched; Codex has separate file and
   semantic adaptation receipts.
+- **Agy (Antigravity CLI):** uses the same default staged release under
+  `.astraler/releases/<version>/` (`bash install.sh <target> --apply`, no separate
+  runtime flag). Read `RELEASE-NOTES.md` and `ADAPT-HARNESS.md` beside this file for
+  project adaptation, preserving owner files (`.agents/orchestrator.md`,
+  `.claude/settings.json`) and project overlays (`.astraler/project/overlays/`).
+  Run Agy-appropriate prerequisite checks (`agy --version` and
+  `.astraler/astragentic.sh doctor`, verifying `.agents/agents/<role>/agent.md` and
+  `.agents/skills/`) rather than failing on the Claude CLI check inside
+  `check-requirements.sh --adapted` on an Agy-only machine. Never write Claude-only
+  dispatch mod receipts (`.astraler/state/dispatch-record.json`).
 - **Another runtime:** inspect whether this release ships a self-contained adapter
   for that runtime. If absent, report that gap and leave the installed harness
   intact. A portable update skill does not make unsupported runtime contracts work.

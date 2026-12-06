@@ -1,0 +1,331 @@
+#!/usr/bin/env python3
+"""Multi-runtime launcher for Astragentic roles (claude, agy, codex).
+
+Reads ONLY the `## Active assignments` table from `.agents/orchestrator.md`
+(ignoring `## Junior` and all other sections) and produces or executes the
+native runtime argv. Never wraps `orca terminal create` or `herdr tab create`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import sys
+
+SUPPORTED_ROLES = (
+    'thomas',
+    'ba',
+    'shaper',
+    'builder',
+    'builder-quick',
+    'quick-builder',
+    'pr-reviewer',
+    'qa',
+    'dev',
+)
+READONLY_ROLES = frozenset({'ba', 'pr-reviewer'})
+SUPPORTED_RUNTIMES = frozenset({'claude', 'agy', 'codex'})
+VALID_EFFORTS = frozenset({'low', 'medium', 'high', 'xhigh', 'max', 'ultra'})
+HEADING_RE = re.compile(r'^[ \t]*##[ \t]+(.+?)[ \t#]*$')
+
+
+def parse_active_assignments(path: Path) -> dict[str, dict[str, str]]:
+    """Parse role assignments strictly under `## Active assignments`."""
+    text = path.read_text(encoding='utf-8')
+    rows: dict[str, dict[str, str]] = {}
+    saw_section = False
+    in_active = False
+
+    for raw_line in text.splitlines():
+        heading_match = HEADING_RE.match(raw_line)
+        if heading_match:
+            in_active = heading_match.group(1).strip().lower() == 'active assignments'
+            if in_active:
+                saw_section = True
+            continue
+        if not in_active:
+            continue
+        stripped = raw_line.strip()
+        if not stripped.startswith('|'):
+            continue
+        cells = [cell.strip().strip('`') for cell in stripped.strip('|').split('|')]
+        if not cells:
+            continue
+        if cells[0].lower() == 'role' or all(set(cell) <= {'-', ':', ' '} for cell in cells):
+            continue
+        if len(cells) < 4 or len(cells) > 5:
+            raise ValueError(
+                f'Active assignments row must have 4 or 5 columns (Role, Runtime, Model, Effort[, Advisor]): {raw_line}'
+            )
+        role = cells[0].lower()
+        runtime = cells[1].lower()
+        model = cells[2]
+        effort = cells[3].lower()
+        advisor = cells[4] if len(cells) == 5 else ''
+
+        if not role:
+            raise ValueError(f'Empty role name in Active assignments: {raw_line}')
+        if role in rows:
+            raise ValueError(f'Duplicate role assignment in Active assignments: {role}')
+        if runtime not in SUPPORTED_RUNTIMES:
+            raise ValueError(
+                f'Unsupported runtime {runtime!r} for role {role!r}; expected one of: claude, agy, codex'
+            )
+        if not model or '<' in model or '>' in model:
+            raise ValueError(f'Invalid or unset model {model!r} for role {role!r}')
+        if effort and effort not in VALID_EFFORTS:
+            raise ValueError(f'Invalid effort {effort!r} for role {role!r}')
+
+        rows[role] = {
+            'runtime': runtime,
+            'model': model,
+            'effort': effort,
+            'advisor': advisor,
+        }
+
+    if not saw_section:
+        raise ValueError(f'Missing "## Active assignments" section in {path}')
+    if not rows:
+        raise ValueError(f'No role rows found under "## Active assignments" in {path}')
+    return rows
+
+
+def resolve_role(
+    role: str,
+    kind: str | None,
+    assignments: dict[str, dict[str, str]],
+) -> tuple[str, str, bool, dict[str, str]]:
+    """Resolve requested CLI role and kind to (config_row, role_agent, readonly, row)."""
+    if kind is not None and role != 'builder':
+        raise ValueError(f'--kind is only valid for role "builder", not {role!r}')
+
+    if role == 'builder':
+        config_row = 'builder-quick' if kind == 'quick' else 'builder'
+        role_agent = 'builder'
+        readonly = False
+    elif role == 'builder-quick':
+        config_row = 'builder-quick'
+        role_agent = 'builder'
+        readonly = False
+    elif role == 'quick-builder':
+        config_row = 'quick-builder' if 'quick-builder' in assignments else 'builder-quick'
+        role_agent = 'quick-builder'
+        readonly = False
+    else:
+        config_row = role
+        role_agent = role
+        readonly = role in READONLY_ROLES
+
+    if config_row not in assignments:
+        raise ValueError(f'Missing Active assignments row for {config_row!r}')
+
+    return config_row, role_agent, readonly, assignments[config_row]
+
+
+def build_codex_bootstrap(role_agent: str, kind: str | None, requested_role: str) -> str:
+    """Build the self-contained Codex bootstrap prompt referencing `.agents/roles/`."""
+    if role_agent == 'builder':
+        prompt = (
+            'Read .agents/roles/builder.md and .agents/roles/builder-codex.md before acting. '
+            'Stay in role builder.'
+        )
+        if kind == 'quick' or requested_role == 'builder-quick':
+            prompt += ' Ticket kind: quick.'
+        return prompt
+    return f'Read .agents/roles/{role_agent}.md before acting. Stay in role {role_agent}.'
+
+
+def build_argv(
+    runtime: str,
+    role_agent: str,
+    model: str,
+    effort: str,
+    advisor: str,
+    readonly: bool,
+    yolo: bool,
+    kind: str | None = None,
+    requested_role: str = '',
+) -> list[str]:
+    """Construct native runtime argv for claude, agy, or codex."""
+    if runtime == 'claude':
+        argv = ['claude', '--agent', role_agent, '--model', model]
+        if effort:
+            argv += ['--effort', effort]
+        if advisor:
+            argv += ['--advisor', advisor]
+        if yolo:
+            argv.append('--dangerously-skip-permissions')
+        return argv
+
+    if runtime == 'agy':
+        argv = ['agy', '--agent', role_agent, '--model', model]
+        if effort:
+            argv += ['--effort', effort]
+        if readonly:
+            argv += ['--mode', 'plan', '--sandbox']
+        elif yolo:
+            argv.append('--dangerously-skip-permissions')
+        return argv
+
+    if runtime == 'codex':
+        argv = ['codex', '-m', model]
+        if effort:
+            argv += ['-c', f'model_reasoning_effort={effort}']
+        if readonly:
+            argv += ['-s', 'read-only']
+        elif yolo:
+            argv.append('--dangerously-bypass-approvals-and-sandbox')
+        argv.append(build_codex_bootstrap(role_agent, kind=kind, requested_role=requested_role))
+        return argv
+
+    raise ValueError(f'Unsupported runtime: {runtime!r}')
+
+
+def build_launch_plan(
+    role: str,
+    project: Path,
+    orchestrator: Path | None = None,
+    kind: str | None = None,
+    yolo: bool = False,
+) -> dict[str, object]:
+    """Resolve orchestrator row and construct the full launch plan dict."""
+    resolved_project = project.resolve(strict=True)
+    if not resolved_project.is_dir():
+        raise ValueError(f'Project path is not a directory: {resolved_project}')
+
+    orch_path = (
+        orchestrator.resolve(strict=True)
+        if orchestrator is not None
+        else (resolved_project / '.agents' / 'orchestrator.md').resolve(strict=True)
+    )
+    if not orch_path.is_file():
+        raise ValueError(f'Orchestrator file not found: {orch_path}')
+
+    assignments = parse_active_assignments(orch_path)
+    config_row, role_agent, readonly, row = resolve_role(role, kind, assignments)
+
+    runtime = row['runtime']
+    model = row['model']
+    effort = row['effort']
+    advisor = row['advisor'] if runtime == 'claude' else ''
+
+    argv = build_argv(
+        runtime=runtime,
+        role_agent=role_agent,
+        model=model,
+        effort=effort,
+        advisor=advisor,
+        readonly=readonly,
+        yolo=yolo,
+        kind=kind,
+        requested_role=role,
+    )
+
+    return {
+        'role': role,
+        'agent': role_agent,
+        'config_row': config_row,
+        'runtime': runtime,
+        'model': model,
+        'effort': effort,
+        'advisor': advisor or None,
+        'readonly': readonly,
+        'yolo': yolo,
+        'argv': argv,
+        'host_args': {
+            'herdr_kind': runtime,
+            'runtime_args': argv[1:],
+            'command': shlex.join(argv),
+        },
+    }
+
+
+def make_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog='astra-launch.py',
+        description=(
+            'Resolve a role from .agents/orchestrator.md (## Active assignments only) '
+            'and launch or print its native claude/agy/codex argv.'
+        ),
+    )
+    parser.add_argument('role', choices=SUPPORTED_ROLES, help='Astragentic role to launch')
+    parser.add_argument(
+        '--project',
+        type=Path,
+        default=Path('.'),
+        help='Project directory containing .agents/orchestrator.md (default: .)',
+    )
+    parser.add_argument(
+        '--orchestrator',
+        type=Path,
+        default=None,
+        help='Explicit path to orchestrator.md (overrides <project>/.agents/orchestrator.md)',
+    )
+    parser.add_argument(
+        '--kind',
+        choices=('quick', 'full'),
+        default=None,
+        help='For role "builder", select the builder-quick or builder assignment row',
+    )
+    parser.add_argument(
+        '--yolo',
+        action='store_true',
+        help='Explicit opt-in permission bypass for non-readonly roles (never inferred silently)',
+    )
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        '--dry-run',
+        action='store_true',
+        help='Print resolved launch plan as JSON without executing',
+    )
+    mode.add_argument(
+        '--argv-only',
+        action='store_true',
+        help='Print shell-escaped runtime command without executing',
+    )
+    parser.add_argument(
+        '--json',
+        action='store_true',
+        help='Explicit JSON output selector (used with --dry-run)',
+    )
+    return parser
+
+
+def main(cli_args: list[str] | None = None) -> int:
+    parser = make_parser()
+    args = parser.parse_args(cli_args)
+    try:
+        if args.json and args.argv_only:
+            raise ValueError('--json cannot be combined with --argv-only')
+        plan = build_launch_plan(
+            role=args.role,
+            project=args.project,
+            orchestrator=args.orchestrator,
+            kind=args.kind,
+            yolo=args.yolo,
+        )
+        argv: list[str] = plan['argv']  # type: ignore[assignment]
+        if args.dry_run:
+            print(json.dumps(plan, ensure_ascii=False, indent=2))
+            return 0
+        if args.argv_only:
+            print(shlex.join(argv))
+            return 0
+
+        binary = shutil.which(argv[0])
+        if not binary:
+            raise ValueError(f'Runtime executable not found on PATH: {argv[0]}')
+        os.chdir(args.project.resolve(strict=True))
+        os.execv(binary, argv)
+    except (OSError, ValueError) as exc:
+        print(f'astra-launch: {exc}', file=sys.stderr)
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

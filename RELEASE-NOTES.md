@@ -1,3 +1,39 @@
+# Astragentic 8.0.0
+
+**Thin Harness, Native Engine** — one thin orchestration harness spanning 3 runtimes (`claude`,
+`agy`, `codex`) × 2 hosts (`orca`, `herdr`). Implementation, navigation, and pre-PR review run on
+each runtime's native strengths while the harness keeps worktree isolation, routing, and artifact
+gates minimal, explicit, and runtime-honest. Measured before implementation in
+`docs/audit/2026-12-05-3-runtime-probe.md` (`claude 2.1.336`, `agy 1.5.24`, `codex 0.174.0`,
+`orca 1.4.290`, `herdr 0.9.5`).
+
+| change | số đo | nguồn |
+|---|---|---|
+| **Builder Build & Verify (no mandatory RED-first TDD commit blocker):** `astra-implement-with-tdd` keeps its path and frontmatter (`name: astra-implement-with-tdd`, `disable-model-invocation: true`) and replaces the mandatory RED-first commit ceremony with Build & Verify (red-first encouraged for bug reproductions and tricky seams, never a commit blocker) | 1 shared skill tree `.agents/skills/` ↔ `.claude/skills/` verified readable by Codex 0.174 native discovery (`Both probe-codex-skill and probe-agents-skill are listed`) and Claude Code | `docs/audit/2026-12-05-3-runtime-probe.md` |
+| **Native pre-PR review per runtime:** runtime supplements `.agents/roles/builder-claude.md`, `.agents/roles/builder-agy.md`, and `.agents/roles/builder-codex.md` own each runtime's native pre-PR review; `check-reachability.py` extends `RUNTIME_SUFFIXES` with `-codex` and `-agy` | 3 runtime supplements (`-claude`, `-agy`, `-codex`) recognized cleanly without breaking role-launcher reachability | `docs/audit/2026-12-05-3-runtime-probe.md` |
+| **Agy native role adapters (`.agents/agents/<role>/agent.md`) + installer/doctor checks:** every `.claude/agents/<role>.md` has a matching Agy adapter with explicit `tools:` frontmatter (write roles declare write tools; read-only roles `ba` and `pr-reviewer` omit `write_file`/`edit_file`); `install.sh` enforces role-name parity at staging and `astragentic.sh doctor` adds check #5; `prompts/ADAPT-RUNTIME.md` adds the Agy adaptation route | Live `agy 1.5.24`: without `tools:` frontmatter, Agy exposed read-only tools only even with `enable_write_tools: true`; with explicit `tools: [read_file, write_file, edit_file, run_command]` Agy exposed full write tools. `agy --agent` discovers `.agents/agents/<role>/agent.md` natively; `agy -p` 4/4 exit 0 in 11–22 s | `docs/audit/2026-12-05-3-runtime-probe.md` |
+| **Unified `scripts/astra-launch.py` & `dispatch-ticket-{agy,codex}`:** resolves runtime argv from `.agents/orchestrator.md` while keeping `orca` and `herdr` commands literal; delivers briefs by file outside worktrees; isolates non-Claude lane metadata in `.astraler/state/lanes/` (never touching `.astraler/state/dispatch-record.json`); explicitly STOPs on Orca `blockedReason: "agent-trust-workspace"` and Herdr `blocked` readiness | Live `orca 1.4.290`: `terminal create` 2/2 `ok: true, surface: "visible", orphaned: false`; untrusted dir `wait --for tui-idle` 2/2 `satisfied: false, blockedReason: "agent-trust-workspace"`; trusted dir 2/2 `satisfied: true` (Agy & Codex); `terminal close --tab` 4/4 clean. `herdr 0.9.5`: `--kind` lists `claude`, `codex`, `agy` | `docs/audit/2026-12-05-3-runtime-probe.md` |
+| **Cross-vendor PR Reviewer GitHub fallback & selective multi-runtime QA:** `dispatch-ticket/SKILL.md` and `dispatch-ticket/GATE.md` route Builder, PR Reviewer, Quick Builder, Dev, and QA across `claude`, `agy`, and `codex` per `.agents/orchestrator.md`; the Claude dispatch mod accepts cross-vendor GitHub PR approvals under the PR gate | Live `agy 1.5.24` hooks: `.agents/hooks.json` fires `SessionStart`, `PreToolUse`, `PostToolUse`, `Stop` without editing user config; `PostToolUse` reports exit status in `result` (`Command exited with code 1.`) with empty `error` | `docs/audit/2026-12-05-3-runtime-probe.md` |
+
+## Migration from 7.x
+
+- Upgrade via `.astraler/astragentic.sh update --apply` (or `bash install.sh <target> --apply`),
+  then read `.astraler/releases/8.0.0/ADAPT-RUNTIME.md` in your active runtime (Claude Code, Agy,
+  or Codex).
+- `.agents/orchestrator.md` is owner-kept scaffold and is not overwritten by `--apply`. To use
+  multi-runtime dispatch, optionally add a `ba` row and set the `Runtime` column to `claude`,
+  `agy`, or `codex` on any role row — **keep the `Advisor` column header intact** (blank cell for
+  non-Claude rows).
+- Run `.astraler/astragentic.sh doctor` after applying to verify paired `astra-*` skills, UI
+  standard plugs, and `.agents/agents/<role>/agent.md` adapters (`name:` and `tools:` frontmatter).
+- Restart live dispatched Claude panes after upgrading so they load the updated dispatch mod.
+
+Not covered (`chưa đo`): live `herdr agent start --kind agy|codex` + `herdr agent wait` (the
+2026-12-05 probe ran inside an Orca session, preserving the one-host-per-session rule); Agy/Codex
+worktree trust inheritance under `.claude/worktrees/`; Codex `PostToolUse` exit-code payload inside
+a project with trusted `/hooks` (Codex 0.174 disables `.codex/hooks.json` until project trust is
+granted).
+
 # Astragentic 7.0.8
 
 One field fix, measured before it was built (2026-11-30). Row 57 (4/7) in

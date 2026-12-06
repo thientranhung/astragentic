@@ -47,10 +47,10 @@ herdr tab create --workspace <workspace-id> --label "qa:<artifact-key>" \
 herdr pane rename <returned-root-pane-id> "qa:<artifact-key>"
 herdr pane get <returned-root-pane-id>    # foreground_cwd gate, a mismatch is STOP
 herdr agent start "qa-<artifact-key, lowercased>" --pane <returned-root-pane-id> --timeout 60000 \   # agent names take no uppercase and no ":" (dispatch-ticket § Agent names)
-  --kind <qa row: Runtime> -- <argv from the runtime-specific dispatch-ticket skill>   # the argv starts at its first flag: --kind supplies the executable
+  --kind <qa row: Runtime> -- <flags after executable from scripts/astra-launch.py qa --argv-only>
 ```
 
-**The argv comes from `dispatch-ticket-claude` (§ Launcher matrix), and it omits the executable.** `--kind claude` makes herdr run `claude` itself; an argv that begins with `claude` launches `claude claude …` and the pane's first turn runs on the prompt "claude" with no brief (measured once, 2026-11-01). The `qa` row's Runtime column in `orchestrator.md` must read `claude`; anything else means STOP.
+**QA runs on `claude`, `agy`, or `codex` per the `qa` row in `.agents/orchestrator.md`.** Resolve the runtime argv with `python3 scripts/astra-launch.py qa --argv-only` and follow the matching adapter (`dispatch-ticket-claude`, `dispatch-ticket-agy`, or `dispatch-ticket-codex`); any runtime outside `claude`, `agy`, or `codex` (or a missing adapter) is a STOP. On Herdr, `--kind <claude|agy|codex>` supplies the executable, so the argv after `--` omits it — pasting the executable after `--` launches `claude claude …` and runs the first turn on the prompt "claude" with no brief (measured once, 2026-11-01); confirm `herdr agent wait` landed in `idle` or `ready` (not `blocked`) before briefing. On Orca (`ORCA.md`), launch with `orca terminal create --worktree "path:<base-checkout>" --title "qa:<artifact-key>" --json --command "cd <gate-worktree> && <runtime-argv>"` (adding `ASTRA_DISPATCH=qa:<artifact-key>` on Claude) and wait for `--for tui-idle` (STOP on `blockedReason: "agent-trust-workspace"`).
 
 Every check in that block is fail-closed:
 
@@ -61,18 +61,17 @@ Every check in that block is fail-closed:
 
 The pane form needs QA to write exactly one file outside every checkout, so a runtime that denies all writes cannot serve a gate pane. That is a misconfigured row to raise with the owner. A gate runs without `--dangerously-skip-permissions`.
 
-**Deliver the brief through the mod on a Claude root** — one `SendMessage` with the brief as plain
-text: QA has no slash command, so no line opens with `/` (a `/astra-qa-walk` first line fails
-`command-failed`, nizzy 2026-11-28, 2 of 2); the pane answers `RECEIVED` and records the
-brief's `Mode:` line. `herdr agent prompt` is the form for a pane without the mod (a gate pane), and the
-fallback when the mode class holds the message; a brief delivered that way records no mode and the
-pane's band shows none:
+**Deliver the brief according to runtime and host.** On a Claude root + Claude QA pane, send one `SendMessage` with the brief as plain text: QA has no slash command, so no line opens with `/` (a `/astra-qa-walk` first line fails `command-failed`, nizzy 2026-11-28, 2 of 2); the pane answers `RECEIVED` and records the brief's `Mode:` line. On **Agy or Codex QA panes** (and any Orca gate pane without the mod), use **brief-by-file**: write the full brief outside the gate worktree (e.g. `<repo-root>/.astraler/state/briefs/qa-<artifact-key>.md`, naming `.agents/roles/qa.md`, `.astraler/project/overlays/qa.md`, and `$GATE_FILE`), then deliver the one-line pointer (`dispatch-ticket-agy`, `dispatch-ticket-codex`):
 
 ```bash
-herdr agent prompt qa-<artifact-key> "<brief>"
+# Herdr (Agy, Codex, or a Claude gate pane without the mod):
+herdr agent prompt qa-<artifact-key> "Read <brief-path> completely and carry it out."
+# Orca (Agy, Codex, or any non-mod gate pane — two calls to avoid >1,260-char drop):
+orca terminal send --terminal <handle> --text "Read <brief-path> completely and carry it out." --json
+orca terminal send --terminal <handle> --enter --json
 ```
 
-A peer message to a session that runs under permissions is held for approval on its side, and the sender gets `success: true`. The pane sits idle, which reads exactly like a gate that started and found nothing. `agent prompt` is typed input and crosses no permission boundary. It addresses the pane by agent name, so the launch must register one.
+Agy and Codex QA panes never write to `.astraler/state/dispatch-record.json` (track lane metadata in `.astraler/state/lanes/qa-<artifact-key>.md`). On Claude, a peer message to a session that runs under permissions is held for approval on its side, and the sender gets `success: true`. The pane sits idle, which reads exactly like a gate that started and found nothing. `herdr agent prompt` (or Orca `terminal send`) is typed input and crosses no permission boundary. On Herdr it addresses the pane by agent name, so the launch must register one.
 
 ## 3. Collect the report
 

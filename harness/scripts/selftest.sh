@@ -2145,7 +2145,7 @@ const $ = {
   command: { register: () => {}, run: async () => ({}) },
   session: { id: async () => 'disp', send: async () => ({ isDelivered: true }), usage: async () => ({ startedAt: 0, context: { tokens: 1000, window: 1_000_000, percent: 0 } }), compact: async () => ({}) },
   fs: { read: async p => fs.readFileSync(p, 'utf8'), write: async (p, t) => fs.writeFileSync(p, t), exists: async p => fs.existsSync(p) },
-  process: { run: async (argv, o = {}) => { if (argv[0] === 'gh') return { exitCode: 0, stdout: ghShows, stderr: '' }; if (argv[0] === 'herdr') { herdrCalls.push(argv) } if (String(argv[0]).endsWith('/orca') || argv[0] === 'orca') { orcaCalls.push(argv); const h = argv[1] === 'terminal' && argv[2] === 'show' ? argv[argv.indexOf('--terminal') + 1] : null; return { exitCode: 0, stdout: h ? `{"ok":true,"result":{"terminal":{"handle":"${h}","orphaned":${h !== 'term_5'},"connected":${h !== 'term_dead'}}}}` : '{"ok":true}', stderr: '' } } if (argv[0] === 'herdr') return { exitCode: 0, stdout: argv[1] === 'tab' ? ((mode === 'qapane' || mode === 'qagate') ? '{"result":{"tab":{"label":"qa:AB-5"}}}' : mode === 'reviewpane' ? '{"result":{"tab":{"label":"review:AB-5"}}}' : (mode === 'shaperpane' || mode === 'lensoff') ? '{"result":{"tab":{"label":"spec:AB-5"}}}' : '{"result":{"tab":{"label":"ticket:AB-5"}}}') : '{}', stderr: '' }; const r = require('child_process').spawnSync(argv[0], argv.slice(1), { cwd: o.cwd ?? root, encoding: 'utf8', env: { ...process.env, ...(o.env ?? {}) } }); return { exitCode: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' } } },
+  process: { run: async (argv, o = {}) => { if (argv[0] === 'gh' && ghShows !== null) return { exitCode: 0, stdout: ghShows, stderr: '' }; if (argv[0] === 'herdr') { herdrCalls.push(argv) } if (String(argv[0]).endsWith('/orca') || argv[0] === 'orca') { orcaCalls.push(argv); const h = argv[1] === 'terminal' && argv[2] === 'show' ? argv[argv.indexOf('--terminal') + 1] : null; return { exitCode: 0, stdout: h ? `{"ok":true,"result":{"terminal":{"handle":"${h}","orphaned":${h !== 'term_5'},"connected":${h !== 'term_dead'}}}}` : '{"ok":true}', stderr: '' } } if (argv[0] === 'herdr') return { exitCode: 0, stdout: argv[1] === 'tab' ? ((mode === 'qapane' || mode === 'qagate') ? '{"result":{"tab":{"label":"qa:AB-5"}}}' : mode === 'reviewpane' ? '{"result":{"tab":{"label":"review:AB-5"}}}' : (mode === 'shaperpane' || mode === 'lensoff') ? '{"result":{"tab":{"label":"spec:AB-5"}}}' : '{"result":{"tab":{"label":"ticket:AB-5"}}}') : '{}', stderr: '' }; const r = require('child_process').spawnSync(argv[0], argv.slice(1), { cwd: o.cwd ?? root, encoding: 'utf8', env: { ...process.env, ...(o.env ?? {}) } }); return { exitCode: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' } } },
   ui: { status: t => log.push(t), toast: () => {}, open: () => {}, resolve: () => ({ Box: 'Box', Text: 'Text' }) },
   prompt: { submit: async () => {} },
   agent: { list: async () => liveAgents },
@@ -2336,8 +2336,10 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
     selfSock = path.join(root, 'self.sock')
     await fire('tool.call', { tool: 'Bash', command: 'orca terminal create --worktree "path:/p" --title "qa:AB-9" --json --command "cd /p/.claude/worktrees/qa-AB-9 && ASTRA_DISPATCH=qa:AB-9 claude --agent qa"' }, async () => ({}))
     await fire('tool.call', { tool: 'Bash', command: 'orca terminal create --worktree "path:/p" --title "ticket:AB-10" --json --command "cd /w && ASTRA_DISPATCH=ticket:AB-10 claude"' }, async () => ({}))
+    // 7.0.9 — the REPL's $ quotes an interpolated key mid-word: ASTRA_DISPATCH=qa:'AB-35'
+    await fire('tool.call', { tool: 'Bash', command: "orca terminal create --worktree 'path:/p' --title qa:AB-35 --json --command \"cd /p && ASTRA_DISPATCH=qa:'AB-35' claude --agent qa\"" }, async () => ({}))
     const afterCreate = JSON.parse(fs.readFileSync(recPath, 'utf8'))
-    const createClaim = [afterCreate['qa:AB-9']?.dispatcher === `uds:${selfSock}` && afterCreate['qa:AB-9']?.role === 'qa', afterCreate['AB-10']?.dispatcher === `uds:${selfSock}` && afterCreate['AB-10']?.role === 'builder'].join(',')
+    const createClaim = [afterCreate['qa:AB-9']?.dispatcher === `uds:${selfSock}` && afterCreate['qa:AB-9']?.role === 'qa', afterCreate['AB-10']?.dispatcher === `uds:${selfSock}` && afterCreate['AB-10']?.role === 'builder', afterCreate['qa:AB-35']?.dispatcher === `uds:${selfSock}`].join(',')
     selfSock = undefined
     // 6.1.7 — a lane key the shell has not expanded yet is refused at the create (nizzy 2026-11-11: a loop claimed `$t`)
     const claimLoop = (await cmdOf('for t in AB-11 AB-12; do orca terminal create --title "ticket:$t" --command "cd /w && ASTRA_DISPATCH=ticket:$t claude"; done')).slice(0, 9)
@@ -2404,196 +2406,14 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
     // the arm row: `ticket: no` in orchestrator.md reaches the Builder as a system-prompt section
     const composed = await fire('prompt.compose', {}, async () => ({ sections: [] }))
     const armOffSection = (composed?.sections ?? []).some(s => String(s.text).includes('ARM: off'))
-    // 4.1.0 — the tdd gate asks git for a test file, not the record for a skill call
+    // 8.0.0 — mandatory TDD commit-time test-file gate removed: content commits without a test file pass
     const cmdOf = async (command) => { let ran = false; const r = await fire('tool.call', { tool: 'Bash', command }, async () => { ran = true; return {} }); return `${r?.deny ? 'deny' : 'pass'}:${ran ? 'ran' : 'held'}` }
     const git = (...a) => require('child_process').spawnSync('git', a, { cwd: root, encoding: 'utf8' })
     fs.writeFileSync(path.join(root, 'app.js'), 'x'); git('add', 'app.js')
     const commitNoTest = await cmdOf('git commit -m "feat: thing"')
     fs.writeFileSync(path.join(root, 'app.test.js'), 'x'); git('add', 'app.test.js')
     const commitWithTest = await cmdOf('git commit -m "feat: thing with its test"')
-    // 7.0.1 — a backslash-continued `git add` path list is one command, not a line per path
-    // (14 refusals since 2026-11-20 named a path as "a non-git step")
-    git('reset', '-q')
-    const commitBackslashAdd = await cmdOf('git add \\\n  app.js \\\n  app.test.js && git commit -m "feat: thing, staged across lines"')
-    fs.unlinkSync(path.join(root, 'app.js')); fs.unlinkSync(path.join(root, 'app.test.js'))
-    // a DELETED test beside a production change is not a test (arm pass 2)
-    fs.writeFileSync(path.join(root, 'old.test.js'), 'x'); git('add', 'old.test.js'); git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'old test')
-    // the test predates the dispatch: move the record's start_sha to this head
-    { const r = rec(); r['AB-5'].start_sha = git('rev-parse', 'HEAD').stdout.trim(); fs.writeFileSync(path.join(root, '.astraler/state/dispatch-record.json'), JSON.stringify(r)) }
-    fs.writeFileSync(path.join(root, 'app.js'), 'y'); git('add', 'app.js'); git('rm', '-q', 'old.test.js')
-    const commitDeletedTest = await cmdOf('git commit -m "feat: thing, test deleted"')
-    git('reset', '-q', '--hard'); git('clean', '-fdq', '--', 'app.js', 'old.test.js')
-    // a test committed AFTER dispatch, then staged for deletion beside the production change (arm pass 3)
-    { const r = rec(); r['AB-5'].start_sha = git('rev-parse', 'HEAD').stdout.trim(); fs.writeFileSync(path.join(root, '.astraler/state/dispatch-record.json'), JSON.stringify(r)) }
-    fs.writeFileSync(path.join(root, 'new.test.js'), 'x'); git('add', 'new.test.js'); git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'new test after dispatch')
-    fs.writeFileSync(path.join(root, 'app.js'), 'z'); git('add', 'app.js'); git('rm', '-q', 'new.test.js')
-    const commitLaterDeletedTest = await cmdOf('git commit -m "feat: thing, later test deleted"')
-    git('reset', '-q', '--hard'); git('clean', '-fdq', '--', 'app.js')
-    // arm pass 4: the tree the call commits, not the index at the check
-    // (a) path-limited commit: the staged test is left out of the commit (the branch carries no
-    // test since this base — the previous case's new.test.js is before it)
-    { const r = rec(); r['AB-5'].start_sha = git('rev-parse', 'HEAD').stdout.trim(); fs.writeFileSync(path.join(root, '.astraler/state/dispatch-record.json'), JSON.stringify(r)) }
-    fs.writeFileSync(path.join(root, 'app.js'), 'p'); fs.writeFileSync(path.join(root, 'p.test.js'), 'x'); git('add', 'app.js', 'p.test.js')
-    const commitPathLimited = await cmdOf('git commit -m "feat" -- app.js')
-    git('reset', '-q', '--hard'); git('clean', '-fdq', '--', 'app.js', 'p.test.js')
-    // (b) -a with a test committed after dispatch and deleted in the working tree, unstaged
-    { const r = rec(); r['AB-5'].start_sha = git('rev-parse', 'HEAD').stdout.trim(); fs.writeFileSync(path.join(root, '.astraler/state/dispatch-record.json'), JSON.stringify(r)) }
-    fs.writeFileSync(path.join(root, 'q.test.js'), 'x'); git('add', 'q.test.js'); git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'q test')
-    fs.writeFileSync(path.join(root, 'app.js'), 'q'); git('add', 'app.js'); fs.unlinkSync(path.join(root, 'q.test.js'))
-    const commitAllDeleted = await cmdOf('git commit -am "feat"')
-    git('reset', '-q', '--hard'); git('clean', '-fdq', '--', 'app.js')
-    // (c) add + commit in one call, the test only in the working tree: the add stages it, so it passes
-    { const r = rec(); r['AB-5'].start_sha = git('rev-parse', 'HEAD').stdout.trim(); fs.writeFileSync(path.join(root, '.astraler/state/dispatch-record.json'), JSON.stringify(r)) }
-    fs.writeFileSync(path.join(root, 'app.js'), 'r'); fs.writeFileSync(path.join(root, 'r.test.js'), 'x')
-    const commitAddThenCommit = await cmdOf('git add app.js r.test.js && git commit -m "feat"')
-    git('reset', '-q', '--hard'); git('clean', '-fdq', '--', 'app.js', 'r.test.js')
-    // (d) rm of the only test + commit in one call: refused
-    { const r = rec(); r['AB-5'].start_sha = git('rev-parse', 'HEAD').stdout.trim(); fs.writeFileSync(path.join(root, '.astraler/state/dispatch-record.json'), JSON.stringify(r)) }
-    fs.writeFileSync(path.join(root, 's.test.js'), 'x'); git('add', 's.test.js'); git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 's test')
-    fs.writeFileSync(path.join(root, 'app.js'), 's'); git('add', 'app.js')
-    const commitRmThenCommit = await cmdOf('git rm -q s.test.js && git commit -m "feat"')
-    git('reset', '-q', '--hard'); git('clean', '-fdq', '--', 'app.js')
-    // arm pass 5: (e) a changed test in the index whose working copy is deleted, re-added in the call
-    { const r = rec(); r['AB-5'].start_sha = git('rev-parse', 'HEAD').stdout.trim(); fs.writeFileSync(path.join(root, '.astraler/state/dispatch-record.json'), JSON.stringify(r)) }
-    fs.writeFileSync(path.join(root, 'e.test.js'), 'x'); git('add', 'e.test.js'); git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'e test')
-    { const r = rec(); r['AB-5'].start_sha = git('rev-parse', 'HEAD').stdout.trim(); fs.writeFileSync(path.join(root, '.astraler/state/dispatch-record.json'), JSON.stringify(r)) }
-    fs.writeFileSync(path.join(root, 'e.test.js'), 'changed'); git('add', 'e.test.js'); fs.unlinkSync(path.join(root, 'e.test.js'))
-    fs.writeFileSync(path.join(root, 'app.js'), 'e')
-    const commitRestageDeleted = await cmdOf('git add e.test.js app.js && git commit -m fix')
-    git('reset', '-q', '--hard'); git('clean', '-fdq', '--', 'app.js')
-    // (f) -mchange is a message, not -a: an unstaged tracked test change is not committed
-    { const r = rec(); r['AB-5'].start_sha = git('rev-parse', 'HEAD').stdout.trim(); fs.writeFileSync(path.join(root, '.astraler/state/dispatch-record.json'), JSON.stringify(r)) }
-    fs.writeFileSync(path.join(root, 'e.test.js'), 'unstaged change'); fs.writeFileSync(path.join(root, 'app.js'), 'f'); git('add', 'app.js')
-    const commitDashMAttached = await cmdOf('git commit -mchange')
-    git('reset', '-q', '--hard'); git('clean', '-fdq', '--', 'app.js')
-    // (g) add -A scoped to a directory: an untracked test elsewhere does not count
-    fs.mkdirSync(path.join(root, 'src'), { recursive: true }); fs.mkdirSync(path.join(root, 'tests'), { recursive: true })
-    fs.writeFileSync(path.join(root, 'src/app.js'), 'g'); fs.writeFileSync(path.join(root, 'tests/unrelated.test.js'), 'x')
-    const commitScopedAddAll = await cmdOf('git add -A src && git commit -m fix')
-    git('reset', '-q', '--hard'); git('clean', '-fdq', '--', 'src', 'tests')
-    // (h) a path-limited commit whose ./-prefixed path is a test restored to the base
-    fs.writeFileSync(path.join(root, 'h.test.js'), 'base'); git('add', 'h.test.js'); git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'h base')
-    { const r = rec(); r['AB-5'].start_sha = git('rev-parse', 'HEAD').stdout.trim(); fs.writeFileSync(path.join(root, '.astraler/state/dispatch-record.json'), JSON.stringify(r)) }
-    fs.writeFileSync(path.join(root, 'h.test.js'), 'changed'); git('add', 'h.test.js'); git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'h changed')
-    fs.writeFileSync(path.join(root, 'h.test.js'), 'base'); fs.writeFileSync(path.join(root, 'app.js'), 'h')
-    const commitPathRestored = await cmdOf('git commit -m fix -- ./h.test.js app.js')
-    git('reset', '-q', '--hard'); git('clean', '-fdq', '--', 'app.js')
-    // arm pass 6: (i) a `git mv` before the commit is refused and NOT replayed: the file stays put
-    fs.writeFileSync(path.join(root, 'i.test.js'), 'x'); fs.writeFileSync(path.join(root, 'app.js'), 'i'); git('add', 'i.test.js', 'app.js')
-    const commitAfterMv = await cmdOf('git mv app.js app2.js && git commit -m fix')
-    const mvNotReplayed = fs.existsSync(path.join(root, 'app.js')) && !fs.existsSync(path.join(root, 'app2.js'))
-    git('reset', '-q', '--hard'); git('clean', '-fdq', '--', 'app.js', 'app2.js', 'i.test.js')
-    // (j) two content commits in one call are refused
-    fs.writeFileSync(path.join(root, 'j.test.js'), 'x'); fs.writeFileSync(path.join(root, 'app.js'), 'j'); git('add', 'j.test.js', 'app.js')
-    const commitTwice = await cmdOf('git commit -m first && git rm -q j.test.js && git commit -m second')
-    git('reset', '-q', '--hard'); git('clean', '-fdq', '--', 'app.js', 'j.test.js')
-    // (k) -C src with a path-limited commit: the src test is unchanged from base, the root test is not committed
-    { const r = rec(); r['AB-5'].start_sha = git('rev-parse', 'HEAD').stdout.trim(); fs.writeFileSync(path.join(root, '.astraler/state/dispatch-record.json'), JSON.stringify(r)) }
-    fs.mkdirSync(path.join(root, 'src'), { recursive: true })
-    fs.writeFileSync(path.join(root, 'src/app.test.js'), 'base'); git('add', 'src/app.test.js'); git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'src test base')
-    { const r = rec(); r['AB-5'].start_sha = git('rev-parse', 'HEAD').stdout.trim(); fs.writeFileSync(path.join(root, '.astraler/state/dispatch-record.json'), JSON.stringify(r)) }
-    fs.writeFileSync(path.join(root, 'app.test.js'), 'root changed'); fs.writeFileSync(path.join(root, 'src/app.js'), 'k'); git('add', 'app.test.js', 'src/app.js')
-    const commitDashCSrc = await cmdOf('git -C src commit -m fix -- app.js app.test.js')
-    git('reset', '-q', '--hard'); git('clean', '-fdq', '--', 'app.test.js', 'src')
-    // (l) --amend --only with no paths: HEAD's tree, the staged test ignored
-    fs.writeFileSync(path.join(root, 'app.js'), 'l0'); git('add', 'app.js'); git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'l base')
-    { const r = rec(); r['AB-5'].start_sha = git('rev-parse', 'HEAD').stdout.trim(); fs.writeFileSync(path.join(root, '.astraler/state/dispatch-record.json'), JSON.stringify(r)) }
-    fs.writeFileSync(path.join(root, 'app.js'), 'l1'); git('add', 'app.js'); git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'l prod')
-    fs.writeFileSync(path.join(root, 'l.test.js'), 'x'); git('add', 'l.test.js')
-    const commitAmendOnly = await cmdOf('git commit --amend --only -m fix')
-    git('reset', '-q', '--hard'); git('clean', '-fdq', '--', 'app.js', 'l.test.js')
-    // arm pass 7: (m) a working-tree `git rm` then `add -A` cannot be replayed: refused, file untouched
-    { const r = rec(); r['AB-5'].start_sha = git('rev-parse', 'HEAD').stdout.trim(); fs.writeFileSync(path.join(root, '.astraler/state/dispatch-record.json'), JSON.stringify(r)) }
-    fs.writeFileSync(path.join(root, 'm.test.js'), 'x'); git('add', 'm.test.js'); git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'm test')
-    fs.writeFileSync(path.join(root, 'app.js'), 'm')
-    const commitRmAddAll = await cmdOf('git rm m.test.js && git add -A && git commit -m fix')
-    const rmNotReplayed = fs.existsSync(path.join(root, 'm.test.js'))
-    git('reset', '-q', '--hard'); git('clean', '-fdq', '--', 'app.js')
-    // (n) --pathspec-from-file names paths the gate cannot read: refused
-    fs.writeFileSync(path.join(root, 'app.js'), 'n'); fs.writeFileSync(path.join(root, 'n.test.js'), 'x'); git('add', 'app.js', 'n.test.js'); fs.writeFileSync(path.join(root, 'paths.txt'), 'app.js\n')
-    const commitPathspecFile = await cmdOf('git commit --pathspec-from-file=paths.txt -m fix')
-    git('reset', '-q', '--hard'); git('clean', '-fdq', '--', 'app.js', 'n.test.js', 'paths.txt')
-    // (o) cd elsewhere, then repeated -C back into the worktree: judged, not bypassed
-    { const r = rec(); r['AB-5'].start_sha = git('rev-parse', 'HEAD').stdout.trim(); fs.writeFileSync(path.join(root, '.astraler/state/dispatch-record.json'), JSON.stringify(r)) }
-    fs.mkdirSync(path.join(root, 'src'), { recursive: true }); fs.writeFileSync(path.join(root, 'src/app.js'), 'o'); git('add', 'src/app.js')
-    const commitRepeatedC = await cmdOf(`cd /tmp && git -C ${root} -C src commit -m fix -- app.js`)
-    git('reset', '-q', '--hard'); git('clean', '-fdq', '--', 'src')
-    // arm pass 8: (q) a path-limited commit does not commit an untracked test under the path
-    { const r = rec(); r['AB-5'].start_sha = git('rev-parse', 'HEAD').stdout.trim(); fs.writeFileSync(path.join(root, '.astraler/state/dispatch-record.json'), JSON.stringify(r)) }
-    fs.writeFileSync(path.join(root, 'app.js'), 'q0'); git('add', 'app.js'); git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'q base')
-    { const r = rec(); r['AB-5'].start_sha = git('rev-parse', 'HEAD').stdout.trim(); fs.writeFileSync(path.join(root, '.astraler/state/dispatch-record.json'), JSON.stringify(r)) }
-    fs.writeFileSync(path.join(root, 'app.js'), 'q1'); fs.writeFileSync(path.join(root, 'pending.test.js'), 'x')
-    const commitDotUntracked = await cmdOf('git commit -m fix -- .')
-    // (s) …but a STAGED-new test under the path is committed, so it counts
-    git('add', 'pending.test.js')
-    const commitDotStaged = await cmdOf('git commit -m fix -- .')
-    git('reset', '-q', '--hard'); git('clean', '-fdq', '--', 'pending.test.js')
-    // (r) a staging step behind shell control flow is refused, not replayed
-    fs.writeFileSync(path.join(root, 'app.js'), 'r1'); git('add', 'app.js'); fs.writeFileSync(path.join(root, 'pending.test.js'), 'x')
-    const commitSkippedAdd = await cmdOf('false && git add pending.test.js; git commit -m fix')
-    git('reset', '-q', '--hard'); git('clean', '-fdq', '--', 'pending.test.js')
-    // arm pass 9: (t) a negated --cached is refused and the working file survives
-    fs.writeFileSync(path.join(root, 'app.js'), 't1'); git('add', 'app.js'); git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 't base')
-    { const r = rec(); r['AB-5'].start_sha = git('rev-parse', 'HEAD').stdout.trim(); fs.writeFileSync(path.join(root, '.astraler/state/dispatch-record.json'), JSON.stringify(r)) }
-    fs.writeFileSync(path.join(root, 'app.js'), 't2 uncommitted')
-    const commitRmNoCached = await cmdOf('git rm --cached --no-cached -f app.js; git commit -m fix')
-    const fileSurvived = fs.existsSync(path.join(root, 'app.js')) && fs.readFileSync(path.join(root, 'app.js'), 'utf8') === 't2 uncommitted'
-    git('reset', '-q', '--hard')
-    // (u) a staging step behind || or inside another command's arguments is not a staging step
-    fs.writeFileSync(path.join(root, 'app.js'), 'u'); git('add', 'app.js'); fs.writeFileSync(path.join(root, 'pending.test.js'), 'x')
-    const commitOrAdd = await cmdOf('git status || git add pending.test.js; git commit -m fix')
-    const commitEchoAdd = await cmdOf('echo git add pending.test.js; git commit -m fix')
-    // (v) a removal of a path git does not know fails, so the add after && never runs
-    const commitRmAbsent = await cmdOf('git rm --cached absent.js && git add pending.test.js; git commit -m fix')
-    git('reset', '-q', '--hard'); git('clean', '-fdq', '--', 'pending.test.js')
-    // arm pass 10: (w) a substitution inside the message runs before the commit: refused, test stays staged
-    fs.writeFileSync(path.join(root, 'app.js'), 'w'); fs.writeFileSync(path.join(root, 'pending.test.js'), 'x'); git('add', 'app.js', 'pending.test.js')
-    const commitSubstQuoted = await cmdOf('git commit -m "fix $(git reset -q HEAD -- pending.test.js)"')
-    const testStillStaged = git('diff', '--cached', '--name-only').stdout.includes('pending.test.js')
-    // (x) a global git option other than -C points at a tree the replay does not model: refused
-    const commitWorkTree = await cmdOf(`git --work-tree=${root}/src add -A && git commit -m fix`)
-    const commitConfigOpt = await cmdOf('git -c core.quotepath=off commit -a -m fix')
-    // arm pass 11: (y) apostrophes inside double quotes do not hide a substitution; a backtick
-    // in double quotes runs too; a single-quoted one is text and is NOT refused
-    const commitSubstApos = await cmdOf(`git commit -m "'$(git reset -q HEAD -- pending.test.js)'"`)
-    const commitBacktickDouble = await cmdOf('git commit -m "fix `git reset -q HEAD -- pending.test.js`"')
-    const commitSubstLiteral = await cmdOf("git commit -m 'see $(ref) and `x`'")
-    // (z) a separate-valued global option must not hide the commit from the reader
-    const commitConfigEnv = await cmdOf('git --config-env core.foo=PATH commit -a -m fix')
-    // arm pass 12: (aa) a staging step behind `#` never runs, so it is not a step; (ab) an
-    // abbreviated long option (`--pathspec-from`) is refused, a full one in a value form passes
-    git('reset', '-q', 'HEAD', '--', 'pending.test.js')
-    const commitCommentedAdd = await cmdOf('git status # ignored; git add pending.test.js\ngit commit -m fix')
-    git('add', 'pending.test.js'); fs.writeFileSync(path.join(root, 'paths.txt'), 'app.js\n')
-    const commitAbbrevOpt = await cmdOf('git commit --pathspec-from=paths.txt -m fix')
-    const commitMessageEq = await cmdOf('git commit --message=fix --no-verify')
-    // arm pass 13: (ac) a redirection before the commit restores the test on disk after the
-    // judgment reads it: refused
-    git('reset', '-q', '--hard'); git('clean', '-fdq', '--', 'pending.test.js', 'paths.txt')
-    fs.writeFileSync(path.join(root, 'app.js'), 'ac0'); fs.writeFileSync(path.join(root, 'app.test.js'), 'ac0'); git('add', 'app.js', 'app.test.js'); git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'ac base')
-    { const r = rec(); r['AB-5'].start_sha = git('rev-parse', 'HEAD').stdout.trim(); fs.writeFileSync(path.join(root, '.astraler/state/dispatch-record.json'), JSON.stringify(r)) }
-    fs.writeFileSync(path.join(root, 'app.js'), 'ac1'); fs.writeFileSync(path.join(root, 'app.test.js'), 'ac1')
-    const commitRedirect = await cmdOf('git show HEAD:app.test.js > app.test.js; git commit -am fix')
-    git('reset', '-q', '--hard'); git('clean', '-fdq', '--', 'app.test.js')
-    // a descriptor duplication (`2>&1`) is not a step: the commit is judged and passes; `&>` to a
-    // file is one redirection, named as such (nizzy, 2026-10-20: "git a step behind `&`")
-    fs.writeFileSync(path.join(root, 'app.js'), 'fd'); fs.writeFileSync(path.join(root, 'app.test.js'), 'fd'); git('add', 'app.js', 'app.test.js')
-    const commitFdDup = await cmdOf('git commit -m fix 2>&1')
-    const ampRefusal = String((await fire('tool.call', { tool: 'Bash', command: 'git commit -m fix &> log.txt' }, async () => ({})))?.deny ?? '')
-    const ampNamed = ampRefusal.includes('a redirection to or from a file') && !ampRefusal.includes('git a ')
-    // Claude Code's own commit recipe, `-m "$(cat <<'EOF' … EOF)"`, is a literal message and is
-    // judged (nizzy, 2026-10-21: refused on both fresh Builders' first commit); an unquoted
-    // delimiter, a second command inside, or an unquoted substitution is still refused, and the
-    // refusal names `-F <file>`
-    const commitHeredocMsg = await cmdOf(`git commit -m "$(cat <<'EOF'\nfix: don't "break" (x)\n\nCo-Authored-By: t <t@t>\nEOF\n)"`)
-    const commitHeredocOpen = await cmdOf('git commit -m "$(cat <<EOF\n$(git reset -q HEAD -- app.test.js)\nEOF\n)"')
-    const commitHeredocExtra = await cmdOf(`git commit -m "$(cat <<'EOF'\nfix\nEOF\ngit reset -q HEAD -- app.test.js\n)"`)
-    const commitHeredocBare = await cmdOf(`git commit -m $(cat <<'EOF'\n-a\nEOF\n)`)
-    const substRefusal = String((await fire('tool.call', { tool: 'Bash', command: 'git commit -m "$(git log -1 --format=%s)"' }, async () => ({})))?.deny ?? '')
-    const substFixNamed = substRefusal.includes('git commit -F <file>')
-    git('reset', '-q', '--hard')
-    git('reset', '-q', '--hard'); git('clean', '-fdq', '--', 'pending.test.js', 'paths.txt')
-    const noScratchLeft = !fs.readdirSync(root).some(n => n.startsWith('.git-tdd-gate'))
+    git('reset', '-q'); try { fs.unlinkSync(path.join(root, 'app.js')); fs.unlinkSync(path.join(root, 'app.test.js')) } catch {}
     // the project's refused-in-dispatched-panes list: a listed command is refused in this pane
     fs.mkdirSync(path.join(root, '.astraler/project'), { recursive: true })
     fs.writeFileSync(path.join(root, '.astraler/project/refused-in-dispatched-panes'), '# shared test database\n\\bmake\\s+db-down\n\n# a plain comment is not a reason\n# reason: the station runs the whole suite; run only your touched packages\n\\bmake\\s+itest-local\\b\n\\bgo\\s+test\\s+\\./\\.\\.\\.\n')
@@ -2724,44 +2544,20 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
       await brief('FLOW: 1 Skill(astra-review) → 2 arm(ticket)')
       return `${on}|${off}|${rec()['AB-5'].review_gate}`
     })()
-    // (the tdd-order block runs after the band reads: its tdd call would otherwise light a chip the band cases expect unlit)
-    // 4.5.2 — the FIRST content commit after a brief needs a RED test run after the brief,
-    // besides the test file (one downstream ticket: test file beside the code passed, tdd called
-    // six minutes after the commit). 5.0.0 — the skill-name half is gone: the commit passes with
-    // NO Skill call at all once a red run is logged (`astra-implement-with-tdd` is the brief's own
-    // expansion, so its name proves nothing). Planted against 4.5.1: all three commits passed.
+    // 8.0.0 — mandatory TDD RED-first & commit-time test-file gate removed: a content commit after
+    // a brief without a RED test run or test file is allowed, no tdd chip appears on the band, and
+    // a plain steering message still moves last_message_received_at without moving last_brief_received_at
     const runLog = path.join('/tmp/harness-test-runs', fs.realpathSync(String(rec()['AB-5']?.worktree ?? root)).replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '') + '.log')
     try { fs.unlinkSync(runLog) } catch {}
-    fs.writeFileSync(path.join(root, 'order.js'), 'x'); fs.writeFileSync(path.join(root, 'order.test.js'), 'x'); git('add', 'order.js', 'order.test.js')
+    fs.writeFileSync(path.join(root, 'order.js'), 'x'); git('add', 'order.js')
     const orderDeny = async (command) => { const r = await fire('tool.call', { tool: 'Bash', command }, async () => ({})); return r?.deny ? String(r.deny) : 'pass' }
-    const tddOrderNoCall = /no test run has gone RED since/.test(await orderDeny('git commit -m "feat: order, test beside it"'))
-    await new Promise(r => setTimeout(r, 5))
-    const tddOrderNoRed = /no test run has gone RED since/.test(await orderDeny('git commit -m "feat: order, still no red run"'))
-    fs.mkdirSync('/tmp/harness-test-runs', { recursive: true })
-    fs.writeFileSync(runLog, `${Date.now()}\t0\tnpm test\n`)
-    const tddOrderGreenOnly = /no test run has gone RED since/.test(await orderDeny('git commit -m "feat: order, green run only"'))
-    // 4.5.3: a masked run is neither red nor green, and the refusal names the last logged run
-    fs.appendFileSync(runLog, `${Date.now()}\tmasked\tnpm test > log 2>&1; grep FAIL log\n`)
-    const tddOrderMaskedDeny = await orderDeny('git commit -m "feat: order, masked run"')
-    const tddOrderMasked = /no test run has gone RED since/.test(tddOrderMaskedDeny) && /2 run\(s\) logged since the brief, last: exit masked — npm test > log/.test(tddOrderMaskedDeny)
-    fs.appendFileSync(runLog, `${Date.now()}\t1\tnpm test\n`)
-    const tddOrderOk = (await orderDeny('git commit -m "feat: order, red run recorded"')) === 'pass' && typeof rec()['AB-5']?.first_content_commit_at === 'number' && typeof rec()['AB-5']?.red_run_at === 'number'
-    // 5.0.0 — the tdd chip lights from that red run, with no tdd Skill call on the record
-    await fire('turn.complete', { reason: 'answer', answer: 'red', turnId: 't7' }, async () => ({}))
-    const tddOrderChip = /✓ tdd/.test(await band()) && !Object.keys(rec()['AB-5']?.skills_run ?? {}).some(k => /tdd/.test(k))
-    // a second content commit on the same brief is not asked again
-    fs.writeFileSync(path.join(root, 'order.js'), 'y'); git('add', 'order.js')
-    const tddOrderSecond = (await orderDeny('git commit -m "feat: order, second commit"')) === 'pass'
-    // 4.5.4: a plain steering message (no leading slash) after the first content commit does not
-    // re-arm the gate (one downstream ticket, 2026-10-26: a steer at 21:50 forced a second tdd + red)
+    const commitNoRed = (await orderDeny('git commit -m "feat: order, no red run and no test"')) === 'pass'
+    const noTddChip = !/\btdd\b/.test(await band())
     await new Promise(r => setTimeout(r, 5))
     await fire('session.receive', { text: '<cross-session-message from="uds:/tmp/d.sock" from-name="disp-07">\nPlease also cover the empty-list case before you hand back.\n</cross-session-message>', origin: { kind: 'plugin' } }, async () => ({}))
-    fs.writeFileSync(path.join(root, 'order.js'), 'z'); git('add', 'order.js')
-    const tddOrderSteer = (await orderDeny('git commit -m "feat: order, after a steer"')) === 'pass' && typeof rec()['AB-5']?.last_message_received_at === 'number' && rec()['AB-5'].last_message_received_at > rec()['AB-5'].last_brief_received_at
-    const tddOrderLog = !(rec()['AB-5']?.skills_log ?? []).some(x => /tdd/.test(String(x.skill)))
-    git('reset', '-q'); try { fs.unlinkSync(path.join(root, 'order.js')); fs.unlinkSync(path.join(root, 'order.test.js')) } catch {}
-    try { fs.unlinkSync(runLog) } catch {}
-    const tddOrder = { noCall: tddOrderNoCall, noRed: tddOrderNoRed, greenOnly: tddOrderGreenOnly, masked: tddOrderMasked, ok: tddOrderOk, chip: tddOrderChip, second: tddOrderSecond, steer: tddOrderSteer, log: tddOrderLog }
+    const steer = typeof rec()['AB-5']?.last_message_received_at === 'number' && rec()['AB-5'].last_message_received_at > rec()['AB-5'].last_brief_received_at
+    git('reset', '-q'); try { fs.unlinkSync(path.join(root, 'order.js')) } catch {}
+    const tddRemoved = { commitNoRed, noTddChip, steer }
     // 4.6.0 — a quick ticket: `kind` on the record (the dispatcher wrote it from the tracker's
     // label), the band's first row says so and drops the exempt steps, a content commit with no
     // test file passes, and the prompt carries the KIND section
@@ -2778,10 +2574,9 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
     { const r = rec(); r['AB-5'].kind = null; fs.writeFileSync(recPath5, JSON.stringify(r)) }
     await brief('FLOW: 1 Skill(astra-review)')
     const bandRebrief = await band()
-    // 5.0.0 — a NEW brief starts the tdd question over: the previous brief's red run (stamped on the
-    // record at its first content commit, above) no longer lights the chip; the log was cleared
-    const rebriefTdd = /○ tdd/.test(bandRebrief) && !/✓ tdd/.test(bandRebrief) && rec()['AB-5']?.red_run_at === null
-    const quick = { band: bandQuick, commit: commitQuick, section: kindSection, rebriefTdd }
+    // 8.0.0 — no tdd chip on the Builder band after a re-brief
+    const rebriefNoTdd = !/\btdd\b/.test(bandRebrief) && /\bimplement\b/.test(bandRebrief) && /\breview\b/.test(bandRebrief)
+    const quick = { band: bandQuick, commit: commitQuick, section: kindSection, rebriefNoTdd }
     const bandText = { bandNoFlow, bandUxOff, bandUxNa, bandNext, bandHeld, bandDone, bandAfterAgent, bandTie }
     // 4.6.1 — a dispatched pane waits by ending its turn: ScheduleWakeup is refused (3 of 4
     // Builder panes reached for it downstream, 2026-10-27); `stop: true` passes so an armed
@@ -2817,11 +2612,11 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
     await fire('turn.complete', { reason: 'answer', answer: 'done', turnId: 'tz' }, async () => ({}))
     const bypassHint = /shift\+tab/.test(await band())
     const bandRead = {
-      noFlow: /→ implement ○ tdd ○ review( ○ arm)?$/.test(bandNoFlow) && !/\bui\b/.test(bandNoFlow),
-      // under the PR gate the review chip is the Builder's built-in check (next batch after 7.0.0)
-      uxOff: /○ tdd n\/a ui ○ review$/.test(bandUxOff),
-      uxNa: /○ tdd n\/a ui ○ review$/.test(bandUxNa),
-      next: /→ implement ○ tdd ○ ui ○ review$/.test(bandNext) && !/…/.test(bandNext) && !/· ui/.test(bandNext),
+      noFlow: /→ implement ○ review( ○ arm)?$/.test(bandNoFlow) && !/\btdd\b/.test(bandNoFlow) && !/\bui\b/.test(bandNoFlow),
+      // under the PR gate the review chip is the Builder's built-in check (next batch after 7.0.0); 8.0.0 dropped the tdd chip
+      uxOff: /→ implement n\/a ui ○ review$/.test(bandUxOff) && !/\btdd\b/.test(bandUxOff),
+      uxNa: /→ implement n\/a ui ○ review$/.test(bandUxNa) && !/\btdd\b/.test(bandUxNa),
+      next: /→ implement ○ ui ○ review$/.test(bandNext) && !/\btdd\b/.test(bandNext) && !/…/.test(bandNext) && !/· ui/.test(bandNext),
       held: /… ui \(4 agents\)/.test(bandHeld) && !/✓ ui/.test(bandHeld) && !/→/.test(bandHeld),
       done: /✓ ui/.test(bandDone) && !/…/.test(bandDone) && /→ implement/.test(bandDone),
       afterAgent: /✓ ui/.test(bandAfterAgent) && !/…/.test(bandAfterAgent),
@@ -2904,7 +2699,7 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
     await fire('turn.complete', { reason: 'answer', answer: 'parity green, handing back', turnId: 'bg7' }, async () => ({}))
     const bgSubmit = recB().waiting_on === null
     const bgShell = `${bgHeld}:${bgReleased}:${bgMidTurn}:${bgSubmit}`
-    console.log(JSON.stringify({ parkedHeld, parkedWakeDropped, parkedSent, parkedLine, parkedUnavailable, deadRecorded, deadNotified, deadCleared, quick, tddOrder, registered, paneHeld, paneCleared, sendToFork, sendToForkById, sendToRole, bandRead, armOffSection, refusedListed, refusedOther, refusedWhy, compacted, commitNoTest, commitWithTest, commitBackslashAdd, commitDeletedTest, commitLaterDeletedTest, commitPathLimited, commitAllDeleted, commitAddThenCommit, commitRmThenCommit, commitRestageDeleted, commitDashMAttached, commitScopedAddAll, commitPathRestored, commitAfterMv, mvNotReplayed, commitTwice, commitDashCSrc, commitAmendOnly, commitRmAddAll, rmNotReplayed, commitPathspecFile, commitRepeatedC, commitDotUntracked, commitDotStaged, commitSkippedAdd, commitRmNoCached, fileSurvived, commitOrAdd, commitEchoAdd, commitRmAbsent, commitSubstQuoted, testStillStaged, commitWorkTree, commitConfigOpt, commitSubstApos, commitBacktickDouble, commitSubstLiteral, commitConfigEnv, commitCommentedAdd, commitAbbrevOpt, commitMessageEq, commitRedirect, commitFdDup, ampNamed, commitHeredocMsg, commitHeredocOpen, commitHeredocExtra, commitHeredocBare, substFixNamed, noScratchLeft, wakeup, wakeupStop, armOpenNamed, bypassHint, sendToBareRef, sendToDoneRef, sendToDoneName, sendToDoneId, sendToUnknownRef, bandText, log , tabsNamed, subSend, bgShell, reviewInBuilder, gateSwitch, skillByTool, heldWake}))
+    console.log(JSON.stringify({ parkedHeld, parkedWakeDropped, parkedSent, parkedLine, parkedUnavailable, deadRecorded, deadNotified, deadCleared, quick, tddRemoved, registered, paneHeld, paneCleared, sendToFork, sendToForkById, sendToRole, bandRead, armOffSection, refusedListed, refusedOther, refusedWhy, compacted, commitNoTest, commitWithTest, wakeup, wakeupStop, armOpenNamed, bypassHint, sendToBareRef, sendToDoneRef, sendToDoneName, sendToDoneId, sendToUnknownRef, bandText, log , tabsNamed, subSend, bgShell, reviewInBuilder, gateSwitch, skillByTool, heldWake}))
     return
   }
   await fire('session.start', {}, async () => ({}))
@@ -2961,6 +2756,10 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
   await fire('tool.call', { tool: 'Bash', command: "herdr '--session' 'team' tab create --workspace w1 --label 'qa:AB-32' --no-focus" }, async () => ({}))
   await fire('tool.call', { tool: 'Bash', command: 'herdr --session team tab create --workspace w1 --label qa:AB-33 --no-focus' }, async () => ({}))
   await fire('tool.call', { tool: 'Bash', command: 'for t in AB-31; do herdr tab create --workspace w1 --label "ticket:$t" --no-focus; done' }, async () => ({}))
+  // 7.0.9 — the REPL's $ quotes an interpolated key mid-word: `--label qa:'AB-34'` (nizzy 2026-12-01:
+  // 5 of 5 gate tabs in this form unclaimed, all 5 bells rang in a dev session; 1 of 1 bare form rang in Thomas)
+  await fire('tool.call', { tool: 'Bash', command: "herdr tab create --workspace w2 --label qa:'AB-34' --cwd '/p'/.claude/worktrees/gate-'AB-34' --no-focus" }, async () => ({}))
+  await fire('tool.call', { tool: 'Bash', command: "herdr tab create --workspace w2 --label qa:'$t' --no-focus" }, async () => ({}))
   const recH = JSON.parse(fs.readFileSync(path.join(root, '.astraler/state/dispatch-record.json'), 'utf8'))
   const pend = { at: Date.now(), reason: 'QA pane', text: '[astragentic-dispatch] TURN-END key=qa:AB-30 pane=p30 reason=answer\nFAIL' }
   fs.writeFileSync(path.join(root, '.astraler/state/dispatch-record.json'), JSON.stringify({ 'qa:AB-30': { ...recH['qa:AB-30'], pane_id: 'p30', tab_id: 't30', last_brief_received_at: Date.now(), turn_end_pending: pend } }))
@@ -2970,7 +2769,7 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
   selfSock = mySock; bells.length = 0
   await every()
   const gateBellOwner = bells.filter(b => b.includes('qa:AB-30 ended its turn')).length
-  const herdrClaim = [recH['qa:AB-30']?.dispatcher === `uds:${mySock}` && recH['qa:AB-30']?.role === 'qa', !('$t' in recH) && !('AB-31' in recH), gateBellOther, gateBellOwner, ['qa:AB-32', 'qa:AB-33'].every(k => recH[k]?.dispatcher === `uds:${mySock}`)].join(',')
+  const herdrClaim = [recH['qa:AB-30']?.dispatcher === `uds:${mySock}` && recH['qa:AB-30']?.role === 'qa', !('$t' in recH) && !('AB-31' in recH), gateBellOther, gateBellOwner, ['qa:AB-32', 'qa:AB-33', 'qa:AB-34'].every(k => recH[k]?.dispatcher === `uds:${mySock}`), !Object.keys(recH).some(k => k.includes('$'))].join(',')
   selfSock = undefined
   // a subagent's turn.start (Claude Code 2.1.299 fires it with agentId) must not hold bells
   bells.length = 0
@@ -3014,10 +2813,8 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
   fs.unlinkSync(slopPlug)
   const mergeUi = { mergeUiNeither, mergeUiNoSlop, mergeUiFull, mergeUiNotOwed, mergeUiPreStamp, mergeUiQuick }
   const mergeEmpty = await mergeOf({})
-  // 4.1.3 — tdd at merge is the commit gate's question (one downstream ticket, 2026-10-22: five commits
-  // with test files passed the pane, the merge was refused "no record of: tdd"): a record with
-  // no tdd call and a branch carrying a test file since the dispatch base merges; the same
-  // record with no test file on the branch is refused and the refusal names tdd
+  // 8.0.0 — mandatory TDD RED-first and test-file merge checks removed: merges without tdd skill,
+  // test file, or RED run pass when the required review checks are satisfied
   const gitq = (...a) => require('child_process').spawnSync('git', a, { cwd: root, encoding: 'utf8' })
   const baseSha = gitq('rev-parse', 'HEAD').stdout.trim()
   gitq('checkout', '-q', '-b', 'builder/AB-6')
@@ -3028,7 +2825,7 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
   gitq('branch', '-q', '-D', 'builder/AB-6'); gitq('checkout', '-q', '-b', 'builder/AB-6')
   fs.writeFileSync(path.join(root, 'feat.js'), 'f2'); gitq('add', 'feat.js'); gitq('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'feat alone')
   gitq('checkout', '-q', '-')
-  const mergeTddNoTest = await mergeOf({ ...full, 'astra-implement-with-tdd': undefined }, { start_sha: baseSha })
+  const mergeTddNoTest = await mergeOf({ ...full, 'astra-implement-with-tdd': undefined }, { start_sha: baseSha, last_brief_received_at: 10, first_content_commit_at: 20, red_run_at: null })
   // 7.0.0 — the PR gate: a lane briefed under 7.0.0 merges on the PR Reviewer's approve AT THE
   // BRANCH HEAD (no in-Builder review asked), a commit after the approve is refused, and QA the
   // brief declared must end a turn after the approve
@@ -3080,6 +2877,80 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
   const prOldLane = await mergeOf(prSkills, { start_sha: baseSha })
   const prEmptyRecord = await mergeOf({}, prBase)
   const prGate = { prNoVerdict, prChanges, prApproved, prPushedAfter, prQaBefore, prQaFail, prQaAfter, prQaPending, prQaPendingOld, prQaPendingFail, prEvidenceAfter, prBaseMerge, prSideMerge, prMergedOlder, prNoSelfCheck, prOldLane, prEmptyRecord }
+  // 8.0.0 — cross-vendor PR Reviewer GitHub fallback & cross-runtime QA lane file fallback:
+  // when pr-reviewer ran on another runtime (Agy/Codex) without writing dispatch-record.json, the
+  // merge gate queries GitHub submitted reviews via `gh` (`--json reviews`, `--state open`),
+  // ignores discussion comments, resolves short SHAs via git, reconciles cached local approves
+  // against newer GitHub `changes`, and reads `.astraler/state/lanes/qa-<key>.md` for QA fallback.
+  const prGhFallback = await (async () => {
+    const prCurTip = gitq('rev-parse', 'builder/AB-6').stdout.trim()
+    const ghBin = path.join(root, 'ghbin')
+    fs.mkdirSync(ghBin, { recursive: true })
+    const ghStub = path.join(ghBin, 'gh')
+    const ghData = path.join(root, 'gh-stub-out.json')
+    const ghMode = path.join(root, 'gh-stub-mode')
+    fs.writeFileSync(ghStub, `#!/bin/sh\nm="$(cat "${ghMode}" 2>/dev/null || echo view)"\nif [ "$m" = "fail" ]; then exit 1; fi\ncase " $* " in *"--json reviews "*) ;; *) exit 2 ;; esac\nif [ "$m" = "list" ]; then\n  if [ "$1" = "pr" ] && [ "$2" = "view" ]; then exit 1; fi\n  if [ "$1" = "pr" ] && [ "$2" = "list" ]; then\n    case " $* " in *" --state open "*) cat "${ghData}"; exit 0 ;; *) exit 3 ;; esac\n  fi\n  exit 1\nfi\ncat "${ghData}"\n`)
+    fs.chmodSync(ghStub, 0o755)
+    const savedPathGh = process.env.PATH
+    process.env.PATH = `${ghBin}:${savedPathGh}`
+    ghShows = null
+    const setGh = (obj, m = 'view') => { fs.writeFileSync(ghMode, m); fs.writeFileSync(ghData, JSON.stringify(obj)) }
+    const tOlder = '2026-12-06T02:50:00Z'
+    const tApprove = '2026-12-06T03:00:00Z'
+    const tChanges = '2026-12-06T03:10:00Z'
+    const msBefore = Date.parse('2026-12-06T02:59:00Z')
+    const msAfter = Date.parse('2026-12-06T03:05:00Z')
+    // (a) latest review approve at tip → passes; QA timestamp must be after submittedAt
+    setGh({ reviews: [{ body: `Looks solid.\n\nVerdict: approve\nReviewed: ${prCurTip}`, submittedAt: tApprove }] })
+    const approveTip = await mergeOf(prSkills, prBase)
+    const approveQaBefore = await mergeOf(prSkills, { ...prBase, qa_required: 'walk', qa_verdict: 'PASS', qa_verdict_at: msBefore })
+    const approveQaAfter = await mergeOf(prSkills, { ...prBase, qa_required: 'walk', qa_verdict: 'PASS', qa_verdict_at: msAfter })
+    // cross-runtime QA lane file fallback (`.astraler/state/lanes/qa-<key>.md`, case-insensitive)
+    const lanesDir = path.join(root, '.astraler/state/lanes')
+    fs.mkdirSync(lanesDir, { recursive: true })
+    const qaFile = path.join(lanesDir, 'qa-ab-6.md')
+    fs.writeFileSync(qaFile, 'QA walk complete.\n\n**Verdict: PASS**\n')
+    fs.utimesSync(qaFile, msBefore / 1000, msBefore / 1000)
+    const qaFileBefore = await mergeOf(prSkills, { ...prBase, qa_required: 'walk' })
+    fs.utimesSync(qaFile, msAfter / 1000, msAfter / 1000)
+    const qaFileAfter = await mergeOf(prSkills, { ...prBase, qa_required: 'walk' })
+    fs.rmSync(lanesDir, { recursive: true, force: true })
+    // short SHA in submitted review resolved uniquely via git
+    setGh({ reviews: [{ body: `**Verdict: approve**\nReviewed: ${prCurTip.slice(0, 7)}`, submittedAt: tApprove }] })
+    const approveShortReview = await mergeOf(prSkills, prBase)
+    // discussion comment quoting `Verdict: approve` after a `changes` review is ignored
+    setGh({
+      reviews: [{ body: `Verdict: changes\nReviewed: ${prCurTip}`, submittedAt: tApprove }],
+      comments: [{ body: `Quoting:\nVerdict: approve\nReviewed: ${prCurTip}`, createdAt: tChanges }],
+    })
+    const commentIgnored = await mergeOf(prSkills, prBase)
+    // (b) older approve followed by newer changes → refused (even if listed newest-first)
+    setGh({
+      reviews: [
+        { body: `Verdict: changes\nReviewed: ${prCurTip}`, submittedAt: tChanges },
+        { body: `Verdict: approve\nReviewed: ${prCurTip}`, submittedAt: tApprove },
+      ],
+    })
+    const approveThenChanges = await mergeOf(prSkills, prBase)
+    // cached local approve is overridden by a newer GitHub changes review, but not an older one
+    const localApproveOverridden = await mergeOf(prSkills, { ...prBase, review_verdict: 'approve', review_sha: prCurTip, review_at: Date.parse(tApprove) })
+    setGh({ reviews: [{ body: `Verdict: changes\nReviewed: ${prCurTip}`, submittedAt: tOlder }] })
+    const localApproveNewer = await mergeOf(prSkills, { ...prBase, review_verdict: 'approve', review_sha: prCurTip, review_at: Date.parse(tApprove) })
+    // (c) approve for older SHA != tip (code committed after prTip) → refused
+    setGh({ reviews: [{ body: `Verdict: approve\nReviewed: ${prTip}`, submittedAt: tApprove }] })
+    const approveOlderSha = await mergeOf(prSkills, prBase)
+    // (d) gh non-zero exit → fail closed
+    setGh({}, 'fail')
+    const failClosed = await mergeOf(prSkills, prBase)
+    // (e) gh pr view fails, gh pr list --head <ref> --state open succeeds → passes
+    setGh([{ reviews: [{ body: `Verdict: approve\nReviewed: ${prCurTip}`, submittedAt: tApprove }] }], 'list')
+    const listFallback = await mergeOf(prSkills, prBase)
+    ghShows = ''
+    process.env.PATH = savedPathGh
+    fs.rmSync(ghBin, { recursive: true, force: true })
+    try { fs.unlinkSync(ghData); fs.unlinkSync(ghMode) } catch {}
+    return { approveTip, approveQaBefore, approveQaAfter, qaFileBefore, qaFileAfter, approveShortReview, commentIgnored, approveThenChanges, localApproveOverridden, localApproveNewer, approveOlderSha, failClosed, listFallback }
+  })()
   // 5.0.9 — the merged ticket is the merge's argument, not a word in its message (one project,
   // 2026-10-31: a merge by sha whose -m body routed a station finding to a live lane noted that
   // lane as "merged owing a QA walk"; the same set feeds the refusal, so a gapped live lane
@@ -3308,7 +3179,7 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
   const deployNewMerge = r2d?.deny && /1 merge\(s\) since the last integration round/.test(String(r2d.deny)) && /Merge deploy-side two/.test(String(r2d.deny)) ? 'deny:named' : 'wrong'
   fs.unlinkSync(deployPlug); gd('branch', '-q', '-D', 'deploy-side')
   const deployGate = [deployNoPlug, deployNoRound, deployAfterRound, deployOther, deployNewMerge].join(',')
-  console.log(JSON.stringify({ deployGate, owedWhen, agentBuilder, agentPlugin, agentExplore, agentDev, agentPr, orcaInHerdr, orcaDocInHerdr, deadRow, deadBell, launchDoubled, launchPlain, kind, shaper, afterSend, afterAck, afterRetire, stubBells, stubLeft, deadTurnBellHeld, deadTurnBellRerung, deadTurnNoDouble, staleBells, staleRow, ownerBells, herdrClaim, subagentHeld, heldCleared, latestChip, mergeGap, mergeFull, mergeUi, mergeEmpty, mergeTddByBranch, mergeTddNoTest, prGate, armOffDispatcher, armOffIntegration, mergeByShaLiveGapped, mergeByShaLiveFull, elsewhere, briefNoQa, briefUiNoSections, briefUiStd, briefUiSections, briefNoUi, briefUpgrade, briefAdvisor, closeRefusal, roleWritten, briefOverTarget, briefUnderTarget, briefToRegistered, log }))
+  console.log(JSON.stringify({ deployGate, owedWhen, agentBuilder, agentPlugin, agentExplore, agentDev, agentPr, orcaInHerdr, orcaDocInHerdr, deadRow, deadBell, launchDoubled, launchPlain, kind, shaper, afterSend, afterAck, afterRetire, stubBells, stubLeft, deadTurnBellHeld, deadTurnBellRerung, deadTurnNoDouble, staleBells, staleRow, ownerBells, herdrClaim, subagentHeld, heldCleared, latestChip, mergeGap, mergeFull, mergeUi, mergeEmpty, mergeTddByBranch, mergeTddNoTest, prGate, prGhFallback, armOffDispatcher, armOffIntegration, mergeByShaLiveGapped, mergeByShaLiveFull, elsewhere, briefNoQa, briefUiNoSections, briefUiStd, briefUiSections, briefNoUi, briefUpgrade, briefAdvisor, closeRefusal, roleWritten, briefOverTarget, briefUnderTarget, briefToRegistered, log }))
 })().catch(e => { console.error(e); process.exit(2) })
 DRVEOS
   mod_drive() {  # $1 mod dir → prints {afterSend, afterAck, afterRetire}
@@ -3338,14 +3209,14 @@ DRVEOS
   else
     bad "mod hook log path" "suite log REFUSED lines before=$modlog_before after=$modlog_after after-planted=$modlog_planted; planted mod's default file=$modlog_home; untimestamped lines in the suite log=$(grep -cvE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T' "$HARNESS_HOOK_LOG" 2>/dev/null)"
   fi
-  if says "$out" '"afterSend":"AB-1:sent:"' && says "$out" '"afterAck":"AB-1:registered:no brief yet"' && says "$out" '"afterRetire":""' && says "$out" '"stubBells":0,"stubLeft":0,"deadTurnBellHeld":true,"deadTurnBellRerung":true,"deadTurnNoDouble":true,"staleBells":1,"staleRow":true,"ownerBells":"011","herdrClaim":"true,true,0,1,true","subagentHeld":false,"heldCleared":true,"latestChip":"0.0.2"'; then
+  if says "$out" '"afterSend":"AB-1:sent:"' && says "$out" '"afterAck":"AB-1:registered:no brief yet"' && says "$out" '"afterRetire":""' && says "$out" '"stubBells":0,"stubLeft":0,"deadTurnBellHeld":true,"deadTurnBellRerung":true,"deadTurnNoDouble":true,"staleBells":1,"staleRow":true,"ownerBells":"011","herdrClaim":"true,true,0,1,true,true","subagentHeld":false,"heldCleared":true,"latestChip":"0.0.2"'; then
     ok "the ack from the bare name clears the send keyed by \"name [ref]\"; a retired lane's send goes with its entry; a stub entry rings no bell; a hold past the ceiling rings once as held-stale, only in the session that briefed the lane unless that session is gone; a subagent's turn.start holds nothing; a bell held in the dispatcher's turn clears its status line when flushed; a newer tag at the remote reaches the band"
   else
     bad "mod send/ack keys" "$out"
   fi
-  # 4.0.2 — the record refuses the merge. one downstream ticket (2026-10-16) shipped forged Pass: lines past the marker gate.
-  if says "$out" '"mergeGap":"deny:held","mergeFull":"pass:ran","mergeUi":{"mergeUiNeither":"deny:held:ui:slop","mergeUiNoSlop":"deny:held:slop","mergeUiFull":"pass:ran","mergeUiNotOwed":"pass:ran","mergeUiPreStamp":"pass:ran","mergeUiQuick":"pass:ran"},"mergeEmpty":"pass:ran","mergeTddByBranch":"pass:ran","mergeTddNoTest":"deny:held:tdd","prGate":{"prNoVerdict":"deny:held","prChanges":"deny:held","prApproved":"pass:ran","prPushedAfter":"deny:held","prQaBefore":"deny:held","prQaFail":"deny:held","prQaAfter":"pass:ran","prQaPending":"pass:ran","prQaPendingOld":"deny:held","prQaPendingFail":"deny:held","prEvidenceAfter":"pass:ran","prBaseMerge":"pass:ran","prSideMerge":"deny:held","prMergedOlder":"deny:held","prNoSelfCheck":"deny:held","prOldLane":"deny:held","prEmptyRecord":"deny:held"},"armOffDispatcher":true,"armOffIntegration":true'; then
-    ok "merge gate: a recorded pane missing astra-review is refused before the merge runs; under the PR gate (7.0.0) only the Reviewer's approve at the branch head and QA after it admit the merge, a commit after the approve is refused, and an unstamped lane keeps the old rule; a full record passes; an empty record is not judged; tdd is judged by a test file on the branch since dispatch, not by the skill call (one downstream ticket, 2026-10-22); the dispatcher's prompt names the off arm scope and its marker"
+  # 4.0.2 / 8.0.0 — the record refuses the merge for missing review/UI/PR-gate checks; mandatory TDD merge check removed in 8.0.0.
+  if says "$out" '"mergeGap":"deny:held","mergeFull":"pass:ran","mergeUi":{"mergeUiNeither":"deny:held:ui:slop","mergeUiNoSlop":"deny:held:slop","mergeUiFull":"pass:ran","mergeUiNotOwed":"pass:ran","mergeUiPreStamp":"pass:ran","mergeUiQuick":"pass:ran"},"mergeEmpty":"pass:ran","mergeTddByBranch":"pass:ran","mergeTddNoTest":"pass:ran","prGate":{"prNoVerdict":"deny:held","prChanges":"deny:held","prApproved":"pass:ran","prPushedAfter":"deny:held","prQaBefore":"deny:held","prQaFail":"deny:held","prQaAfter":"pass:ran","prQaPending":"pass:ran","prQaPendingOld":"deny:held","prQaPendingFail":"deny:held","prEvidenceAfter":"pass:ran","prBaseMerge":"pass:ran","prSideMerge":"deny:held","prMergedOlder":"deny:held","prNoSelfCheck":"deny:held","prOldLane":"deny:held","prEmptyRecord":"deny:held"},"prGhFallback":{"approveTip":"pass:ran","approveQaBefore":"deny:held","approveQaAfter":"pass:ran","qaFileBefore":"deny:held","qaFileAfter":"pass:ran","approveShortReview":"pass:ran","commentIgnored":"deny:held","approveThenChanges":"deny:held","localApproveOverridden":"deny:held","localApproveNewer":"pass:ran","approveOlderSha":"deny:held","failClosed":"deny:held","listFallback":"pass:ran"},"armOffDispatcher":true,"armOffIntegration":true'; then
+    ok "merge gate (8.0.0): a recorded pane missing astra-review is refused before the merge runs; under the PR gate only the Reviewer's approve at the branch head (local record or cross-vendor GitHub PR fallback taking ONLY the latest verdict) and QA after it admit the merge; a commit after approve or newer changes verdict is refused; merges without TDD test file or RED run pass; UI and anti-slop checks stay enforced; the dispatcher's prompt names the off arm scope and its marker"
   else
     bad "mod merge gate" "$out"
   fi
@@ -3437,15 +3308,15 @@ EOS
     ok "planted: a mod that reads the tracker on the tick is caught by the count"
   fi
   out="$(mod_drive "$MOD" pane)"
-  if says "$out" '"quick":{"band":true,"commit":"pass:ran","section":true,"rebriefTdd":true}'; then
-    ok "quick ticket in the pane (4.6.0): the band's first row says quick and the steps row keeps only implement (7.0.0: the review is the PR Reviewer's); a content commit with no test file passes; the prompt carries KIND: quick; a new brief resets the tdd chip (5.0.0)"
+  if says "$out" '"quick":{"band":true,"commit":"pass:ran","section":true,"rebriefNoTdd":true}'; then
+    ok "quick ticket in the pane (4.6.0/8.0.0): the band's first row says quick and the steps row keeps implement + review with no tdd chip; a content commit with no test file passes; the prompt carries KIND: quick"
   else
     bad "quick ticket in the pane (4.6.0)" "$(printf '%s' "$out" | grep -o '"quick":{[^}]*}' | head -1)"
   fi
-  if says "$out" '"tddOrder":{"noCall":true,"noRed":true,"greenOnly":true,"masked":true,"ok":true,"chip":true,"second":true,"steer":true,"log":true}'; then
-    ok "tdd order (4.5.2, 5.0.0): the first content commit after a brief is refused until a test run went RED after the brief, with no Skill call asked for; a green run is not red; the tdd chip lights from the red run; the second commit is not asked"
+  if says "$out" '"tddRemoved":{"commitNoRed":true,"noTddChip":true,"steer":true}'; then
+    ok "thin harness (8.0.0): content commits without a test file or RED run pass; the Builder band carries no tdd chip; a steering message advances last_message_received_at without moving last_brief_received_at"
   else
-    bad "tdd order (4.5.2)" "$(printf '%s' "$out" | grep -o '"tddOrder":{[^}]*}' | head -1)"
+    bad "tdd removed (8.0.0)" "$(printf '%s' "$out" | grep -o '"tddRemoved":{[^}]*}' | head -1)"
   fi
   if says "$out" '"sendToBareRef":"code-review","sendToDoneRef":"refused","sendToDoneName":"refused","sendToDoneId":"refused","sendToUnknownRef":"refused"'; then
     ok "agent sends (5.0.7/5.0.8): a bare ref of the pane's own LIVE fork goes to it by name; a finished own agent takes no message by ref, name or id; a bare ref no agent carries is refused; none is readdressed to the dispatcher"
@@ -3487,7 +3358,7 @@ EOS
   else
     bad "mod dead turn" "$out"
   fi
-  if says "$out" '"parkedHeld":true,"parkedWakeDropped":true,"parkedSent":true,"parkedLine":true,"parkedUnavailable":true' && says "$out" '"registered":true,"paneHeld":true,"paneCleared":true,"sendToFork":"code-review [ce2df1]","sendToForkById":"a-7f3-ce2df1","sendToRole":"uds:/tmp/d.sock","bandRead":{"noFlow":true,"uxOff":true,"uxNa":true,"next":true,"held":true,"done":true,"afterAgent":true,"tie":true},"armOffSection":true,"refusedListed":"deny:held","refusedOther":"pass:ran","refusedWhy":true,"compacted":1,"commitNoTest":"deny:held","commitWithTest":"pass:ran","commitBackslashAdd":"pass:ran","commitDeletedTest":"deny:held","commitLaterDeletedTest":"deny:held","commitPathLimited":"deny:held","commitAllDeleted":"deny:held","commitAddThenCommit":"pass:ran","commitRmThenCommit":"deny:held","commitRestageDeleted":"deny:held","commitDashMAttached":"deny:held","commitScopedAddAll":"deny:held","commitPathRestored":"deny:held","commitAfterMv":"deny:held","mvNotReplayed":true,"commitTwice":"deny:held","commitDashCSrc":"deny:held","commitAmendOnly":"deny:held","commitRmAddAll":"deny:held","rmNotReplayed":true,"commitPathspecFile":"deny:held","commitRepeatedC":"deny:held","commitDotUntracked":"deny:held","commitDotStaged":"pass:ran","commitSkippedAdd":"deny:held","commitRmNoCached":"deny:held","fileSurvived":true,"commitOrAdd":"deny:held","commitEchoAdd":"deny:held","commitRmAbsent":"deny:held","commitSubstQuoted":"deny:held","testStillStaged":true,"commitWorkTree":"deny:held","commitConfigOpt":"deny:held","commitSubstApos":"deny:held","commitBacktickDouble":"deny:held","commitSubstLiteral":"pass:ran","commitConfigEnv":"deny:held","commitCommentedAdd":"deny:held","commitAbbrevOpt":"deny:held","commitMessageEq":"pass:ran","commitRedirect":"deny:held","commitFdDup":"pass:ran","ampNamed":true,"commitHeredocMsg":"pass:ran","commitHeredocOpen":"deny:held","commitHeredocExtra":"deny:held","commitHeredocBare":"deny:held","substFixNamed":true,"noScratchLeft":true,"wakeup":"deny:held","wakeupStop":"pass:ran","armOpenNamed":true,"bypassHint":true' && says "$out" '"tabsNamed":"1:gone"'; then
+  if says "$out" '"parkedHeld":true,"parkedWakeDropped":true,"parkedSent":true,"parkedLine":true,"parkedUnavailable":true' && says "$out" '"registered":true,"paneHeld":true,"paneCleared":true,"sendToFork":"code-review [ce2df1]","sendToForkById":"a-7f3-ce2df1","sendToRole":"uds:/tmp/d.sock","bandRead":{"noFlow":true,"uxOff":true,"uxNa":true,"next":true,"held":true,"done":true,"afterAgent":true,"tie":true},"armOffSection":true,"refusedListed":"deny:held","refusedOther":"pass:ran","refusedWhy":true,"compacted":1,"commitNoTest":"pass:ran","commitWithTest":"pass:ran","wakeup":"deny:held","wakeupStop":"pass:ran","armOpenNamed":true,"bypassHint":true' && says "$out" '"tabsNamed":"1:gone"'; then
     ok "pane side: a turn end with a live agent is held, the next turn start ends the hold, the band reads the latest step as … with the pane's agent count until a later step or a clean turn end and the step after it as ○, an arm row at no reaches the Builder's prompt, a command on the project's refused list is refused, a turn over the context ceiling is compacted, ScheduleWakeup is refused except stop, and a bypass-launched pane whose send lost its verdict is told to return to bypass"
   else
     bad "mod pane hold" "$out"
@@ -3499,7 +3370,7 @@ EOS
     bad "mod orca pane" "$out"
   fi
   out="$(mod_drive "$MOD" orcadisp)"
-  if says "$out" '"closeSubst":"deny:held:literal","closeBacktick":"deny:held:literal","closeLiteral":"pass:ran:-","closeLiteralReaped":true,"orphanLiveKept":true,"disconnectedReaped":true,"createClaim":"true,true","claimLoop":"deny:held","claimLoopNoEntry":true,"bareKey":"deny:held,deny:held,pass:ran","paneHome":"deny:held,deny:held,deny:held,pass:ran","paneHomeNoClaim":true,"restartBell":"1:true:true","goneMidTurn":"pass,deny,pass:removed,deny:kept"'; then
+  if says "$out" '"closeSubst":"deny:held:literal","closeBacktick":"deny:held:literal","closeLiteral":"pass:ran:-","closeLiteralReaped":true,"orphanLiveKept":true,"disconnectedReaped":true,"createClaim":"true,true,true","claimLoop":"deny:held","claimLoopNoEntry":true,"bareKey":"deny:held,deny:held,pass:ran","paneHome":"deny:held,deny:held,deny:held,pass:ran","paneHomeNoClaim":true,"restartBell":"1:true:true","goneMidTurn":"pass,deny,pass:removed,deny:kept"'; then
     ok "orca dispatcher (6.1.1): a terminal close with a substituted --terminal is refused and told to pass the literal handle; a literal close on an entry whose worktree is gone removes the entry; at git worktree remove an orphaned-but-connected terminal keeps its entry and a disconnected one goes; the session that creates a pane claims its entry as dispatcher; a create or a worktree activate that names a ticket checkout is refused and claims nothing, the base form runs (6.1.12); a pending turn end whose dispatcher socket is gone (both restarted, 6.1.9) rings once here and the entry stays; a mid-turn entry whose terminal shows connected: false is closed and its worktree removed, a connected one is refused"
   else
     bad "mod orca close" "$out"
@@ -3614,31 +3485,28 @@ EOS
   else
     bad "mod send/ack planted defect" "the driver did not show the stuck chip: $out"
   fi
-  # 4.1.3 — the merge gate's tdd question reverts to the record alone (the 4.1.2 shape): the branch
-  # that carries its test since dispatch, with no tdd call recorded, is refused at merge
-  rm -rf "$TMP/mod-stuck-tdd"; cp -R "$MOD" "$TMP/mod-stuck-tdd"
-  python3 - "$TMP/mod-stuck-tdd/hooks/register.tsx" <<'EOS'
+  # 8.0.0 — planted defect on GitHub PR fallback: reading the earliest verdict instead of the latest
+  # lets an older approve pass even after a newer changes verdict
+  rm -rf "$TMP/mod-stuck-gh"; cp -R "$MOD" "$TMP/mod-stuck-gh"
+  python3 - "$TMP/mod-stuck-gh/hooks/register.tsx" <<'EOS'
 import sys
 p = sys.argv[1]; s = open(p).read()
-old = "const carries = await branchCarriesTest($, root, entry, ref)"
-assert old in s, "merge gate tdd-by-branch not found"
-open(p, 'w').write(s.replace(old, "const carries = false", 1))
+old = "return events[events.length - 1] ?? null"
+assert old in s, "ghLatestVerdict latest return not found"
+open(p, 'w').write(s.replace(old, "return events[0] ?? null", 1))
 EOS
-  out="$(mod_drive "$TMP/mod-stuck-tdd")"
-  if says "$out" '"mergeTddByBranch":"deny:held:tdd"' && says "$out" '"mergeTddNoTest":"deny:held:tdd"'; then
-    ok "planted: a merge gate that asks the record for tdd refuses the branch that carries its test (one downstream ticket, 2026-10-22)"
+  out="$(mod_drive "$TMP/mod-stuck-gh")"
+  if says "$out" '"approveThenChanges":"pass:ran"'; then
+    ok "planted: a GitHub fallback that reads the oldest verdict instead of the latest admits an older approve past a newer changes verdict (8.0.0)"
   else
-    bad "mod merge gate planted tdd" "the record-only gate did not refuse the tested branch: $out"
+    bad "mod merge gate planted gh fallback" "the oldest-verdict bug did not flip approveThenChanges: $out"
   fi
-  # 4.6.0 — the kind nobody writes or reads: a send that never puts the label on the record, a
-  # commit gate and a merge gate that never look at it
+  # 4.6.0 — the kind nobody writes or reads: a send that never puts the label on the record, and a
+  # merge gate that never looks at it
   rm -rf "$TMP/mod-stuck-kind"; cp -R "$MOD" "$TMP/mod-stuck-kind"
   python3 - "$TMP/mod-stuck-kind/hooks/register.tsx" <<'EOS'
 import sys
 p = sys.argv[1]; s = open(p).read()
-old13 = "if (entry.tdd_na || entry.kind === 'quick') return next(e)"
-assert old13 in s, "commit gate kind exemption not found"
-s = s.replace(old13, "if (entry.tdd_na) return next(e)", 1)
 old14 = "const quick = entry.kind === 'quick'"
 assert old14 in s, "merge gate kind read not found"
 s = s.replace(old14, "const quick = false", 1)
@@ -3651,12 +3519,6 @@ EOS
     ok "planted: a send that never writes the kind leaves it null; a merge gate that ignores it refuses the quick record"
   else
     bad "mod planted kind (dispatcher)" "$(printf '%s' "$out" | grep -o '"kind":{[^}]*}' | head -1)"
-  fi
-  out="$(mod_drive "$TMP/mod-stuck-kind" pane)"
-  if says "$out" '"quick":{"band":true,"commit":"deny:held",'; then
-    ok "planted: a commit gate that ignores the kind refuses the quick ticket's test-less commit"
-  else
-    bad "mod planted kind (pane)" "$(printf '%s' "$out" | grep -o '"quick":{[^}]*}' | head -1)"
   fi
   # 4.3.4 — a refusal that ignores the pattern's own `# reason:` line says "the owner runs it" to a
   # Builder whose whole-suite run the station owns
@@ -3675,8 +3537,8 @@ EOS
     bad "mod refusal planted reason" "the reasonless refusal was not caught: $out"
   fi
   out="$(mod_drive "$TMP/mod-stuck" pane)"
-  if says "$out" '"second":true,"steer":false,' && says "$out" '"paneHeld":true,"paneCleared":false,"sendToFork":"uds:/tmp/d.sock","sendToForkById":"a-7f3-ce2df1","sendToRole":"uds:/tmp/d.sock","bandRead":{"noFlow":true,"uxOff":false,"uxNa":false,"next":false,"held":false,"done":true,"afterAgent":true,"tie":false},"armOffSection":false,"refusedListed":"pass:ran","refusedOther":"pass:ran","refusedWhy":false,"compacted":0' && says "$out" '"wakeup":"pass:ran"' && { qaout="$(mod_drive "$TMP/mod-stuck" qapane)"; says "$qaout" '"qaNoBypassHint":false,"qaNotRed":false'; }; then
-    ok "planted: a step invoked reads ✓ while the pane's four agents still run; a ScheduleWakeup hook that passes everything is caught; a QA band that still advises bypass is caught; a same-millisecond tie lights the earlier step; a brief nobody reads for ux leaves no ux chip; a steer that stamps the brief mark re-arms the tdd gate; a pane that starts a turn leaves its hold standing; an arm row nobody parses reaches no prompt; a refused list nobody tests refuses nothing; a ceiling nobody reads compacts nothing"
+  if says "$out" '"tddRemoved":{"commitNoRed":true,"noTddChip":true,"steer":false}' && says "$out" '"paneHeld":true,"paneCleared":false,"sendToFork":"uds:/tmp/d.sock","sendToForkById":"a-7f3-ce2df1","sendToRole":"uds:/tmp/d.sock","bandRead":{"noFlow":true,"uxOff":false,"uxNa":false,"next":false,"held":false,"done":true,"afterAgent":true,"tie":false},"armOffSection":false,"refusedListed":"pass:ran","refusedOther":"pass:ran","refusedWhy":false,"compacted":0' && says "$out" '"wakeup":"pass:ran"' && { qaout="$(mod_drive "$TMP/mod-stuck" qapane)"; says "$qaout" '"qaNoBypassHint":false,"qaNotRed":false'; }; then
+    ok "planted: a step invoked reads ✓ while the pane's four agents still run; a ScheduleWakeup hook that passes everything is caught; a QA band that still advises bypass is caught; a same-millisecond tie lights the earlier step; a brief nobody reads for ux leaves no ux chip; a steer that stamps the brief mark is caught; a pane that starts a turn leaves its hold standing; an arm row nobody parses reaches no prompt; a refused list nobody tests refuses nothing; a ceiling nobody reads compacts nothing"
   else
     bad "mod send/ack planted defect" "the driver did not show the stuck chip: $out"
   fi

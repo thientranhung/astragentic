@@ -53,10 +53,8 @@ const MARK = '[astragentic-dispatch]'
 // harness's own `astra-*` skills; the built-in `code-review` arrives bare and is called from
 // inside `astra-review`, so both keys land on the record). The record is the pane's own
 // observation of the call, which a commit message cannot forge the way a `Pass:` line can
-// (AST-055, AST-130). `tdd` is not a skill call: the commit gate measures a test file and a
-// RED run, and the merge gate reads that stamp (4.1.0, 4.5.2).
+// (AST-055, AST-130). 8.0.0 removed the mandatory TDD RED-first and commit-time test-file gate.
 const FLOW: ReadonlyArray<readonly [string, string]> = [
-  ['astra-implement-with-tdd', 'tdd'],
   ['astra-review', 'astra-review'],
   ['code-review', 'built-in code-review'],
 ]
@@ -129,41 +127,6 @@ async function mergesElsewhere($: any, root: string, cmd: string, mergeSeg: stri
   return there.code === 0 && here.code === 0 && there.out !== here.out
 }
 
-// The test-run log `scripts/hook-test-run.py` (PostToolUse) writes: `<ms>\t<status>\t<cmd>` per
-// test command, one file per git toplevel under /tmp/harness-test-runs/. A RED run is a
-// non-zero status after `since`.
-function testRunLogPath(dir: string): string {
-  return `/tmp/harness-test-runs/${dir.replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '')}.log`
-}
-type TestRun = { at: number; status: string; cmd: string }
-async function testRunsAfter($: any, dir: string, since: number): Promise<TestRun[]> {
-  // The hook names the file by the REAL path of the git toplevel (macOS: /var is /private/var);
-  // the record may hold the path as typed, so both spellings are read.
-  let real = dir
-  try { const r = await $.process.run(['realpath', dir], { timeoutMs: 5_000 }); if (r.exitCode === 0 && r.stdout.trim()) real = r.stdout.trim() } catch {}
-  const text = [await overlayFile($, testRunLogPath(real)), real === dir ? '' : await overlayFile($, testRunLogPath(dir))].join('\n')
-  const out: TestRun[] = []
-  for (const line of text.split('\n')) {
-    const [ms, status, ...rest] = line.split('\t')
-    const at = Number(ms)
-    if (Number.isFinite(at) && at > since && status !== undefined) out.push({ at, status: status.trim(), cmd: rest.join('\t') })
-  }
-  return out.sort((a, b) => a.at - b.at)
-}
-// A red run has its OWN non-zero exit code; `masked` (4.5.3: the test was followed by `;`, `|`
-// or a newline, so the tool reported another command's code) is neither red nor green.
-async function redRunAfter($: any, dir: string, since: number): Promise<number | null> {
-  for (const r of await testRunsAfter($, dir, since)) { const st = Number(r.status); if (Number.isFinite(st) && st !== 0) return r.at }
-  return null
-}
-
-async function lastRunLine($: any, dir: string, since: number): Promise<string> {
-  const runs = await testRunsAfter($, dir, since)
-  const last = runs[runs.length - 1]
-  if (!last) return 'no test run logged since the brief'
-  return `${runs.length} run(s) logged since the brief, last: exit ${last.status} — ${last.cmd.slice(0, 120)}`
-}
-
 function flowGaps(entry: Entry): string[] {
   const run = skillsRun(entry)
   return FLOW.filter(([name]) => !(name in run)).map(([, label]) => label)
@@ -203,26 +166,6 @@ const RECORD = '.astraler/state/dispatch-record.json'
 // `overlays/dispatch-brief.md` joins every brief this mod sends. Measured downstream before this
 // existed: 64 payload files edited in place and re-applied after every upgrade.
 const OVERLAYS = '.astraler/project/overlays'
-
-// THE TEST-FILE PATTERN, ONE HOME (4.1.3). The commit gate (4.1.0) and the merge gate read the
-// same regex: `.astraler/project/test-file-pattern` (one line) or the default. Two copies
-// disagreed downstream (the project adds `-selftest\.sh$`) and a stale copy is a gate that lies.
-async function testFileRe($: any, root: string): Promise<RegExp> {
-  const projPat = (await overlayFile($, `${root}/.astraler/project/test-file-pattern`)).split('\n')[0]?.trim()
-  try { return new RegExp(projPat || String.raw`(^|/)(tests?|__tests__|spec)/|[._-](test|spec)s?\.[A-Za-z0-9]+$|_test\.go$`) } catch { return /(^|\/)(tests?|__tests__|spec)\/|[._-](test|spec)s?\.[A-Za-z0-9]+$|_test\.go$/ }
-}
-
-// Does the branch carry a test file the dispatch base did not? The question the commit gate
-// asks of the index, asked of a ref at merge. `null` when git cannot answer (no base recorded,
-// a ref that is not local): a gate that fires on its own missing data is noise.
-async function branchCarriesTest($: any, root: string, entry: Entry, ref: string): Promise<boolean | null> {
-  const base = typeof entry.start_sha === 'string' && entry.start_sha ? entry.start_sha : ''
-  if (!base || !ref) return null
-  const r = await run($, ['git', 'diff', '--name-only', '--diff-filter=ACMR', base, ref, '--'], 30_000, root)
-  if (r.code !== 0) return null
-  const re = await testFileRe($, root)
-  return r.out.split('\n').filter(Boolean).some(p => re.test(p))
-}
 
 async function overlayFile($: any, path: string): Promise<string> {
   try {
@@ -387,6 +330,78 @@ async function onlyEvidenceSince($: any, root: string, from: string, to: string)
   return true
 }
 
+// 8.0.0 — CROSS-VENDOR PR REVIEWER FALLBACK. When pr-reviewer runs on another runtime (Agy,
+// Codex) without the Claude mod writing dispatch-record.json, the PR's submitted reviews on
+// GitHub carry the verdict (`Verdict: approve|changes` + `Reviewed: <sha>`). Only submitted
+// reviews count (discussion comments are ignored so a quoted verdict cannot override a review),
+// and only the latest chronological verdict event counts.
+type GhVerdict = { verdict: 'approve' | 'changes'; sha: string; at: number }
+async function ghLatestVerdict($: any, root: string, target: string, branch: string): Promise<GhVerdict | null> {
+  const fetchJson = async (argv: string[]): Promise<any> => {
+    try {
+      const r = await $.process.run(argv, { timeoutMs: 30_000, cwd: root })
+      if (r.exitCode !== 0 || !String(r.stdout ?? '').trim()) return null
+      return JSON.parse(String(r.stdout))
+    } catch {
+      return null
+    }
+  }
+  const toPrObj = (raw: any): { reviews?: unknown[] } | null => {
+    const obj = Array.isArray(raw) ? raw[0] : raw
+    if (!obj || typeof obj !== 'object') return null
+    if (!Array.isArray(obj.reviews)) return null
+    return obj
+  }
+  let prObj: { reviews?: unknown[] } | null = null
+  if (target) {
+    prObj = toPrObj(await fetchJson(['gh', 'pr', 'view', target, '--json', 'reviews']))
+  }
+  if (!prObj && branch) {
+    prObj = toPrObj(await fetchJson(['gh', 'pr', 'list', '--head', branch, '--state', 'open', '--limit', '1', '--json', 'reviews']))
+  }
+  if (!prObj || !Array.isArray(prObj.reviews)) return null
+  const events: GhVerdict[] = []
+  for (const item of prObj.reviews) {
+    if (!item || typeof item !== 'object') continue
+    const rec = item as Record<string, unknown>
+    const body = typeof rec.body === 'string' ? rec.body : ''
+    if (!body) continue
+    const vMatch = body.match(/^[ \t>*-]*Verdict:[ \t*`]*(approve|changes)\b/im)
+    const sMatch = body.match(/^[ \t>*-]*Reviewed:[ \t*`]*([0-9a-f]{7,40})\b/im)
+    if (!vMatch || !sMatch) continue
+    const at = Date.parse(String(rec.submittedAt ?? ''))
+    if (!Number.isFinite(at)) continue
+    events.push({ verdict: vMatch[1]!.toLowerCase() as 'approve' | 'changes', sha: sMatch[1]!.toLowerCase(), at })
+  }
+  if (events.length === 0) return null
+  events.sort((a, b) => a.at - b.at || (a.verdict === b.verdict ? 0 : a.verdict === 'changes' ? 1 : -1))
+  return events[events.length - 1] ?? null
+}
+
+// 8.0.0 — CROSS-RUNTIME QA VERDICT FILE FALLBACK. When QA runs outside Claude Code without the
+// mod writing `dispatch-record.json`, its lane report lives at `.astraler/state/lanes/qa-<key>.md`
+// (case-insensitive filename match on `<key>`). Returns its QA_VERDICT and file mtime in epoch ms.
+async function qaLaneFileVerdict($: any, root: string, key: string): Promise<{ verdict: string; at: number } | null> {
+  const lanesDir = `${root}/.astraler/state/lanes`
+  const want = `qa-${key}.md`
+  try {
+    const r = await $.process.run([
+      'python3', '-c',
+      'import os, sys\nd, w = sys.argv[1], sys.argv[2].lower()\nif os.path.isdir(d):\n  for n in sorted(os.listdir(d)):\n    if n.lower() == w:\n      p = os.path.join(d, n)\n      if os.path.isfile(p):\n        print(int(os.stat(p).st_mtime * 1000))\n        print(p)\n        break\n',
+      lanesDir, want,
+    ], { timeoutMs: 10_000, cwd: root })
+    if (r.exitCode !== 0) return null
+    const [msLine = '', filePath = ''] = String(r.stdout ?? '').trim().split('\n')
+    const at = Number(msLine)
+    if (!Number.isFinite(at) || at <= 0 || !filePath) return null
+    const text = await overlayFile($, filePath)
+    const v = text.match(QA_VERDICT)?.[1]?.toUpperCase()
+    return v ? { verdict: v, at } : null
+  } catch {
+    return null
+  }
+}
+
 const board = atom({ plugin: 'astragentic-dispatch', key: 'board' } as const, [] as BoardRow[])
 // The always-on band: branch and worktree of the dispatcher's checkout, plus one line the
 // project composes (`.astraler/project/status-line.sh`: tracker counts, who holds the gate
@@ -400,22 +415,17 @@ const banner = atom({ plugin: 'astragentic-dispatch', key: 'banner' } as const, 
 const flow = atom({ plugin: 'astragentic-dispatch', key: 'flow' } as const, { ran: [], latest: null, lastTurnEndAt: 0, tddNa: false, reviewNa: false, reviewGate: false, uxOwed: null, redRun: false, kind: null, refusals: 0, lastRefusal: null, qaMode: null } as Flow)
 
 // One step list per dispatched role, in the order the contract names the phases, each step
-// the skill name the engine reports at `skill.prompt`. Builder's is the gated flow with two
+// the skill name the engine reports at `skill.prompt`. Builder's is the gated flow with one
 // optional step (ui: owed when the brief's FLOW names astra-ui, 4.5.3/5.0.0); Shaper's is its five phases. QA runs its plan in the product and calls no
 // skill, so its band carries the role chip and the mode chip. The owner's ask (2026-10-10): see
 // on every dispatched pane which step it is at, so a dropped step shows as a gap in the order.
-// `red-run` (5.0.0) is not a skill: one Skill expansion yields one record line, and
-// `astra-implement-with-tdd` is the expansion, so the tdd chip lights from the RED run in the
-// test-run log — the thing the commit gate measures — not from a call.
 type Step = readonly [string, string, boolean?]   // skill name, chip label, optional
-const RED_RUN = 'red-run'
 // 6.1.22: with the spec arm off the Shaper's band shows the same-vendor read in the arm's place;
 // the step lights from the Agent call, recorded in skills_run like a skill.
 const SPEC_LENS = 'astra-adversarial-lens'
 const FLOW_BY_ROLE: Record<string, ReadonlyArray<Step>> = {
   builder: [
     ['astra-implement-with-tdd', 'implement'],
-    [RED_RUN, 'tdd'],
     ['astra-ui', 'ui', true],
     ['astra-review', 'review'],
     ['codex-arm', 'arm'],
@@ -435,17 +445,9 @@ async function refreshFlow($: any, root: string, key: string): Promise<void> {
   const entry = ((await readRecord($, root)) ?? {})[key] ?? {}
   const refusals = Array.isArray(entry.refusals) ? entry.refusals : []
   const last = refusals.length ? refusals[refusals.length - 1] : null
-  // the tdd chip: a RED run logged since the brief (the commit gate's stamp once it passed, the
-  // log itself before that), in the pane's worktree
-  // Builder panes only: a Shaper or QA pane carries a brief too and owes no red run, and the
-  // read spawns `realpath` (one process per refresh, never on the band's tick: refreshFlow runs
-  // on a skill call, a brief, a turn end, a refusal)
-  const briefAt = entry.role === 'builder' ? Number(entry.last_brief_received_at ?? 0) : 0
-  const dir = typeof entry.worktree === 'string' && entry.worktree ? entry.worktree : root
-  const redRun = typeof entry.red_run_at === 'number' || (briefAt > 0 && (await redRunAfter($, dir, briefAt).catch(() => null)) !== null)
   await update($, flow, () => ({
     ran: Object.keys(skillsRun(entry)),
-    redRun,
+    redRun: false,
     latest: latestInvoked(entry),
     lastTurnEndAt: Number(entry.last_turn_end_at ?? 0),
     tddNa: Boolean(entry.tdd_na),
@@ -510,133 +512,6 @@ function shellWords(segment: string): string[] {
   return out
 }
 
-// A `$(…)`, backtick or process substitution anywhere the shell would run it: inside double
-// quotes it still runs, inside single quotes it is text, and a backslash escapes the next
-// character. An apostrophe inside double quotes is a character, not a quote (arm pass 11).
-function hasSubstitution(command: string): boolean {
-  let q: string | null = null
-  for (let i = 0; i < command.length; i++) {
-    const ch = command[i] ?? ''
-    if (q === "'") { if (ch === "'") q = null; continue }
-    if (ch === '\\') { i++; continue }
-    if (q === '"') { if (ch === '"') { q = null; continue } }
-    else if (ch === '"' || ch === "'") { q = ch; continue }
-    if (ch === '`') return true
-    if ((ch === '$' || ch === '<' || ch === '>') && command[i + 1] === '(') return true
-  }
-  return false
-}
-
-// `2>&1`, `>&2`, `1<&0`: a redirection that duplicates a descriptor opens no file, so it is
-// neither a step nor a write the replay misses. Dropped before the gate reads the call; it was
-// split at its `&` and refused every `git commit … 2>&1` (measured on nizzy 2026-10-20:
-// ten refusals and a stalled handback).
-function dropFdDups(command: string): string {
-  let out = ''
-  let q: string | null = null
-  for (let i = 0; i < command.length; i++) {
-    const ch = command[i] ?? ''
-    if (q) { out += ch; if (ch === q) q = null; continue }
-    if (ch === '"' || ch === "'") { q = ch; out += ch; continue }
-    if (ch === '\\') { out += ch + (command[i + 1] ?? ''); i++; continue }
-    if ((ch === '>' || ch === '<') && command[i + 1] === '&') {
-      const m = /^(\d+|-)(?=$|[\s;|&()])/.exec(command.slice(i + 2))
-      const fd = /(^|[\s;|&()])(\d*)$/.exec(out)
-      if (m && fd) { out = out.slice(0, out.length - (fd[2] ?? '').length); i += 1 + m[0].length; continue }
-    }
-    out += ch
-  }
-  return out
-}
-
-// `-m "$(cat <<'EOF' … EOF)"` is Claude Code's own commit recipe. A QUOTED heredoc expands
-// nothing and `cat` alone writes nothing, so inside double quotes the substitution is the
-// message text: it is read as one literal word. Outside double quotes it is word-split (a body
-// of `-a` becomes a flag), so that, an unquoted tag or a second command still refuses. Measured on nizzy 2026-10-21: two fresh Builders refused on their first commit.
-function literalCatHeredocs(command: string): string {
-  let out = ''
-  let q: string | null = null
-  for (let i = 0; i < command.length; i++) {
-    const ch = command[i] ?? ''
-    if (q === "'") { out += ch; if (ch === "'") q = null; continue }
-    if (ch === '\\') { out += ch + (command[i + 1] ?? ''); i++; continue }
-    if (q === '"') { if (ch === '"') q = null }
-    else if (ch === '"' || ch === "'") { q = ch; out += ch; continue }
-    if (q === '"' && ch === '$' && command[i + 1] === '(') {
-      const head = /^\$\(\s*cat\s+<<(-?)\s*(['"])([A-Za-z_][A-Za-z0-9_]*)\2[ \t]*\n/.exec(command.slice(i))
-      if (head) {
-        const isTabbed = head[1] === '-'
-        let at = i + head[0].length
-        let end = -1
-        while (at <= command.length) {
-          const nl = command.indexOf('\n', at)
-          const line = command.slice(at, nl < 0 ? command.length : nl)
-          if ((isTabbed ? line.replace(/^\t+/, '') : line) === head[3]) {
-            const close = /^\s*\)/.exec(command.slice(nl < 0 ? command.length : nl))
-            if (close) end = (nl < 0 ? command.length : nl) + close[0].length
-            break
-          }
-          if (nl < 0) break
-          at = nl + 1
-        }
-        if (end > 0) { out += 'heredoc-message'; i = end - 1; continue }
-      }
-    }
-    out += ch
-  }
-  return out
-}
-
-// An unquoted `<` or `>` in a segment: a redirection writes or reads a file the replay does
-// not see (`git show HEAD:x.test.js > x.test.js` restores a test before the commit) (arm pass 13).
-function hasRedirection(segment: string): boolean {
-  let q: string | null = null
-  for (let i = 0; i < segment.length; i++) {
-    const ch = segment[i] ?? ''
-    if (q) { if (ch === q) q = null; continue }
-    if (ch === '\\') { i++; continue }
-    if (ch === '"' || ch === "'") { q = ch; continue }
-    if (ch === '<' || ch === '>') return true
-  }
-  return false
-}
-
-// The same split, with the operator that precedes each segment: `&&` and `;`/newline run the
-// next segment in a way a replay can follow (a failing step refuses the call); `||`, `|`, `&`,
-// a subshell or a backtick do not, and a staging step behind one is not judged (arm pass 9).
-function segmentsWithOps(command: string): Array<{ op: string; seg: string }> {
-  const out: Array<{ op: string; seg: string }> = []
-  let cur = ''
-  let q: string | null = null
-  let op = ''
-  for (let i = 0; i < command.length; i++) {
-    const ch = command[i] ?? ''
-    if (q) { cur += ch; if (ch === q) q = null; continue }
-    if (ch === '"' || ch === "'") { q = ch; cur += ch; continue }
-    // a `#` that starts a word is a comment to the end of the line: the shell never runs what
-    // follows it, so neither may the replay (arm pass 12)
-    if (ch === '#' && (i === 0 || /[\s;&|()]/.test(command[i - 1] ?? ''))) {
-      while (i + 1 < command.length && command[i + 1] !== '\n') i++
-      continue
-    }
-    if (ch === '&' && (command[i + 1] === '>' || command[i - 1] === '>' || command[i - 1] === '<')) { cur += ch; continue }
-    // a backslash before the newline continues the line (7.0.1: 14 commit refusals since 11-20 read
-    // the next line of a `git add \` path list as a command of its own)
-    if (ch === '\\' && command[i + 1] === '\n') { cur += ' '; i++; continue }
-    if (ch === '\n' || ch === ';' || ch === '&' || ch === '|' || ch === '(' || ch === ')' || ch === '`') {
-      if (cur.trim()) out.push({ op, seg: cur.trim() })
-      cur = ''
-      let tok = ch
-      if ((ch === '&' || ch === '|') && command[i + 1] === ch) { tok = ch + ch; i++ }
-      op = tok === '\n' ? ';' : tok
-      continue
-    }
-    cur += ch
-  }
-  if (cur.trim()) out.push({ op, seg: cur.trim() })
-  return out
-}
-
 function simpleCommands(command: string): string[] {
   const parts: string[] = []
   let cur = ''
@@ -659,168 +534,6 @@ function simpleCommands(command: string): string[] {
   }
   if (cur.trim()) parts.push(cur.trim())
   return parts
-}
-
-// A `git … commit` simple command, with `-c k=v`, `-C <dir>` and other leading options
-// skipped; returns the words after `commit` and the `-C` directory if one was given, or null.
-// THE TREE A CALL WILL COMMIT, computed BY GIT in a scratch index (4.1.0, arm passes 4–5).
-// `git commit -a` commits the working tree of tracked files; `git commit -- <paths>` commits
-// the working-tree versions of those paths on top of HEAD; a `git add`/`git rm` earlier in the
-// same call changes the index first; a pathspec is git's to resolve, a short-option cluster
-// (`-am x`, `-mchange`) is git's grammar. Five arm passes found a hole in every hand-written
-// model of these, so the gate no longer models them: it copies the index, replays the call's
-// index-changing steps and the commit's own staging mode against the copy with git, and diffs
-// that copy against the dispatch base. Nothing touches the real index or the working tree
-// (`git rm` is replayed as `git rm --cached`).
-type CommitShape = { all: boolean; include: boolean; only: boolean; amend: boolean; paths: string[]; dir: string | null; steps: Array<{ argv: string[]; dir: string | null }>; unsafe: string | null; commits: number }
-const COMMIT_SHORT_VALUE = new Set(['m', 'F', 'C', 'c', 't'])
-const COMMIT_LONG_VALUE = new Set(['--message', '--file', '--author', '--date', '--reuse-message', '--reedit-message', '--fixup', '--squash', '--trailer', '--cleanup', '--template'])
-// the long options a commit may carry and still be judged; git also accepts any unique
-// prefix (`--pathspec-from` for `--pathspec-from-file`, `--al` for `--all`), so an option
-// not spelled in full here is refused rather than ignored (arm pass 12)
-const COMMIT_LONG_FLAG = new Set(['--all', '--include', '--only', '--amend', '--no-verify', '--verify', '--no-edit', '--edit', '--quiet', '--verbose', '--signoff', '--no-signoff', '--allow-empty', '--allow-empty-message', '--no-status', '--status', '--reset-author', '--no-gpg-sign', '--gpg-sign', '--no-post-rewrite', '--long', '--short', '--branch', '--no-ahead-behind'])
-function commitShape(command: string, commitArgs: string[], worktree: string | null): CommitShape {
-  const shape: CommitShape = { all: false, include: false, only: false, amend: false, paths: [], dir: null, steps: [], unsafe: null, commits: 0 }
-  let dd = false
-  for (let i = 0; i < commitArgs.length; i++) {
-    const a = commitArgs[i] ?? ''
-    if (dd) { shape.paths.push(a); continue }
-    if (a === '--') { dd = true; continue }
-    if (a.startsWith('--')) {
-      const name = a.split('=')[0] ?? a
-      if (a === '--all') shape.all = true
-      else if (a.startsWith('--pathspec-from-file') || a.startsWith('--pathspec-file-nul')) shape.unsafe ??= '`git commit --pathspec-from-file`'
-      else if (a === '--include') shape.include = true
-      else if (a === '--only') shape.only = true
-      else if (a === '--amend') shape.amend = true
-      else if (COMMIT_LONG_VALUE.has(a)) i++
-      else if (COMMIT_LONG_VALUE.has(name) && a.includes('=')) { /* --message=… */ }
-      else if (!COMMIT_LONG_FLAG.has(name)) shape.unsafe ??= `\`git commit ${name}\` (not an option this gate reads in full)`
-      continue
-    }
-    if (a.startsWith('-') && a.length > 1) {
-      // a cluster is read left to right; a value-taking letter eats the rest of the token or
-      // the next token, and nothing after it is a flag (`-mchange` is a message, not `-a`)
-      for (let k = 1; k < a.length; k++) {
-        const ch = a[k] ?? ''
-        if (COMMIT_SHORT_VALUE.has(ch)) { if (k === a.length - 1) i++; break }
-        if (ch === 'a') shape.all = true
-        else if (ch === 'i') shape.include = true
-        else if (ch === 'o') shape.only = true
-      }
-      continue
-    }
-    shape.paths.push(a)
-  }
-  // Each segment's effective directory: `cd` across segments and `-C` on the command, the way
-  // commitsInWorktree reads them. A `cd` this cannot resolve leaves the directory unknown, and
-  // unknown is unsafe here: a replay at the wrong directory judges the wrong files.
-  const join = (base: string, p: string) => p.startsWith('/') ? p : `${base}/${p}`.replace(/\/\.(?=\/|$)/g, '')
-  // A substitution runs BEFORE the commit it sits in, even inside double quotes:
-  // `git commit -m "fix $(git reset HEAD -- x.test.js)"` unstages the judged test after the
-  // judgment. Only single quotes keep one literal (arm pass 10).
-  if (hasSubstitution(command)) shape.unsafe ??= 'a command substitution'
-  let cwd: string | null = worktree
-  for (const { op, seg } of segmentsWithOps(command)) {
-    const w = shellWords(seg)
-    if (shape.commits === 0 && (op === '||' || op === '|' || op === '&' || op === '(' || op === ')' || op === '`')) { shape.unsafe ??= `a step behind \`${op}\``; continue }
-    if (shape.commits === 0 && hasRedirection(seg)) { shape.unsafe ??= 'a redirection to or from a file'; continue }
-    if (w[0] === 'cd' || w[0] === 'pushd') {
-      const target = w[1] ?? ''
-      cwd = !target || target === '-' || /[$`~]/.test(target) ? null : cwd === null ? null : join(cwd, target)
-      continue
-    }
-    // `git` in the executable position only: `echo git add x` stages nothing (arm pass 9).
-    let j = (w[0] === 'git' || (w[0] ?? '').endsWith('/git')) ? 0 : -1
-    // Before the commit, only `cd` and the replayable git steps may stand: any other segment
-    // (`false && git add …`, `test -f x && git add x`, `|| true`) makes whether a staging step
-    // RAN depend on shell control flow the replay does not evaluate (arm pass 8).
-    if (j < 0) { if (shape.commits === 0) shape.unsafe ??= `a non-git step (\`${(w[0] ?? '').slice(0, 20)}\`)`; continue }
-    j++
-    let dir = cwd
-    while (j < w.length && (w[j] ?? '').startsWith('-')) {
-      if (w[j] === '-C') { const d = w[j + 1] ?? ''; dir = dir === null || /[$`~]/.test(d) ? null : join(dir, d); j += 2; continue }
-      // any other global option (`--work-tree`, `--git-dir`, `-c core.x=y`, `--namespace`)
-      // points git at a tree or index the replay does not model: refused (arm pass 10)
-      shape.unsafe ??= `\`git ${w[j]}\``
-      break
-    }
-    const sub = w[j]
-    if (sub === 'commit') {
-      shape.commits++
-      if (shape.commits === 1) shape.dir = dir
-      continue
-    }
-    if (shape.commits > 0) continue
-    if (sub === 'add') shape.steps.push({ argv: [sub, ...w.slice(j + 1)], dir })
-    else if (sub === 'rm' && w.slice(j + 1).includes('--cached')) {
-      // the replay is BUILT, never copied: `--cached` plus `-r`/`-q`/`--` and paths. Any other
-      // flag (`-f`, `--no-cached`, `--ignore-unmatch`) is a removal the gate cannot promise
-      // stays in the index (arm pass 9).
-      const rest = w.slice(j + 1)
-      const flags = rest.filter(a => a.startsWith('-') && a !== '--')
-      if (flags.every(a => a === '--cached' || a === '-r' || a === '-q' || a === '--quiet')) shape.steps.push({ argv: ['rm', ...flags.filter(a => a !== '--cached'), '--', ...rest.filter(a => !a.startsWith('-'))], dir })
-      else shape.unsafe ??= `\`git rm\` with ${flags.filter(a => a !== '--cached').join(' ')}`
-    }
-    else if (sub === 'status' || sub === 'diff' || sub === 'log' || sub === 'show' || sub === 'rev-parse' || sub === 'branch' || sub === 'ls-files') { /* read-only: stages nothing */ }
-    else shape.unsafe ??= `\`git ${sub ?? ''}\``
-  }
-  return shape
-}
-
-function gitCommitArgs(segment: string): { args: string[]; dir: string | null } | null {
-  const w = shellWords(segment)
-  let i = w.findIndex(t => t === 'git' || t.endsWith('/git'))
-  if (i < 0) return null
-  i++
-  let dir: string | null = null
-  while (i < w.length) {
-    const t = w[i] ?? ''
-    // every `-C` applies in turn, each relative to the one before (`git -C /repo -C src`):
-    // keeping only the last one resolved `src` against the shell's cwd (arm pass 7)
-    if (t === '-C') { const d = w[i + 1] ?? ''; dir = d.startsWith('/') || dir === null ? d : `${dir}/${d}`; i += 2; continue }
-    // any other global option: whether it takes a separate value (`--config-env k=V`) is git's
-    // business, not this reader's. If `commit` stands anywhere after it, this IS a commit and
-    // commitShape refuses the option; a mis-read that hid the commit was the hole (arm pass 11).
-    if (t.startsWith('-')) {
-      const k = w.indexOf('commit', i + 1)
-      return k < 0 ? null : { args: w.slice(k + 1), dir }
-    }
-    break
-  }
-  return w[i] === 'commit' ? { args: w.slice(i + 1), dir } : null
-}
-
-// The commits in a call that land INSIDE the given worktree, following `cd` across segments
-// and `-C` on the command. The first measured refusal (2.21.2) was a fixture commit in a
-// throwaway clone under /tmp — a Builder building a mutation fixture — so a commit elsewhere
-// is not this gate's business. The pane's shell starts in the worktree, so the cwd begins
-// there. A `cd` this hook cannot resolve (a variable, `~`, `cd -`) leaves the location UNKNOWN,
-// and unknown is gated: a commit whose place cannot be read is treated as a worktree commit,
-// so `cd $X && git commit` is not a way around the gate. Only a commit at a readable path
-// outside the worktree is let through.
-function commitsInWorktree(command: string, worktree: string): string[][] {
-  const inside = (p: string) => p === worktree || p.startsWith(worktree + '/')
-  const join = (base: string, p: string) => p.startsWith('/') ? p : `${base}/${p}`.replace(/\/\.(?=\/|$)/g, '')
-  let cwd: string | null = worktree
-  const out: string[][] = []
-  for (const seg of simpleCommands(command)) {
-    const w = shellWords(seg)
-    if (w[0] === 'cd' || w[0] === 'pushd') {
-      const target = w[1] ?? ''
-      cwd = !target || target === '-' || /[$`~]/.test(target) ? null : cwd === null ? null : join(cwd, target)
-      continue
-    }
-    const c = gitCommitArgs(seg)
-    if (!c) continue
-    let at: string | null
-    if (c.dir && /[$`~]/.test(c.dir)) at = null
-    else if (c.dir && c.dir.startsWith('/')) at = c.dir
-    else if (c.dir) at = cwd === null ? null : join(cwd, c.dir)
-    else at = cwd
-    if (at === null || inside(at)) out.push(c.args)
-  }
-  return out
 }
 
 function printable(text: string, max = 300): string {
@@ -2439,125 +2152,6 @@ export const register: Register = on => {
     return res
   })
 
-  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
-    if (me?.role !== 'builder' || !root) return next(e)
-    // Every simple command in the call, heredoc bodies included; a commit is a content commit
-    // unless that same command carries `--allow-empty` as a whole word (a marker). One exempt
-    // commit never exempts another in the same call.
-    const entry = ((await readRecord($, root)) ?? {})[me.key] ?? {}
-    const worktree = typeof entry.worktree === 'string' && entry.worktree ? entry.worktree : null
-    const command = dropFdDups(literalCatHeredocs(e.command))
-    const commits = worktree
-      ? commitsInWorktree(command, worktree)
-      : simpleCommands(command).map(gitCommitArgs).filter((c): c is { args: string[]; dir: string | null } => c !== null).map(c => c.args)
-    const contentCommits = commits.filter(a => !a.includes('--allow-empty'))
-    if (contentCommits.length === 0) return next(e)
-    // A QUICK TICKET OWES NO TEST (4.6.0): its kind came from the tracker's label, written on the
-    // record by the dispatcher before the brief went (see trackerLabels).
-    if (entry.tdd_na || entry.kind === 'quick') return next(e)
-    // THE GATE MEASURES A TEST, NOT A SKILL CALL (4.1.0). Until then it asked whether
-    // the tdd skill had been called; measured on the first adopter, 48 refusals, 48
-    // skill calls right after, and a test file edited before the next commit in 2. So it now
-    // asks git: is a test file staged for this commit, or already on this branch since the
-    // dispatch? The pattern is the project's (`.astraler/project/test-file-pattern`, one regex)
-    // or the default below; `TDD: n/a — <why>` on the brief still exempts the ticket.
-    const testRe = await testFileRe($, root)
-    const cwd = worktree ?? root
-    // ONE diff: the index (the tree this commit will make) against the dispatch base, added /
-    // copied / modified / renamed only. It answers "will the branch carry a test file the base
-    // did not" for the tree as it is about to be committed, so a test committed after dispatch
-    // and staged for deletion in this commit is not there (the arm's pass-3 probe: two lists
-    // joined let that through), and a deleted test is not a test (pass 2). No base recorded:
-    // the index against HEAD.
-    const base = typeof entry.start_sha === 'string' && entry.start_sha ? entry.start_sha : 'HEAD'
-    const shape = commitShape(command, contentCommits[0] ?? [], worktree)
-    // Boundaries this gate does not model, said plainly instead of guessed (arm pass 6): a call
-    // that moves, restores, resets or checks out BEFORE committing changes the working tree or
-    // HEAD, which a scratch index cannot replay without doing it for real; two content commits in
-    // one call would need the first to exist before the second is judged; a directory the call
-    // changes into that this hook cannot resolve. Each is one refusal with the split to make.
-    const refuse = async (why: string, how: string) => {
-      await logRefusal($, root, me.key, 'tdd-gate', `${why}: ${contentCommits[0]?.join(' ') ?? ''}`)
-      return { deny: `astragentic-dispatch: ${why}. ${how}` }
-    }
-    if (shape.unsafe === 'a command substitution') return refuse('this call runs a command substitution in or before its commit, which the gate cannot replay', "Put the message in a file and commit with `git commit -F <file>`, or pass it as `-m '…'`; `-m \"$(cat <<'EOF' … EOF)\"` with a quoted tag and `cat` alone is read as the message.")
-    if (shape.unsafe) return refuse(`this call runs ${shape.unsafe} before its commit, which changes the working tree or HEAD (or names paths the gate cannot read)`, 'Run that step as its own call, then commit in the next one, so each is judged as it stands; `git rm --cached` is the one removal the gate can replay.')
-    if (shape.commits > 1) return refuse('this call makes more than one content commit', 'One content commit per call: the gate judges the tree each commit makes, and the second does not exist yet.')
-    if (shape.dir === null || shape.steps.some(s => s.dir === null)) return refuse('this call changes into a directory the gate cannot resolve before committing', 'Use a literal path (no variable, `~` or `cd -`), or commit from the worktree root.')
-    const lines = (r: { out: string }) => r.out.split('\n').filter(Boolean)
-    const realIndex = (await run($, ['git', 'rev-parse', '--git-path', 'index'], 15_000, cwd)).out
-    // A private directory outside the working tree, one per call: a scratch index inside the
-    // worktree was a file a concurrent `git add -A` could stage (arm pass 7).
-    const tmpd = (await run($, ['mktemp', '-d', '-t', 'astragentic-tdd-gate'], 10_000)).out
-    if (!tmpd.startsWith('/')) return refuse('the gate could not allocate a scratch directory', 'Retry the commit; if this persists, the temp directory is unwritable.')
-    const scratch = `${tmpd}/index`
-    const g = (argv: string[], dir: string) => run($, ['git', ...argv], 30_000, dir, { GIT_INDEX_FILE: scratch })
-    const commitDir = shape.dir ?? cwd
-    let willCarry: string[] = []
-    try {
-      if (shape.only && shape.paths.length === 0) {
-        // `--only` with no paths (an amend form): HEAD's tree, the index ignored
-        await g(['read-tree', 'HEAD'], commitDir)
-      } else {
-        // the effective index: the real one, with the call's earlier steps replayed; a step that
-        // fails in replay fails for real too, and the gate says so rather than guess what follows
-        await $.process.run(['cp', realIndex.startsWith('/') ? realIndex : `${cwd}/${realIndex}`, scratch], { timeoutMs: 10_000 })
-        for (const step of shape.steps) {
-          const [sub, ...args] = step.argv
-          // no `--ignore-unmatch`: a removal of a path git does not know fails for real, and the
-          // step after `&&` never runs, so the replay must fail there too (arm pass 9)
-          const r = sub === 'rm'
-            ? await g(['rm', '--cached', ...args], step.dir ?? cwd)
-            : await g(['add', ...args], step.dir ?? cwd)
-          if (r.code !== 0) return refuse(`a staging step in this call fails (\`git ${step.argv.join(' ')}\`: ${r.out.split('\n')[0] ?? ''})`, 'Run the staging step on its own and read its error, then commit.')
-        }
-        if (shape.paths.length > 0 && !shape.include) {
-          // a path-limited commit: HEAD, plus the working-tree versions (deletions included) of
-          // exactly the files the effective index KNOWS under the paths — an untracked file under
-          // the path is not committed by git and must not be judged (arm pass 8)
-          const eligible = lines(await g(['ls-files', '--full-name', '--', ...shape.paths], commitDir))
-          await g(['read-tree', 'HEAD'], commitDir)
-          if (eligible.length > 0) await g(['add', '-A', '--', ...eligible], cwd)
-        } else {
-          if (shape.all) await g(['add', '-u'], commitDir)
-          if (shape.include && shape.paths.length > 0) await g(['add', '-A', '--', ...shape.paths], commitDir)
-        }
-      }
-      willCarry = lines(await g(['diff', '--cached', '--name-only', '--diff-filter=ACMR', base], cwd))
-    } finally {
-      await $.process.run(['rm', '-rf', tmpd], { timeoutMs: 10_000 }).catch(() => {})
-    }
-    const hasTest = willCarry.some(p => testRe.test(p))
-    if (hasTest) {
-      // TDD IS ALSO AN ORDER (4.5.2, owner's ruling 2026-10-26). A test file beside the code
-      // passed this gate while the tdd skill was called after the commit (one downstream
-      // ticket: commit 12:19, tdd 12:25 after the dispatcher steered; 61 of 161 tickets). The
-      // FIRST content commit after a brief needs a test run that went RED after that brief
-      // (hook-test-run.py's log): a red run is what TDD is. 5.0.0 dropped the skill-name half
-      // of this question — `astra-implement-with-tdd` is the brief's own expansion, so a call
-      // after the brief would always be true and a call by any other name always false. Later
-      // commits on the same brief are not asked again; `TDD: n/a` exempted the whole gate
-      // above; a pane with no brief delivered through the mod has no "after the brief" to measure.
-      const brief = typeof entry.last_brief_received_at === 'number' ? entry.last_brief_received_at : 0
-      const seen = typeof entry.first_content_commit_at === 'number' ? entry.first_content_commit_at : 0
-      if (brief > 0 && !(seen > brief)) {
-        const redAt = await redRunAfter($, cwd, brief)
-        if (redAt === null) {
-          await logRefusal($, root, me.key, 'tdd-order', `first content commit with no RED test run since the brief: ${contentCommits[0]?.join(' ') ?? ''}`)
-          return {
-            deny: `astragentic-dispatch: this is the first content commit since the brief and no test run has gone RED since it (${await lastRunLine($, cwd, brief)}; log: ${testRunLogPath(cwd)}, written by the PostToolUse hook for go test / pytest / vitest / jest / npm test / cargo test …, or the project's .astraler/project/test-command-pattern). Run the failing test ALONE in the foreground — a test followed by \`;\`, \`|\` or a newline reports the other command's exit code and is logged masked — then commit; or ask the dispatcher for "TDD: n/a — <why>".`,
-          }
-        }
-        await patchRecord($, root, me.key, { first_content_commit_at: await $.clock.now(), red_run_at: redAt })
-      }
-      return next(e)
-    }
-    await logRefusal($, root, me.key, 'tdd-gate', `content commit with no test file staged or on the branch: ${contentCommits[0]?.join(' ') ?? ''}`)
-    return {
-      deny: `astragentic-dispatch: no test file is staged for this commit or committed on this branch since dispatch (pattern: ${testRe.source}), and the brief declares no "TDD: n/a — <why>". A content commit before the red test is the defect this gate exists for: write the failing test, stage it with the change, then commit. A project whose tests live elsewhere names its pattern in .astraler/project/test-file-pattern; a ticket with no seam gets the TDD: n/a line from the dispatcher.`,
-    }
-  })
-
   // THE WAITER RULE. Four Builders in a row, two of them with the brief saying the rule in so
   // many words, waited on backgrounded work with a loop that cannot end: a name-keyed wait
   // (`until ! pgrep -f <name>` matches its own shell's argv; `until ! ps | grep <name>` matches a
@@ -2716,11 +2310,11 @@ export const register: Register = on => {
     if (bareLane) {
       return { deny: `astragentic-dispatch: ASTRA_DISPATCH=${bareLane[1] || '(empty)'} has no role prefix. The pane reads only \`<role>:<key>\` (ticket:, spec:, qa:, review:, resident:); without it the pane has no identity, runs the brief as plain text and never sends RECEIVED or TURN-END. Write \`ASTRA_DISPATCH=ticket:${bareLane[1] || '<KEY>'}\` for a Builder (dispatch-ticket/ORCA.md).` }
     }
-    const claimUnexpanded = cmd.match(new RegExp(AT_COMMAND + String.raw`(?:(?:do|then|else)\s+)*(?:\S*/)?orca\s+terminal\s+create\b[^\n]*?\bASTRA_DISPATCH=['"]?(?:ticket|spec|qa|review|resident):[^\s'"&;|]*[$\x60]`))
+    const claimUnexpanded = cmd.match(new RegExp(AT_COMMAND + String.raw`(?:(?:do|then|else)\s+)*(?:\S*/)?orca\s+terminal\s+create\b[^\n]*?\bASTRA_DISPATCH=['"]?(?:ticket|spec|qa|review|resident):['"]?[^\s'"&;|]*[$\x60]`))
     if (claimUnexpanded) {
       return { deny: `astragentic-dispatch: the lane key after ASTRA_DISPATCH= is not literal (\`$\` or a backtick). This hook reads the command before the shell expands it, so the record would be claimed under the variable's name, not the ticket. Write one \`orca terminal create\` per lane with the key written out (ORCA.md § The pane).` }
     }
-    const claim = cmd.match(new RegExp(AT_COMMAND + String.raw`(?:\S*/)?orca\s+terminal\s+create\b[^\n]*?\bASTRA_DISPATCH=['"]?(ticket|spec|qa|review|resident):([^\s'"&;|]+)`))
+    const claim = cmd.match(new RegExp(AT_COMMAND + String.raw`(?:\S*/)?orca\s+terminal\s+create\b[^\n]*?\bASTRA_DISPATCH=['"]?(ticket|spec|qa|review|resident):['"]?([^\s'"&;|]+)`))
     if (claim) {
       const sock = await $.env.get('CLAUDE_CODE_MESSAGING_SOCKET')
       const role = ROLE_BY_PREFIX[claim[1]]
@@ -2735,7 +2329,11 @@ export const register: Register = on => {
     // 7.0.3: herdr's global flags may stand before the subcommand (`herdr --session team tab
     // create`); the claim read only `herdr tab create`, so 25 of 48 gate tabs on nizzy (11-26..28)
     // went unclaimed and 28 gate bells rang in a BA, dev or Quick Builder session.
-    const herdrClaim = cmd.match(new RegExp(AT_COMMAND + String.raw`(?:\S*/)?herdr\b[^\n;&|]*?\stab\s+create\b[^\n]*?--label[\s=]+['"]?(ticket|spec|qa|review|resident):([^\s'"&;|$\x60]+)(?=['"\s;&|]|$)`))
+    // 7.0.9: a quote may stand after the prefix. The REPL's `$` quotes an interpolated key
+    // mid-word (`--label qa:'TRA-1784'`); nizzy 2026-12-01, 5 of 5 gate tabs in that form went
+    // unclaimed and all 5 bells rang in a dev session while Thomas sat idle 3 h 47 min. Same for
+    // `ASTRA_DISPATCH=qa:'KEY'` on Orca.
+    const herdrClaim = cmd.match(new RegExp(AT_COMMAND + String.raw`(?:\S*/)?herdr\b[^\n;&|]*?\stab\s+create\b[^\n]*?--label[\s=]+['"]?(ticket|spec|qa|review|resident):['"]?([^\s'"&;|$\x60]+)(?=['"\s;&|]|$)`))
     if (herdrClaim) {
       const sock = await $.env.get('CLAUDE_CODE_MESSAGING_SOCKET')
       const role = ROLE_BY_PREFIX[herdrClaim[1]]
@@ -3011,8 +2609,40 @@ export const register: Register = on => {
           const t = await run($, ['git', '-C', root, 'rev-parse', '--verify', '--quiet', `${r}^{commit}`])
           if (t.code === 0 && t.out) { tip = t.out; break }
         }
-        if (entry.review_verdict !== 'approve') out.push(`the PR Reviewer's approve (record: ${entry.review_verdict ?? 'no verdict yet'}; dispatch or re-dispatch the Reviewer)`)
-        else if (!tip || (entry.review_sha !== tip && !(await onlyEvidenceSince($, root, String(entry.review_sha ?? ''), tip)))) out.push(`the PR Reviewer's approve at the branch head (approved ${String(entry.review_sha ?? '').slice(0, 9)}, head ${tip.slice(0, 9) || 'unresolved'}): a change after the approve goes back to the Reviewer, delta only`)
+        const ghShaMatches = async (reviewedSha: string, tipSha: string): Promise<boolean> => {
+          if (!tipSha) return false
+          const s = reviewedSha.toLowerCase()
+          const t = tipSha.toLowerCase()
+          let full = s
+          if (full.length < 40) {
+            // Resolve short SHAs uniquely through git instead of blind prefix matching.
+            const r = await run($, ['git', '-C', root, 'rev-parse', '--verify', '--quiet', `${s}^{commit}`])
+            if (r.code !== 0 || !/^[0-9a-f]{40}$/.test(r.out)) return false
+            full = r.out.toLowerCase()
+          }
+          if (full === t) return true
+          return onlyEvidenceSince($, root, full, t)
+        }
+        const localReviewAt = Number(entry.review_at ?? 0)
+        let reviewAt = localReviewAt
+        const recordApproved = entry.review_verdict === 'approve' && Boolean(tip) && (entry.review_sha === tip || await onlyEvidenceSince($, root, String(entry.review_sha ?? ''), tip))
+        // 8.0.0: query GitHub submitted reviews for cross-vendor PR Reviewer fallback AND to
+        // reconcile a cached local approve against a newer GitHub `changes` verdict.
+        const prTarget = (pr && !pr.startsWith('-')) ? pr : (entry.review_pr ? String(entry.review_pr) : ref)
+        const ghV = await ghLatestVerdict($, root, prTarget, ref)
+        if (recordApproved) {
+          if (ghV && ghV.at > localReviewAt && ghV.verdict === 'changes') {
+            out.push(`the PR Reviewer's approve (GitHub has a newer verdict: changes; dispatch or re-dispatch the Reviewer)`)
+          }
+        } else if (ghV && ghV.verdict === 'approve' && await ghShaMatches(ghV.sha, tip)) {
+          reviewAt = ghV.at
+        } else if (ghV) {
+          if (ghV.verdict !== 'approve') out.push(`the PR Reviewer's approve (GitHub latest verdict: ${ghV.verdict}; dispatch or re-dispatch the Reviewer)`)
+          else out.push(`the PR Reviewer's approve at the branch head (GitHub approved ${ghV.sha.slice(0, 9)}, head ${tip.slice(0, 9) || 'unresolved'}): a change after the approve goes back to the Reviewer, delta only`)
+        } else {
+          if (entry.review_verdict !== 'approve') out.push(`the PR Reviewer's approve (record: ${entry.review_verdict ?? 'no verdict yet'}; dispatch or re-dispatch the Reviewer)`)
+          else out.push(`the PR Reviewer's approve at the branch head (approved ${String(entry.review_sha ?? '').slice(0, 9)}, head ${tip.slice(0, 9) || 'unresolved'}): a change after the approve goes back to the Reviewer, delta only`)
+        }
         const qa = typeof entry.qa_required === 'string' ? entry.qa_required : null
         // a lane whose QA ended under 7.0.1 or earlier by the gate-pane path holds its verdict only
         // in the QA pane's own pending turn end; read it there while that entry is still on the record
@@ -3020,8 +2650,13 @@ export const register: Register = on => {
         const pend = rec[`qa:${key}`]?.turn_end_pending
         const pendV = String(pend?.text ?? '').match(QA_VERDICT)?.[1]
         if (pendV && Number(pend?.at ?? 0) > qaAt) { qaV = pendV; qaAt = Number(pend.at) }
-        const qaOk = (qaV === 'PASS' || qaV === 'CONCERNS') && qaAt > Number(entry.review_at ?? 0)
-        if (qa && qa !== 'none' && !qaOk) out.push(`a QA ${qa} after the approve with a PASS or CONCERNS verdict (record: ${qaV ?? 'none'}${qaAt > Number(entry.review_at ?? 0) ? '' : ', or before the approve'})`)
+        let qaOk = (qaV === 'PASS' || qaV === 'CONCERNS') && qaAt > reviewAt
+        if (qa && qa !== 'none' && !qaOk) {
+          const fallback = await qaLaneFileVerdict($, root, key)
+          if (fallback && fallback.at > qaAt) { qaV = fallback.verdict; qaAt = fallback.at }
+          qaOk = (qaV === 'PASS' || qaV === 'CONCERNS') && qaAt > reviewAt
+        }
+        if (qa && qa !== 'none' && !qaOk) out.push(`a QA ${qa} after the approve with a PASS or CONCERNS verdict (record: ${qaV ?? 'none'}${qaAt > reviewAt ? '' : ', or before the approve'})`)
       }
       // A QUICK TICKET (4.6.0, the tracker's label) owes the built-in code-review and nothing
       // else here.
@@ -3044,19 +2679,6 @@ export const register: Register = on => {
         if (label === 'astra-review' && entry.review_gate === 'pr') continue
         if (label === 'built-in code-review' && entry.review_na) continue
         if (label === 'astra-review' && quick) continue
-        if (label === 'tdd') {
-          if (entry.tdd_na || quick) continue
-          const carries = await branchCarriesTest($, root, entry, ref)
-          if (carries === false) { out.push('tdd (no test file on the branch since dispatch)'); continue }
-          // 4.5.2/5.0.0: the record says whether a RED run came before the first content commit of the last brief
-          const brief = typeof entry.last_brief_received_at === 'number' ? entry.last_brief_received_at : 0
-          const first = typeof entry.first_content_commit_at === 'number' ? entry.first_content_commit_at : 0
-          if (brief > 0 && first > brief) {
-            const redAt = typeof entry.red_run_at === 'number' ? entry.red_run_at : null
-            if (redAt === null || redAt > first) out.push('tdd (no RED test run before the first content commit)')
-          }
-          continue
-        }
         out.push(label)
       }
       return out
@@ -3070,7 +2692,7 @@ export const register: Register = on => {
       if (gaps.length > 0) {
         await logRefusal($, root, key, 'merge-gate', `no record of: ${gaps.join(', ')}`)
         return {
-          deny: `astragentic-dispatch: ${key} has no record of: ${gaps.join(', ')}. The Builder's pane records every Skill call; a marker or Pass: line claiming a step the record lacks is a step that did not run in that pane. Have the Builder run the missing step(s) and commit a fresh marker; for tdd, a test file on the branch since dispatch (pattern: .astraler/project/test-file-pattern) or the \`TDD: n/a — <why>\` line on the brief; for the built-in review, \`REVIEW: n/a — <why>\` on the brief. The record is .astraler/state/dispatch-record.json["${key}"].skills_run.`,
+          deny: `astragentic-dispatch: ${key} has no record of: ${gaps.join(', ')}. The Builder's pane records every Skill call; a marker or Pass: line claiming a step the record lacks is a step that did not run in that pane. Have the Builder run the missing step(s) and commit a fresh marker; for the built-in review, \`REVIEW: n/a — <why>\` on the brief. The record is .astraler/state/dispatch-record.json["${key}"].skills_run.`,
         }
       }
     }
@@ -3189,7 +2811,7 @@ export const register: Register = on => {
       // ticket's exempt steps leave the row — what is shown is what is owed; a full ticket keeps
       // its grey n/a chips as 4.5.3 shipped them.
       const kind = f?.kind ?? null
-      const quickDrop = new Set([RED_RUN, 'astra-ui', 'codex-arm'])
+      const quickDrop = new Set(['astra-ui', 'codex-arm'])
       // 7.0.0: a PR-gate Builder's review and arm are the Reviewer's, so they leave its row
       const prDrop = new Set(['codex-arm'])
       const shown = (kind === 'quick' ? (steps ?? []).filter(([name]) => !quickDrop.has(name)) : (steps ?? [])).filter(([name]) => !(f?.reviewGate && me.role === 'builder' && prDrop.has(name)))
@@ -3218,11 +2840,11 @@ export const register: Register = on => {
               {shown.length > 0 ? (
                 <Box flexDirection="row" flexWrap="wrap">
                   {shown.map(([name, label, isOptional]) => {
-                    // the tdd chip lights from the RED run; a quick ticket's review chip from the built-in alone (5.0.0)
-                    const isRan = name === RED_RUN ? f.redRun : f.ran.includes(name) || (name === 'codex-arm' && f.ran.includes('codex-claude-arm')) || (name === 'astra-review' && (kind === 'quick' || f.reviewGate) && f.ran.includes('code-review'))
+                    // a quick ticket's or PR-gate Builder's review chip lights from the built-in alone (5.0.0/7.0.0)
+                    const isRan = f.ran.includes(name) || (name === 'codex-arm' && f.ran.includes('codex-claude-arm')) || (name === 'astra-review' && (kind === 'quick' || f.reviewGate) && f.ran.includes('code-review'))
                     // an optional step is shown only once the brief has said whether it is owed (4.5.3)
                     if (isOptional && !isRan && f.uxOwed === null) return null
-                    const isNa = (name === RED_RUN && f.tddNa) || (name === 'astra-review' && f.reviewNa) || (isOptional && f.uxOwed === false)
+                    const isNa = (name === 'astra-review' && f.reviewNa) || (isOptional && f.uxOwed === false)
                     if (name === running) return <Chip bg="warning" fg="inverseText" label={`… ${label}${live.length ? ` (${live.length} agent${live.length === 1 ? '' : 's'})` : ''}`} />
                     if (isRan) return <Chip bg="success" fg="inverseText" label={`✓ ${label}`} />
                     if (isNa) return <Chip bg="inactive" fg="inverseText" label={`n/a ${label}`} />

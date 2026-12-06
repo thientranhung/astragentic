@@ -1,14 +1,16 @@
 ---
 name: dispatch-ticket
-description: "Dispatch one claimed ticket as a visible Herdr pane — one Builder, one worktree, one branch, one pane. Use when launching a Builder, a Shaper or QA into a pane, or a Quick Builder pane for an owner change that is not a ticket. Pair with dispatch-ticket-claude for the launcher."
+description: "Dispatch one claimed ticket as a visible Herdr or Orca pane — one Builder, one worktree, one branch, one pane. Use when launching a Builder, a Shaper, a PR Reviewer, or QA into a pane, or a Quick Builder pane for an owner change that is not a ticket. Pair with dispatch-ticket-claude, dispatch-ticket-agy, or dispatch-ticket-codex per the role's Runtime column."
 ---
 
 # Dispatch a ticket — shared protocol
 
 Role contract: `.agents/roles/builder.md`. Runtime, model and effort per role:
 `.agents/orchestrator.md`, read at session start; an edit takes effect at the next dispatch.
-Every role runs on Claude Code. **The launcher, the mod and pre-dispatch verification live in
-`dispatch-ticket-claude`**; read both skills.
+Route to `dispatch-ticket-claude`, `dispatch-ticket-agy`, or `dispatch-ticket-codex`
+according to the role's `Runtime` column (`claude`, `agy`, or `codex`), resolving runtime
+argv with `scripts/astra-launch.py` while keeping host commands literal. Read both this
+skill and the matching runtime skill.
 
 ## The sequence
 
@@ -17,7 +19,7 @@ Every role runs on Claude Code. **The launcher, the mod and pre-dispatch verific
 2. **Resolve the row** — runtime, model, effort from `orchestrator.md`; collect the write-set.
 3. **Claim, then create branch and worktree** — the claim protocol is `thomas.md`'s.
 4. **Resolve the workspace**, create the tab and pane, pass the cwd gate.
-5. **Print the resolved dispatch**, launch (`dispatch-ticket-claude`), read the record back.
+5. **Print the resolved dispatch**, launch (`dispatch-ticket-claude`, `dispatch-ticket-agy`, or `dispatch-ticket-codex`), read the record or lane file back.
 6. **Submit the brief** — first line is the phase's plugin-qualified slash command.
 7. **Branch on the pane's turn end** — `TURN-END` for a mod pane, the watcher's exit for a gate or junior pane.
 8. **Verify by artifact**, then cleanup — [`CLEANUP.md`](CLEANUP.md).
@@ -121,23 +123,28 @@ picks the `builder-quick` launcher row (`dispatch-ticket-claude` § Launcher mat
 else the `builder` row. The mod reads the same label again at the send and sets the gates.
 
 ```text
-role=builder   runtime=claude   topology=<herdr|orca>   kind=<quick|full|->
-executable=<exact launcher command from dispatch-ticket-claude>
+role=builder   runtime=<claude|agy|codex>   topology=<herdr|orca>   kind=<quick|full|->
+executable=<exact launcher command from scripts/astra-launch.py and the runtime skill>
 ticket=<id>    worktree=<absolute path>   branch=<ticket branch>
 workspace=<id> workspace_managed_by_root=<true|false>   tab=<id>   pane=<id>   # Orca: terminal=<handle> (ORCA.md)
 ```
 
-Launch with the command in `dispatch-ticket-claude`; the pane ends with a registered agent
-name, or the watchdog never counts it and nothing can address it. On a failed readiness,
-`herdr agent read`. Launch into the pane this dispatch created, never the owner's active tab.
+Launch with the command in `dispatch-ticket-claude`, `dispatch-ticket-agy`, or
+`dispatch-ticket-codex` matching the row's `Runtime`; on Herdr the pane ends with a
+registered agent name, or the watchdog never counts it and nothing can address it. On a
+failed readiness, `herdr agent read` (or `orca terminal read`). Launch into the pane this
+dispatch created, never the owner's active tab.
 
 ## Not a ticket
 
 A change the owner judges by looking at the result (`thomas.md` § Not a ticket) gets a Quick
 Builder pane and nothing else: no tracker issue, no claim, no worktree of yours, no record
-entry, no brief file, no marker at merge. The pane makes its own `ops/<slug>` worktree and
-lands by fast-forward; `scripts/hook-git-guard.py` holds it to that shape. Model and effort
-come from the `builder-quick` row.
+entry, no brief file (for Claude), no marker at merge. The pane makes its own `ops/<slug>` worktree and
+lands by fast-forward; `scripts/hook-git-guard.py` holds it to that shape. Runtime, model and effort
+come from the `builder-quick` row in `.agents/orchestrator.md` (defaulting to the `claude` recipe
+below; when the row names `agy` or `codex`, resolve argv with
+`scripts/astra-launch.py quick-builder --argv-only` and launch via `dispatch-ticket-agy` or
+`dispatch-ticket-codex` with brief-by-file).
 
 ```bash
 # Herdr: a new tab labelled quick-builder at the repo root, then
@@ -160,29 +167,45 @@ goes to the cutter as a ticket. Measured downstream, 2026-10-27 to 11-12: 5 merg
 
 Under the PR gate a Builder hands back with a PR open. Dispatch a PR Reviewer pane (`.agents/roles/pr-reviewer.md`)
 on it, and again after every fix the Builder pushes. Its tab is `review:<ticket>`, its record
-entry `review:<ticket>`, and its checkout a detached one at the PR head. Model, effort and
-advisor come from the `pr-reviewer` row.
+entry (Claude) or lane file (Agy/Codex) is `review:<ticket>`, and its checkout a detached one at
+the PR head. Runtime (`claude`, `agy`, or `codex`), model, effort and advisor come from the
+`pr-reviewer` row in `.agents/orchestrator.md`; resolve argv via
+`python3 scripts/astra-launch.py pr-reviewer --argv-only` and follow `dispatch-ticket-claude`,
+`dispatch-ticket-agy`, or `dispatch-ticket-codex`.
 
 ```bash
 git worktree add --detach .claude/worktrees/review-<ticket> origin/<ticket-branch>
+# Resolve argv:
+#   Claude (SendMessage delivery — pass --yolo + --allowedTools Grep,Glob per dispatch-ticket-claude
+#   so permission mode matches Thomas and SendMessage is never held):
+#     python3 scripts/astra-launch.py pr-reviewer --yolo --argv-only
+#   Agy / Codex (or non-bypass Claude using brief-by-file):
+#     python3 scripts/astra-launch.py pr-reviewer --argv-only
 # Herdr: a new tab labelled review:<ticket> in that checkout, then
-herdr agent start "pr-reviewer-<ticket>" --kind claude --pane <pane-id> --timeout 60000 \
-  -- --dangerously-skip-permissions --allowedTools Grep,Glob --agent pr-reviewer --model <pr-reviewer row: Model> <--effort, --advisor when the row sets them>
-# Orca: the same checkout, ASTRA_DISPATCH=review:<ticket>
+herdr agent start "pr-reviewer-<ticket>" --kind <pr-reviewer row: Runtime> --pane <pane-id> --timeout 60000 \
+  -- <flags after executable from scripts/astra-launch.py pr-reviewer [--yolo] --argv-only; on Claude bypass add --allowedTools Grep,Glob>
+# Orca: cd into the detached checkout; add ASTRA_DISPATCH=review:<ticket> for claude,
+# or launch directly per dispatch-ticket-agy / dispatch-ticket-codex for agy/codex
 ```
 
 The brief: the PR number, the ticket, `Base:`, and `Round: <n>` (round 2 and 3 add the last
-`Reviewed:` SHA). Its TURN-END carries the verdict, which its pane recorded at
-`review:<ticket>` and on the ticket's entry: `changes` goes to the Builder as the PR's comments,
-`approve` goes to QA on that head. The merge gate reads the verdict at the branch head, so a
-push after it needs another round. Remove its checkout and close its tab after each verdict.
+`Reviewed:` SHA); deliver via `SendMessage` on Claude bypass panes (or brief-by-file on
+non-bypass Claude, Agy, and Codex panes). Its
+verdict (`gh pr review`) returns as `changes` (routed to the Builder as the PR's comments) or
+`approve` (routed to QA on that head; Claude panes record it on `review:<ticket>`, and the
+Claude merge gate also reads cross-vendor GitHub approvals). The merge gate reads the verdict at
+the branch head, so a push after it needs another round. Remove its checkout and close its tab
+after each verdict.
 
 ## A question, not a ticket
 
 A problem that needs digging before anyone can act on it gets a dev pane (`.agents/roles/dev.md`):
 no tracker issue, no claim, no worktree of yours, no record entry. The pane opens its own
 worktree and hands back a findings file; `scripts/hook-git-guard.py` keeps it off push, merge
-and dispatch. Model, effort and advisor come from the `dev` row.
+and dispatch. Runtime, model, effort and advisor come from the `dev` row in
+`.agents/orchestrator.md` (defaulting to the `claude` recipe below; when the row names `agy` or
+`codex`, resolve argv with `scripts/astra-launch.py dev --argv-only` and launch via
+`dispatch-ticket-agy` or `dispatch-ticket-codex` with brief-by-file).
 
 ```bash
 # Herdr: a new tab labelled dev at the repo root, then
@@ -222,8 +245,9 @@ base (the Shaper's worktree is cut from the base, so a file on your disk is not 
 a cited `UJ-n` has no heading in it (`dispatch-ticket-claude` § refused steps).
 
 **The `FLOW:` line** names the build flow as Skill calls, in order: on a UI ticket the
-project's anti-slop skill then `astra-ui`, then `astra-review` and `codex-arm` (arm row `ticket` on); under the PR gate, the built-in `code-review` and then the PR, the three-lens review and the ticket arm being the PR Reviewer's (§ The PR Reviewer). Tdd is not a step on the line: it is inside
-`astra-implement-with-tdd`, and the gate measures its red run. A step that cannot apply is exempted by
+project's anti-slop skill then `astra-ui`, then `astra-review` and `codex-arm` (arm row `ticket` on); under the PR gate, the built-in `code-review` and then the PR, the three-lens review and the ticket arm being the PR Reviewer's (§ The PR Reviewer). Build & Verify lives inside
+`astra-implement-with-tdd` (validation commands plus tests per the brief or project overlay;
+red-first is encouraged, never a commit gate). A step that cannot apply is exempted by
 a `TDD: n/a — <why>` or `REVIEW: n/a — <why>` brief line, read by the mod
 (`dispatch-ticket-claude` § refused steps).
 
@@ -333,7 +357,9 @@ and the dispatcher persists it (`GATE.md` § 3).
 The durable half of a dispatch. Read by the write-set overlap check, cleanup's exact ids,
 a later session finishing a dispatch this one started, and the Builder `identity` on trackers
 whose `assignee` cannot hold `builder/<ticket-id>`. Path: `<repo-root>/.astraler/state/dispatch-record.json`,
-operational state, not committed.
+operational state, not committed. The Claude dispatch mod owns this file exclusively; Agy and
+Codex lanes never write to it and keep separate lane files under `.astraler/state/lanes/`
+(`dispatch-ticket-agy`, `dispatch-ticket-codex`).
 
 ```json
 {
