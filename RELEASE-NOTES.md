@@ -1,3 +1,19 @@
+# Astragentic 9.0.2
+
+**Selftest gate fix for 9.0.x (`330/330` green on `install.sh --apply`).**
+Updates `selftest.sh` doctor fixture from `7/7` to `8/8 astra-* skills` (matching the `astra-retro`
+skill added in 9.0.0) and keeps Check 10 in `check-reachability.py` scanning any local project
+memory ledger alongside the applied-version archive.
+
+| change | số đo | nguồn |
+|---|---|---|
+| **`selftest.sh` doctor fixture updated to `8/8 astra-* skills`:** aligns the doctor assertion with `astragentic.sh`'s 8-skill list (`astra-retro` added in 9.0.0) | `install.sh` staging gate on `nizzy` failed `astragentic.sh doctor` (`7/7` vs `8/8`); fixed to `8/8` | `nizzy` 9.0.1 apply run |
+| **`check-reachability.py` Check 10 project layout:** continues scanning any local `.agents/memory/*.md` alongside the applied-version archive so project-local ledger bindings are never skipped | `install.sh` staging gate failed `check 10 project layout`; restored 0-failure pass | `nizzy` 9.0.1 apply run |
+
+No manual migration required from 9.0.0/9.0.1.
+
+---
+
 # Astragentic 9.0.1
 
 **Patch release hardening v9.0.0 — Codex Gate Review & Downstream Field Fixes.**

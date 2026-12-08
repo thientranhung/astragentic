@@ -922,11 +922,9 @@ if LAYOUT == "project":
         LEDGERS = [_local_ledger]
     else:
         LEDGERS = []
-    # Include project-authored memory ledgers; skip generated files and any retained 8.x local copy
-    # when the applied-version archive already supplies the harness ledger.
-    _skip_mem = _GENERATED | ({"recurring-failure-modes.md"} if _archive_ledger and os.path.isfile(_archive_ledger) else set())
+    # Include project-authored memory ledgers (and any local recurring-failure-modes.md if present).
     LEDGERS += [q for q in sorted(glob.glob(os.path.join(ROOT, ".agents", "memory", "*.md")))
-                if os.path.basename(q) not in _skip_mem and q not in LEDGERS]
+                if os.path.basename(q) not in _GENERATED and q not in LEDGERS]
 else:
     LEDGERS = [os.path.join(PAYLOAD, ".agents", "memory", "recurring-failure-modes.md")]
 # A citation resolves if the file exists ANYWHERE in the tree under test, because the same
