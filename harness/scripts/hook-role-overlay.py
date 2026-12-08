@@ -11,10 +11,17 @@ only the static overlay moved here; in 9.0.0 the dynamic lane notices (`REVIEW: 
 `QUICK LANES`, `REVIEW GATE: pr`, `ARM: off`, `CLAUDE LENS: off`, dispatcher identity, stray
 resumed branch warning) also ship through SessionStart so Team/Enterprise sessions never lose them.
 
-WHICH ROLE. The same answer the mod gives: a dispatched pane names its lane in its launch
-environment (`ASTRA_DISPATCH=ticket:KEY`), a pane resumed without it is found in the dispatch
+WHICH ROLE. The same answer the mod gives: an Orca pane names its lane in its launch
+environment (`ASTRA_DISPATCH=ticket:KEY`), a Herdr pane in its tab label (`qa:KEY`, read with
+`herdr tab get $HERDR_TAB_ID`, 9.0.3), a pane resumed without either is found in the dispatch
 record by session id, and every other Claude session in the repository is the dispatcher's and
 reads `thomas.md`.
+
+THE HERDR LABEL (9.0.3). Before 9.0.3 this hook read ASTRA_DISPATCH and the record only. A Herdr
+pane has no ASTRA_DISPATCH, and at its first SessionStart the record holds no entry with its
+session id (the mod writes it during session start), so every Herdr lane fell through to
+`thomas`: inception gate-IN-649 (2026-12-08) got thomas.md as a QA; transcripts under lane
+worktrees, first SessionStart: 324 sessions handed the thomas overlay (inception 154, nizzy 170).
 
 WHEN. startup, clear and compact: compaction summarises context away, so the overlay and dynamic
 state are handed back. On resume: quiet on a normal same-branch resume, but still checks for a
@@ -94,6 +101,26 @@ def read_record(root):
         return {}
 
 
+def herdr_tab_label():
+    """The Herdr tab's label, as the mod's whoAmI reads it; '' off Herdr, under Orca, or on error."""
+    tab = os.environ.get("HERDR_TAB_ID", "")
+    if not tab or os.environ.get("ORCA_PANE_KEY"):
+        return ""
+    try:
+        out = subprocess.run(
+            [os.environ.get("HERDR_BIN_PATH") or "herdr", "tab", "get", tab],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if out.returncode != 0:
+            return ""
+        label = ((json.loads(out.stdout).get("result") or {}).get("tab") or {}).get("label")
+        return label if isinstance(label, str) else ""
+    except Exception:
+        return ""
+
+
 def lane_key(role, key):
     if role == "qa":
         return "qa:%s" % key
@@ -137,6 +164,11 @@ def identify_session(root, payload, rec, source=None):
                 return entry["role"], k, True, None
 
     m = re.match(r"^(ticket|spec|qa|review|resident):(.+)$", os.environ.get("ASTRA_DISPATCH", ""))
+    if m:
+        role = ROLE_BY_PREFIX[m.group(1)]
+        return role, lane_key(role, m.group(2)), True, None
+
+    m = re.match(r"^(ticket|spec|qa|review|resident):(.+)$", herdr_tab_label())
     if m:
         role = ROLE_BY_PREFIX[m.group(1)]
         return role, lane_key(role, m.group(2)), True, None

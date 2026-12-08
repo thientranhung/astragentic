@@ -243,6 +243,17 @@ if says "$o1" CANARY-THOMAS && says "$o1" 'REVIEW GATE: pr' && says "$o1" 'QUICK
    && { [ "$LAYOUT" = project ] && grep -q hook-role-overlay.py "$ROOT/.claude/settings.json" || grep -q hook-role-overlay.py "$ROOT/harness/.claude/settings.json"; }; then
   ok "hook-role-overlay hands thomas/qa/builder their static overlay + dynamic lane state (Team-safe) at startup/compact, even without an overlay file, not on resume (7.0.6 + 9.0.0)"
 else bad "role overlay" "thomas=[$o1] qa=[$o2] builder=[$o3] resume=[$o4] dynonly=[$o5]"; fi
+# 9.0.3: a Herdr pane has no ASTRA_DISPATCH and, at its first SessionStart, no session id in the
+# record; its tab label names the lane (inception gate-IN-649 got thomas.md as a QA, 2026-12-08)
+printf '#!/bin/sh\n[ "$1 $2 $3" = "tab get t9" ] && printf %%s %s && exit 0\nexit 1\n' \
+  "'{\"result\":{\"tab\":{\"label\":\"qa:IN-649\"}}}'" > "$TMP/fake-herdr"; chmod +x "$TMP/fake-herdr"
+hov() { (cd "$OV" && printf '%s' '{"source":"startup","session_id":"fresh-1"}' | env -u ASTRA_DISPATCH -u ORCA_PANE_KEY CLAUDE_PROJECT_DIR="$OV" HERDR_TAB_ID=t9 HERDR_BIN_PATH="$TMP/fake-herdr" python3 "$1" 2>/dev/null); }
+o6="$(hov "$S/hook-role-overlay.py")"
+sed 's/^    m = re.match(r"^(ticket|spec|qa|review|resident):(.+)$", herdr_tab_label())$/    m = None/' "$S/hook-role-overlay.py" > "$TMP/overlay-no-label.py"
+o7="$(hov "$TMP/overlay-no-label.py")"
+if says "$o6" CANARY-QA && ! says "$o6" CANARY-THOMAS && says "$o7" CANARY-THOMAS && ! cmp -s "$S/hook-role-overlay.py" "$TMP/overlay-no-label.py"; then
+  ok "a fresh Herdr pane takes its role from the tab label (qa:IN-649 -> qa overlay); planted: without the label read it gets thomas (9.0.3)"
+else bad "herdr label overlay" "label=[$o6] planted=[$o7]"; fi
 # planted: a guard with the role gate removed lets the BA commit
 sed 's/if role in READ_ONLY_ROLES:/if False:/' "$S/hook-git-guard.py" > "$TMP/guard-no-role.py"
 guard_role allow '{"agent_type":"ba"}' 'git commit -m "tidy"' "$TMP/guard-no-role.py"
