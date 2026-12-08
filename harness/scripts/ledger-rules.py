@@ -169,10 +169,37 @@ def status_of(header, body):
 
 
 def locate(root):
-    for cand in (os.path.join(root, "harness", ".agents", "memory"),
-                 os.path.join(root, ".agents", "memory")):
-        if os.path.isfile(os.path.join(cand, "recurring-failure-modes.md")):
-            return cand
+    """Return (ledger_path, dest_rules_path) or None.
+
+    Precedence:
+    1. Package layout (`harness/.agents/memory/recurring-failure-modes.md`).
+    2. Adapted project with applied-version archive (`.astraler/releases/<ver>/harness/.agents/memory/recurring-failure-modes.md`)
+       -> source is the archive, target RULES.md is `.agents/memory/RULES.md`.
+    3. Legacy project layout (`.agents/memory/recurring-failure-modes.md`).
+    """
+    pkg_mem = os.path.join(root, "harness", ".agents", "memory")
+    pkg_ledger = os.path.join(pkg_mem, "recurring-failure-modes.md")
+    if os.path.isfile(pkg_ledger):
+        return pkg_ledger, os.path.join(pkg_mem, "RULES.md")
+
+    proj_mem = os.path.join(root, ".agents", "memory")
+    applied_file = os.path.join(root, ".astraler", "state", "applied-version")
+    if os.path.isfile(applied_file):
+        try:
+            ver = open(applied_file, encoding="utf-8").read().strip()
+        except OSError:
+            ver = ""
+        if ver:
+            arch = os.path.join(
+                root, ".astraler", "releases", ver, "harness", ".agents", "memory", "recurring-failure-modes.md"
+            )
+            if os.path.isfile(arch):
+                return arch, os.path.join(proj_mem, "RULES.md")
+
+    proj_ledger = os.path.join(proj_mem, "recurring-failure-modes.md")
+    if os.path.isfile(proj_ledger):
+        return proj_ledger, os.path.join(proj_mem, "RULES.md")
+
     return None
 
 
@@ -240,12 +267,11 @@ def main():
             root = os.path.dirname(root)
         else:
             root = os.getcwd()
-    mem = locate(root)
-    if not mem:
+    located = locate(root)
+    if not located:
         print("STOP: ledger not found under %s" % root)
         return 1
-    ledger = os.path.join(mem, "recurring-failure-modes.md")
-    dest = os.path.join(mem, "RULES.md")
+    ledger, dest = located
     with open(ledger, encoding="utf-8") as fh:
         text, n = render(fh.read())
 

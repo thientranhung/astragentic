@@ -737,6 +737,12 @@ async function exists($: any, path: string): Promise<boolean> {
   return (await run($, ['test', '-e', path])).code === 0
 }
 
+// 9.0.1: `test -e` exits 0 (present), 1 (confirmed absent), or -1/other (probe error/timeout).
+// Distinguish confirmed absence from a failed probe before reaping a live dispatch record.
+async function confirmedAbsent($: any, path: string): Promise<boolean> {
+  return (await run($, ['test', '-e', path])).code === 1
+}
+
 async function realpath($: any, path: string): Promise<string> {
   const r = await run($, ['realpath', path])
   return r.code === 0 ? r.out : path
@@ -1467,13 +1473,10 @@ export const register: Register = on => {
     }
     await $.session.send({ to: env.from, text: `${MARK} RECEIVED key=${me.key} pane=${me.pane}` })
 
-    // Mid-turn steering goes the normal way so the running turn can read it.
-    if (isBusy) return next(e)
-
-    const [first = '', ...rest] = env.inner.split('\n')
     // 9.0.0 — Team/Enterprise safeguard: cc-plugin-sec-default skips prompt.compose, and a
     // dispatched pane starts before its brief sets review_gate / kind on the record. Append a
-    // compact lane-state note to the delivered brief arguments so Turn 1 always sees active flags.
+    // compact lane-state note to the delivered brief arguments so Turn 1 (and busy re-briefs)
+    // always see active flags.
     let stateFooter = ''
     if (isBriefText && root && me.role !== 'resident') {
       const stateLines: string[] = []
@@ -1491,6 +1494,12 @@ export const register: Register = on => {
       }
       if (stateLines.length > 0) stateFooter = `${MARK} lane state:\n- ${stateLines.join('\n- ')}`
     }
+
+    // Mid-turn steering goes the normal way so the running turn can read it; a re-brief arriving
+    // while busy still carries the newly stamped lane-state footer on Team/Enterprise accounts.
+    if (isBusy) return next(stateFooter ? { ...e, text: `${e.text.trimEnd()}\n\n${stateFooter}` } : e)
+
+    const [first = '', ...rest] = env.inner.split('\n')
     if (first.startsWith('/')) {
       const [command, ...words] = first.slice(1).trim().split(/\s+/)
       const args = [words.join(' '), rest.join('\n').trim(), stateFooter].filter(Boolean).join('\n\n')
@@ -1878,12 +1887,17 @@ export const register: Register = on => {
     // stamp, so a lane dispatched before the plug existed is judged by its own brief, not by a
     // plug written later. Null on a brief with no UI step clears a stale stamp from a prior brief.
     let uiStandardStamp: string[] | null = null
+    const isBrief = !me && root && e.origin.kind === 'model' && e.agentId === undefined && first.startsWith('/')
+    // 9.0.1: construct the final brief (with project dispatch-brief overlay) ONCE before validating
+    // so conflicts split across the outgoing brief and overlay (e.g. FLOW: astra-ui + UX: n/a) are caught.
+    const brief = isBrief && root ? await overlay($, root, 'dispatch-brief') : ''
+    const finalText = brief ? `${e.text.trimEnd()}\n\n${brief}` : e.text
     // QA DECLARATION AT DISPATCH (8.1.0: QA plan optional). A Builder brief carries
     // `QA: walk|probe|verify|none — <why>`. `QA plan: <path>` is optional: when omitted, QA reads
     // Acceptance Criteria + PR body directly; when named, the path must exist in this checkout so
     // typos are caught before dispatch.
     if (!me && root && e.origin.kind === 'model' && e.agentId === undefined && /^\/astra-implement-with-tdd\b/.test(first)) {
-      const body = e.text.replace(/```[\s\S]*?```/g, '')
+      const body = finalText.replace(/```[\s\S]*?```/g, '')
       const qa = body.match(/^[ \t]*QA[ \t]*:[ \t]*(walk|probe|verify|none)\b/im)?.[1]?.toLowerCase()
       const plan = body.match(/^[ \t]*QA plan[ \t]*:[ \t]*(\S+)/im)?.[1]?.replace(/^['"`]|['"`]$/g, '')
       if (!qa) {
@@ -1901,7 +1915,7 @@ export const register: Register = on => {
       // ticket). The mod sees the brief, never the tracker, so `dispatch-ticket` pastes them.
       // Measured on the first adopter before this existed: 101 of 202 UI tickets skipped the UI
       // pass and nobody saw it; 65 of 209 UI merges were corrections of an earlier UI merge.
-      const flowDecl = body.match(/^[ \t]*FLOW[ \t]*:[^\n]*(?:\n[ \t]+[^\n]*)*/im)?.[0] ?? ''
+      const flowDecl = Array.from(body.matchAll(/^[ \t]*FLOW[ \t]*:[^\n]*(?:\n[ \t]+[^\n]*)*/gim)).map(m => m[0]).join('\n')
       if (/\bastra-ui\b/.test(flowDecl)) {
         // 9.0.0: FLOW naming astra-ui and a `UX: n/a` line contradict each other; the n/a used to win
         // at the record and the ui pass was exempted in silence (one downstream ticket, 2026-12-07)
@@ -1947,7 +1961,7 @@ export const register: Register = on => {
     // disk and not in HEAD is the same "no PRD" one step later. The brief is the one moment
     // every Shaper dispatch passes through.
     if (!me && root && e.origin.kind === 'model' && e.agentId === undefined && /^\/astra-grill-with-docs\b/.test(first)) {
-      const body = e.text.replace(/```[\s\S]*?```/g, '')
+      const body = finalText.replace(/```[\s\S]*?```/g, '')
       const ux = body.match(/^[ \t]*UX[ \t]*:[ \t]*([^\n]*)/im)?.[1]?.trim() ?? ''
       const howTo = 'Run astra-ux with the owner first (it writes the journeys into the PRD), then send this brief with `UX: <prd path> — UJ-n, …`; an effort nobody looks at writes `UX: n/a — <why>`.'
       if (!ux) {
@@ -1973,9 +1987,7 @@ export const register: Register = on => {
         }
       }
     }
-    const isBrief = !me && root && e.origin.kind === 'model' && e.agentId === undefined && first.startsWith('/')
-    const brief = isBrief && root ? await overlay($, root, 'dispatch-brief') : ''
-    const res = await next(brief ? { ...e, text: `${e.text.trimEnd()}\n\n${brief}` } : e)
+    const res = await next(brief ? { ...e, text: finalText } : e)
     // The role goes on the record at dispatch, not only when the pane registers itself: a field
     // audit found 129 of 131 entries without one (stubs the dispatcher's own patches created
     // before any pane wrote), so lanes could not be counted by role (4.1.0).
@@ -2235,9 +2247,10 @@ export const register: Register = on => {
 
     // 6. Dispatched-pane companion job & shared browser tab tracking.
     let opened = 0, closed = 0
+    let nextArmJobOpen: boolean | null = null
     if (me && me.role !== 'resident') {
-      if (/(?:codex-companion(?:\.mjs)?|\$\{?CC\}?)['"]?\s+(?:adversarial-review|review)\b[^\n]*--background\b/.test(cmd)) armJobOpen = true
-      else if (/(?:codex-companion(?:\.mjs)?|\$\{?CC\}?)['"]?\s+(?:result|cancel)\b/.test(cmd)) armJobOpen = false
+      if (/(?:codex-companion(?:\.mjs)?|\$\{?CC\}?)['"]?\s+(?:adversarial-review|review)\b[^\n]*--background\b/.test(cmd)) nextArmJobOpen = true
+      else if (/(?:codex-companion(?:\.mjs)?|\$\{?CC\}?)['"]?\s+(?:result|cancel)\b/.test(cmd)) nextArmJobOpen = false
       opened = (cmd.match(/agent-browser\b[^\n;|&]*\btab\s+new\b/g) ?? []).length
       closed = (cmd.match(/agent-browser\b[^\n;|&]*\btab\s+close\b/g) ?? []).length
     }
@@ -2270,10 +2283,11 @@ export const register: Register = on => {
       }
     }
 
-    if (opened === 0 && closed === 0 && !prVerdictCtx) return next(e)
+    if (opened === 0 && closed === 0 && nextArmJobOpen === null && !prVerdictCtx) return next(e)
 
     const ran = await next(e)
     if (ran?.deny === undefined && !ran?.isError) {
+      if (nextArmJobOpen !== null) armJobOpen = nextArmJobOpen
       if (opened > 0 || closed > 0) tabsOpen = Math.max(0, tabsOpen + opened - closed)
       if (prVerdictCtx && root && me) {
         const { pr, verdict, sha, round, rounds, ticket } = prVerdictCtx
@@ -2477,9 +2491,9 @@ export const register: Register = on => {
         }
       }
       const ran = await next(e)
-      // 9.0.0: the worktree's absence decides, not the call's exit code: a removal chained before a
-      // command that exits 1 left the entry counted as a live Builder (one downstream ticket, 2026-12-06)
-      if (hit && ran.deny === undefined && !(await exists($, target))) {
+      // 9.0.0/9.0.1: confirmed absence decides, not exit code or a failed probe: a removal chained
+      // before an exit-1 command reaps when `test -e` returns 1, while a probe error/timeout keeps the record.
+      if (hit && ran.deny === undefined && (await confirmedAbsent($, target))) {
         const [key, entry] = hit
         // The release reaps the agent rooted in the worktree, and herdr closes a tab whose last
         // pane exited, so the tab is usually gone before anyone closes it (measured). Ask herdr.
@@ -2488,8 +2502,10 @@ export const register: Register = on => {
         // (2026-11-10) were orphaned, connected, with live PIDs and fresh output, and a probe went
         // orphaned+connected while alive, then orphaned+disconnected after close (6.1.1).
         const orcaShow = entry.host === 'orca' && entry.terminal ? await orcaJson($, ['terminal', 'show', '--terminal', entry.terminal]) : null
+        // 9.0.1: an inconclusive/null Orca probe keeps the record (with worktree_removed_at) rather
+        // than assuming the terminal closed and losing cleanup state.
         const isTabAlive = Boolean(entry.tab_id) && !entry.tab_closed_at && (entry.host === 'orca'
-          ? orcaShow !== null && orcaShow?.result?.terminal?.connected !== false
+          ? (orcaShow === null ? Boolean(entry.terminal) : orcaShow?.result?.terminal?.connected !== false)
           : (await herdrJson($, ['tab', 'get', entry.tab_id])) !== null)
         if (!isTabAlive) await deleteRecordKey($, root, key)
         else await patchRecord($, root, key, { worktree_removed_at: await $.clock.now() })

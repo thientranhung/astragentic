@@ -17,7 +17,8 @@ record by session id, and every other Claude session in the repository is the di
 reads `thomas.md`.
 
 WHEN. startup, clear and compact: compaction summarises context away, so the overlay and dynamic
-state are handed back. Not resume: the resumed conversation already carries them.
+state are handed back. On resume: quiet on a normal same-branch resume, but still checks for a
+stray branch mismatch and emits STOP if resumed in the wrong checkout.
 """
 import json
 import os
@@ -101,14 +102,45 @@ def lane_key(role, key):
     return key
 
 
-def identify_session(root, payload, rec):
+def identify_session(root, payload, rec, source=None):
     """Return (role, key_or_none, is_dispatched, stray_note_or_none)."""
+    sid = payload.get("session_id")
+    if source == "resume" and isinstance(sid, str) and sid:
+        for k, entry in rec.items():
+            if (
+                isinstance(entry, dict)
+                and entry.get("session_id") == sid
+                and isinstance(entry.get("role"), str)
+                and entry["role"] != "resident"
+            ):
+                want_branch = entry.get("branch")
+                if isinstance(want_branch, str) and want_branch:
+                    got_branch = current_branch()
+                    wt = entry.get("worktree") if isinstance(entry.get("worktree"), str) else "<its worktree>"
+                    if not got_branch:
+                        stray = (
+                            "STOP — This session is the %s of %s (dispatch record, expected branch %s in %s), "
+                            "and its current branch could not be confirmed on resume. Verify you are in %s "
+                            "before doing any work."
+                            % (entry["role"], k, want_branch, wt, wt)
+                        )
+                        return entry["role"], k, True, stray
+                    if got_branch != want_branch:
+                        stray = (
+                            "STOP — This session is the %s of %s (dispatch record), resumed on "
+                            "branch %s instead of its own %s in %s. It has no dispatch identity "
+                            "here: do no work in this checkout. Exit and resume from its own "
+                            "checkout: cd %s && claude --resume %s"
+                            % (entry["role"], k, got_branch, want_branch, wt, wt, sid)
+                        )
+                        return entry["role"], k, True, stray
+                return entry["role"], k, True, None
+
     m = re.match(r"^(ticket|spec|qa|review|resident):(.+)$", os.environ.get("ASTRA_DISPATCH", ""))
     if m:
         role = ROLE_BY_PREFIX[m.group(1)]
         return role, lane_key(role, m.group(2)), True, None
 
-    sid = payload.get("session_id")
     if isinstance(sid, str) and sid:
         for k, entry in rec.items():
             if (
@@ -199,9 +231,48 @@ def dynamic_sections(root, role, key, is_dispatched, stray, rec):
             % (scope, scope, extra)
         )
 
+    if not is_dispatched and off:
+        scopes = [s for s in ("ticket", "spec", "integration") if s in off]
+        if not scopes:
+            if "lens:integration" in off:
+                notes.append(
+                    "CLAUDE LENS: off at integration — .agents/orchestrator.md § Cross-vendor arm. "
+                    "At the integration review run no astra-adversarial-lens beside the fan-out."
+                )
+        else:
+            exempt = ". ".join(
+                "Do not pass --marker 'arm(%s)' at merge and expect no arm(%s): receipt; "
+                "the handback says Arm: off (orchestrator)" % (s, s)
+                for s in scopes
+            )
+            line = "ARM: off at %s — .agents/orchestrator.md § Cross-vendor arm. %s" % (
+                ", ".join(scopes),
+                exempt,
+            )
+            if "integration" in off:
+                line += ". Fire no integration arm; the ten-merge count does not apply"
+            if "integration" in off and "lens:integration" not in off:
+                line += (
+                    ". At the integration review still run the fan-out and, beside it, "
+                    "`Agent(subagent_type: \"astragentic-dispatch:astra-adversarial-lens\", model: \"opus\")` "
+                    "over the merged range; record both on the arm(integration): marker as "
+                    "same-vendor (claude opus), advisory, not an arm"
+                )
+            if "lens:integration" in off:
+                line += ". Claude lens off at integration: the fan-out alone"
+            if "spec" in off and "lens:spec" not in off:
+                line += (
+                    ". A Shaper with the spec arm off still runs the adversarial lens over its spec "
+                    "and reports n returned, m confirmed, k changed"
+                )
+            notes.append(line + ".")
+
     entry = rec.get(key, {}) if (key and isinstance(rec.get(key), dict)) else {}
     rg_on = review_gate_on(root)
-    pr_lane = is_dispatched and role == "builder" and (entry.get("review_gate") == "pr" or rg_on)
+    briefed = ("review_gate" in entry) or bool(entry.get("last_brief_received_at"))
+    pr_lane = is_dispatched and role == "builder" and (
+        entry.get("review_gate") == "pr" if briefed else rg_on
+    )
     if pr_lane:
         notes.append(
             "REVIEW: pr — this project runs the PR gate (.astraler/project/review-gate). "
@@ -255,13 +326,23 @@ def main():
     if not isinstance(payload, dict):
         sys.exit(0)
     source = payload.get("source")
-    if source is not None and source not in INJECT_ON:
+    if source is not None and source not in INJECT_ON and source != "resume":
         sys.exit(0)
     root = repo_root()
     if not root:
         sys.exit(0)
     rec = read_record(root)
-    role, key, is_dispatched, stray = identify_session(root, payload, rec)
+    role, key, is_dispatched, stray = identify_session(root, payload, rec, source=source)
+    if source == "resume":
+        if not stray:
+            sys.exit(0)
+        print(json.dumps({
+            "hookSpecificOutput": {
+                "hookEventName": "SessionStart",
+                "additionalContext": stray,
+            }
+        }))
+        sys.exit(0)
     if not re.fullmatch(r"[a-z][a-z0-9-]{0,40}", role):
         sys.exit(0)
 

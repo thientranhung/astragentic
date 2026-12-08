@@ -53,8 +53,10 @@ through the pane that dispatched you; whose voice it is is not your concern.
   one; a concrete edge scenario forces precision at the boundary between two concepts.
 - **Cross-reference with code.** When the owner states how something works, check; surface the
   contradiction as a question with the file that shows it.
-- **Update `GLOSSARY.md` inline**, the moment a term resolves; never batch. The glossary holds
-  no implementation detail and is not a scratch pad. Create it on the first resolved term.
+- **Update the project's glossary inline**, the moment a term resolves; never batch. Reuse the
+  existing glossary file if the project already keeps one (`GLOSSARY.md`, `CONTEXT.md`, or a
+  project-declared glossary path); create `GLOSSARY.md` only when none exists yet. The glossary
+  holds no implementation detail and is not a scratch pad.
 - **ADR only when all three hold**: hard to reverse, surprising without context, the result of a
   real trade-off. Any one missing: no ADR. `docs/adr/NNNN-<slug>.md`, created on the first one.
 

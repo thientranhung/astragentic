@@ -64,4 +64,10 @@ project files, unresolved decisions/conflicts, checks actually run, and the next
 when blocked. Static checks, mocked checks and live-session checks are separate evidence.
 Do not claim a successful live startup, enforced gates or release readiness unless
 measured. Do not edit user-level configuration, commit, publish or deploy to finish an
-update unless separately authorized.
+update unless separately authorized. If `--apply` leaves modified or untracked harness files in the `main` checkout, explicitly
+list what changed and warn the owner that uncommitted harness files will be missed by new
+worktrees cut from committed `main` (and project clean-`main` rules or the Claude
+brief-delivery guard may refuse dispatch). Ask the owner to commit (or authorize Thomas to
+commit, e.g. `chore(harness): upgrade astragentic to <version>`) before dispatching —
+committing an already-applied upstream release on the owner's go completes the upgrade and
+is not ad-hoc harness editing.

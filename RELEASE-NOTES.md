@@ -1,3 +1,26 @@
+# Astragentic 9.0.1
+
+**Patch release hardening v9.0.0 — Codex Gate Review & Downstream Field Fixes.**
+Fixes 11 defects caught by the post-9.0.0 `codex-arm` (`gpt-6.2-astra`) review and downstream
+adoption: restores autonomous `astra-retro` invocation and existing coding-standards/glossary home
+discovery, closes Team/Enterprise `hook-role-overlay.py` edge cases, hardens `register.tsx`
+overlay-combined brief validation / busy re-brief footers / post-call companion tracking /
+confirmed-absence worktree reaping, and fixes archive-first ledger resolution on downstream 9.x
+projects.
+
+| change | số đo | nguồn |
+|---|---|---|
+| **Model-invocable `astra-retro` & existing standards/glossary home discovery (`astra-retro`, `astra-review`, `pr-reviewer.md`, `astra-grill-with-docs`, `astragentic-update-install`):** removes `disable-model-invocation: true` from `astra-retro` so Thomas can invoke it at its documented trigger while preserving approval-before-apply; routes judgement-call rules to existing project coding-standards homes (e.g. `CODING_STANDARDS.md` or stack playbooks like `*-implement`) instead of forcing duplicate files; reuses existing glossary files before creating `GLOSSARY.md`; clarifies post-`--apply` commit authorization before worktree dispatch | Downstream `inception` field report + `codex-arm` pass 1 (#11); paired `.agents/skills` ↔ `.claude/skills` 100% byte-identical; `check-reachability.py` 10/10 OK | `inception` 2026-12-08 feedback, `codex-arm` pass 1 & 2 |
+| **Team/Enterprise `hook-role-overlay.py` edge-case hardening:** validates recorded session branch on `source=resume` (even when `ASTRA_DISPATCH` is set or branch lookup is inconclusive, emitting `STOP` on mismatch while keeping same-branch resume quiet); adds dispatcher `ARM: off` / `CLAUDE LENS: off` notices; honors a briefed Builder's recorded `review_gate` (`"review_gate" in entry` or `last_brief_received_at`) instead of flipping on live plug edits | 6/6 targeted regression cases pass (`stray resume`, `same-branch resume`, `dispatcher ARM:off + lens:off`, `briefed review_gate=null`, `ASTRA_DISPATCH stray resume`, `legacy last_brief_received_at`) | `codex-arm` pass 1 (#1–3) & pass 2 (#3–4) |
+| **Claude Mod `register.tsx` safety hardening:** builds the final brief (`dispatch-brief` overlay included) once before validation and scans all `FLOW:` blocks so split `FLOW: astra-ui` + `UX: n/a` conflicts cannot slip through; attaches `stateFooter` on busy re-briefs while keeping normal steering untouched; updates `armJobOpen` only after successful companion calls; uses `confirmedAbsent()` (`test -e` exit 1) and preserves the record on inconclusive Orca probe | Static parity + `codex-arm` pass 1 (#4, #8–10) & pass 2 (#5, #7) | `codex-arm` pass 1 & 2 |
+| **Archive-first ledger resolution on downstream 9.x repos (`ledger-rules.py`, `ledger-index.sh`, `docs-staleness-audit.sh`, `check-reachability.py`):** resolves `.astraler/releases/<applied>/harness/.agents/memory/recurring-failure-modes.md` ahead of any retained 8.x local copy while targeting `.agents/memory/{RULES,INDEX}.md`, and fails Check 10 explicitly when an applied 9.x archive is missing | `ledger-rules.py --check`, `ledger-index.sh --check`, `check-reachability.py .` (10/10 OK, 70 assertions), `docs-staleness-audit.sh .` (clean) | `codex-arm` pass 1 (#5–7) & pass 2 (#8) |
+
+No manual migration required from 9.0.0. Upgrade via `.astraler/astragentic.sh update --apply`,
+commit the applied harness files on `main` (with owner go), and restart live Claude panes to load
+the updated mod.
+
+---
+
 # Astragentic 9.0.0
 
 **Zero-Sediment Factory — Hardened Mod/Hooks, Dated Memory, PR Merge Danger & Environment Retro.**

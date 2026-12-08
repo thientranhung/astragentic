@@ -900,10 +900,35 @@ if script_files:
 # exists for. `INDEX.md` and `RULES.md` are generated FROM a ledger, so scanning them would
 # report every citation twice.
 _GENERATED = {"INDEX.md", "RULES.md"}
-LEDGERS = [os.path.join(PAYLOAD, ".agents", "memory", "recurring-failure-modes.md")]
+_APPLIED_VER = (
+    read(os.path.join(ROOT, ".astraler", "state", "applied-version")).strip()
+    if LAYOUT == "project" and os.path.isfile(os.path.join(ROOT, ".astraler", "state", "applied-version"))
+    else ""
+)
 if LAYOUT == "project":
+    _local_ledger = os.path.join(ROOT, ".agents", "memory", "recurring-failure-modes.md")
+    _archive_ledger = (
+        os.path.join(ROOT, ".astraler", "releases", _APPLIED_VER, "harness", ".agents", "memory", "recurring-failure-modes.md")
+        if _APPLIED_VER else ""
+    )
+    _needs_archive = bool(_APPLIED_VER and int((_APPLIED_VER.split(".")[0] or "0")) >= 9)
+    if _archive_ledger and os.path.isfile(_archive_ledger):
+        LEDGERS = [_archive_ledger]
+    elif _needs_archive:
+        LEDGERS = []
+        fail("10", f"expected harness ledger archive is missing for applied-version {_APPLIED_VER}: .astraler/releases/{_APPLIED_VER}/harness/.agents/memory/recurring-failure-modes.md",
+             "re-stage or re-apply the release so Check 10 can verify Bound/Wired assertions")
+    elif os.path.isfile(_local_ledger):
+        LEDGERS = [_local_ledger]
+    else:
+        LEDGERS = []
+    # Include project-authored memory ledgers; skip generated files and any retained 8.x local copy
+    # when the applied-version archive already supplies the harness ledger.
+    _skip_mem = _GENERATED | ({"recurring-failure-modes.md"} if _archive_ledger and os.path.isfile(_archive_ledger) else set())
     LEDGERS += [q for q in sorted(glob.glob(os.path.join(ROOT, ".agents", "memory", "*.md")))
-                if os.path.basename(q) not in _GENERATED and q not in LEDGERS]
+                if os.path.basename(q) not in _skip_mem and q not in LEDGERS]
+else:
+    LEDGERS = [os.path.join(PAYLOAD, ".agents", "memory", "recurring-failure-modes.md")]
 # A citation resolves if the file exists ANYWHERE in the tree under test, because the same
 # payload is read in three layouts and the prefix differs in each: `harness/x` in the package,
 # `x` in an adapted project, and a staged release FLATTENS `prompts/` to its root — so a

@@ -18,7 +18,7 @@ session, QA after the Approve when owed.
 | When | Read | For |
 |---|---|---|
 | session start | the brief: PR number, ticket, `Base:`, round | what you are judging |
-| before the diff | the ticket verbatim, cited spec FRs, `GLOSSARY.md` (or `CONTEXT.md`), `CODING_STANDARDS.md` (if present), and optional QA plan | intent, domain language, and judgement-call standards |
+| before the diff | the ticket verbatim, cited spec FRs, `GLOSSARY.md` (or `CONTEXT.md`), the project's coding standards (`CODING_STANDARDS.md` or stack playbooks, if present), and optional QA plan | intent, domain language, and judgement-call standards |
 | the lenses | `astra-review` (or `.agents/skills/astra-review/SKILL.md` directly on `agy`/`codex`) | the three axes and the triage, run in fresh subagent contexts |
 | you need a rule | `.agents/memory/RULES.md` | every active rule, no narrative |
 
@@ -31,7 +31,8 @@ session, QA after the Approve when owed.
 2. **Run your runtime's review pass over that diff**, plus a reuse and simplification read
    (duplicated helpers, simpler shapes, dead code). Every subagent lens starts in a **fresh context
    window** (never fork this conversation). **You own coding-standards enforcement**, not the
-   Builder (mechanical rules belong in linters/CI; judgement calls live in `CODING_STANDARDS.md`):
+   Builder (mechanical rules belong in linters/CI; judgement calls live in `CODING_STANDARDS.md` or
+   the project's stack playbooks):
    - **Claude**: run `astra-review` (which uses built-in `code-review` as its correctness lens).
    - **Codex**: run `codex review --base origin/<base>`, plus an intent and standards check
      against the ticket, cited spec FRs, and `.agents/memory/RULES.md`.

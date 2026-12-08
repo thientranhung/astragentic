@@ -13,7 +13,7 @@ origin`, then `origin/<Base:>`) with HEAD the PR's head, checked out detached; a
 reads `git diff <last Reviewed>..HEAD`. Either stages the diff to a temp file outside the repo. Empty diff:
 stop. The **intent** is the ticket verbatim: What to build, Criteria, Must not change, and for
 UI Glance and States; plus the spec FRs the criteria cite. The **standards** are every file that documents how code is written here (`CODING_STANDARDS.md`,
-`CONTRIBUTING.md`, `GLOSSARY.md` or `CONTEXT.md`, `AGENTS.md`/`CLAUDE.md` at root and in touched
+stack playbooks / `*-implement` skills, `CONTRIBUTING.md`, `GLOSSARY.md` or `CONTEXT.md`, `AGENTS.md`/`CLAUDE.md` at root and in touched
 directories) plus the smell baseline below. Skip anything a linter already enforces. Under the PR
 gate, also check the PR body's `## Evidence` and `## Merge Danger` (flag understated one-way doors
 or blast radius).

@@ -1,7 +1,6 @@
 ---
 name: astra-retro
-description: "Run an environment retrospective after friction, refusals, retries, or about 1 in 5 ticket lanes. Turns mechanical failures into deterministic checks (linters, hooks, CI) and routes judgement calls to CODING_STANDARDS.md for Reviewers instead of bloating Builder prompts or overlays."
-disable-model-invocation: true
+description: "Run an environment retrospective after friction, refusals, retries, or about 1 in 5 ticket lanes. Turns mechanical failures into deterministic checks (linters, hooks, CI) and routes judgement calls to the project's coding-standards home (CODING_STANDARDS.md or stack playbooks) for Reviewers instead of bloating Builder prompts or overlays."
 ---
 
 # Environment Retrospective
@@ -26,8 +25,12 @@ roughly **1 in 5** completed lanes as routine hygiene.
      Build or wire a deterministic check (linter rule, pre-commit hook, CI job, or project plug)
      instead of adding prose rules. A repo with no automated guardrail is itself a top finding.
    - **Coding standards (judgement calls only):** cross-file consistency or style choices no linter
-     can check belong in `CODING_STANDARDS.md`, read during review (`pr-reviewer` / `astra-review`),
-     **not** in Builder prompts or overlays.
+     can check belong in the project's **existing coding-standards home** — check first for
+     `CODING_STANDARDS.md` or stack playbooks/project skills (for example `*-implement`) that
+     Reviewers already read (`pr-reviewer` / `astra-review`). Route new judgement-call rules to that
+     existing home instead of duplicating them into a new `CODING_STANDARDS.md`, and **never** into
+     Builder prompts or overlays. Propose creating `CODING_STANDARDS.md` only when the repo has no
+     existing standards home (and ask approval first).
    - **Navigation & context pointers:** when a lane burned turns hunting for a file, command, or
      convention, add a one-line context pointer naming the exact trigger branch — do not inline the
      document.

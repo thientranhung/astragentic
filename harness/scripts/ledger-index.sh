@@ -35,18 +35,19 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LEDGER=""
 ROOT=""
 INDEX=""
+# Precedence (9.0.1):
+# 1. Package layout: harness/.agents/memory/recurring-failure-modes.md
+# 2. Adapted project with applied-version archive: .astraler/releases/<applied>/harness/.agents/memory/recurring-failure-modes.md
+#    (wins over a retained 8.x local .agents/memory/recurring-failure-modes.md)
+# 3. Legacy project layout: .agents/memory/recurring-failure-modes.md
 for CAND in "$SCRIPT_DIR/.." "$SCRIPT_DIR/../.."; do
-  for SUB in "harness/.agents/memory" ".agents/memory"; do
-    if [[ -f "$CAND/$SUB/recurring-failure-modes.md" ]]; then
-      LEDGER="$(cd "$CAND/$SUB" && pwd)/recurring-failure-modes.md"
-      ROOT="$(cd "$(dirname "$LEDGER")/../.." && pwd)"
-      INDEX="$(dirname "$LEDGER")/INDEX.md"
-      break 2
-    fi
-  done
+  if [[ -f "$CAND/harness/.agents/memory/recurring-failure-modes.md" ]]; then
+    LEDGER="$(cd "$CAND/harness/.agents/memory" && pwd)/recurring-failure-modes.md"
+    ROOT="$(cd "$(dirname "$LEDGER")/../.." && pwd)"
+    INDEX="$(dirname "$LEDGER")/INDEX.md"
+    break
+  fi
 done
-# 9.0.0: adapted projects keep the 151 KB raw archive under .astraler/releases/<applied>/
-# while shipping RULES.md + INDEX.md into .agents/memory/.
 if [[ -z "$LEDGER" ]]; then
   for CAND in "$SCRIPT_DIR/.." "$SCRIPT_DIR/../.."; do
     if [[ -f "$CAND/.astraler/state/applied-version" ]]; then
@@ -57,6 +58,16 @@ if [[ -z "$LEDGER" ]]; then
         INDEX="$ROOT/.agents/memory/INDEX.md"
         break
       fi
+    fi
+  done
+fi
+if [[ -z "$LEDGER" ]]; then
+  for CAND in "$SCRIPT_DIR/.." "$SCRIPT_DIR/../.."; do
+    if [[ -f "$CAND/.agents/memory/recurring-failure-modes.md" ]]; then
+      LEDGER="$(cd "$CAND/.agents/memory" && pwd)/recurring-failure-modes.md"
+      ROOT="$(cd "$CAND" && pwd)"
+      INDEX="$(dirname "$LEDGER")/INDEX.md"
+      break
     fi
   done
 fi
