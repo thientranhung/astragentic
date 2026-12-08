@@ -39,7 +39,7 @@ Keep its `.agents` and `.claude` copies identical when installing the payload.
 **Since 5.0.0 this package ships its whole method as `astra-*` skills** (`astra-grill-with-docs`,
 `astra-ux`, `astra-to-spec`, `astra-to-tickets`, `astra-implement-with-tdd`, `astra-ui`,
 `astra-review`); no external plugin is required or read. What a project still has to supply
-before any phase runs are three documents the contracts read at session start:
+before any phase runs are two documents the contracts read at session start:
 
 1. **`docs/agents/issue-tracker.md`** — which tracker, and the pointer half (site, key, prefix);
    the adapter half lives in the shipped `github-` / `jira-` / `linear-issue-tracker` skill
@@ -47,24 +47,24 @@ before any phase runs are three documents the contracts read at session start:
 2. **`docs/agents/triage-labels.md`** — the label vocabulary a ticket carries. At least:
    `needs-triage` and `ready-for-agent` (readiness, Thomas promotes), `quick` and `full` (the
    kind, 4.6.0, the Shaper writes with three evidence lines).
-3. **`docs/agents/domain.md`** — where the project's vocabulary lives: a pointer to
-   `GLOSSARY.md` and `docs/adr/`, which `astra-grill-with-docs` keeps honest, and to the PRD
-   (`docs/prd.md`) that `astra-ux` writes journeys and actors into.
+The project's vocabulary is `GLOSSARY.md` (§ 5 seeds it), with `docs/adr/` and the PRD
+(`docs/prd.md`) beside it; roles read those directly. `docs/agents/domain.md` is no longer
+required (9.0.3: no role read it); an existing one can stay or go.
 
 **Write them with the owner, in the pane where the owner speaks** (the BA's or Thomas's), from
 what the tracker and the repo already show; ask only what neither shows. A project upgrading
 from 4.x already has the three from the plugin's setup step: keep them, and add the
 `quick`/`full` and readiness labels where missing.
 
-4. **Verify the three files exist, by reading them.** A step that reported success and a
+4. **Verify the two files exist, by reading them.** A step that reported success and a
    step that produced files are different claims, and only the second one is checkable:
 
    ```bash
    ./check-requirements.sh .        # MACHINE + TARGET axes, exit 0 = both clean
    ```
 
-   Or directly: `docs/agents/issue-tracker.md`, `docs/agents/triage-labels.md`,
-   `docs/agents/domain.md`. **A missing file after a step that reported success is the
+   Or directly: `docs/agents/issue-tracker.md` and `docs/agents/triage-labels.md`.
+   **A missing file after a step that reported success is the
    finding**; a tracker pointer must name a tracker that answers (step 6), so write it from
    what the tracker shows and read it back.
 
@@ -495,7 +495,7 @@ Run checks proportional to what changed:
   Python despite its extension** — `bash -n` on it exits 2 with `import: command not found`;
   run `python3 scripts/check-reachability.py .` instead;
 - **`./check-requirements.sh . --adapted` passes both axes.** The `--adapted` flag is what
-  makes the three `docs/agents/*.md` files REQUIRED rather than expected-absent; without it a
+  makes the two `docs/agents/*.md` files REQUIRED rather than expected-absent; without it a
   repo with no harness at all still reports "All required checks passed";
 - **`scripts/check-reachability.py` exits 0.** It enforces that every phase the method names
   is owned by exactly one contract, that every shipped skill is reached by something, and

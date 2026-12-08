@@ -11,7 +11,7 @@ set -uo pipefail
 
 TARGET=""
 CHECK_OPTIONAL=0
-# Two questions, two strictness levels. Before adaptation the three docs/agents files are
+# Two questions, two strictness levels. Before adaptation the two docs/agents files are
 # EXPECTED to be absent, so their absence is a warning. After adaptation their absence is a
 # broken install — and until this flag existed the run said "All required checks passed" on a
 # repo containing no harness at all, because every TARGET finding was a warn.
@@ -85,7 +85,7 @@ fi
 
 # 2. The method ships as the payload's own `astra-*` skills (5.0.0); no external plugin is
 # required. What this axis can still check on the MACHINE is nothing; the TARGET axis below
-# checks that the seven skills landed in both trees. A leftover plugin is not a finding here:
+# checks that the eight skills landed in both trees. A leftover plugin is not a finding here:
 # the project turns it off in its own .claude/settings.json (ADAPT-HARNESS § 3); never uninstall
 # machine-wide, another project may still run on it (owner, 2026-10-29).
 
@@ -242,25 +242,25 @@ fi
 # ---------------------------------------------------------------------------
 # TARGET axis
 # ---------------------------------------------------------------------------
-# These three files are what the spine reads to find the tracker, the triage vocabulary,
-# and the domain language. The adapting agent writes them with the owner (ADAPT-HARNESS § 2);
+# These two files are what the spine reads to find the tracker and the triage vocabulary
+# (the domain language is GLOSSARY.md, read directly). The adapting agent writes them with the owner (ADAPT-HARNESS § 2);
 # from 5.0.0 no plugin setup step produces them.
 
 echo
 if [ -z "$TARGET" ]; then
   echo "TARGET: not checked (no target path given)"
   echo "         → ./check-requirements.sh <target-repo-path> also checks"
-  echo "           docs/agents/issue-tracker.md, triage-labels.md and domain.md there"
+  echo "           docs/agents/issue-tracker.md and triage-labels.md there"
 else
   # This axis describes a target that has finished adapting. Before adaptation these files
   # do not exist yet, and that is the normal starting state rather than something to fix
   # first — they are written DURING the adaptation run (ADAPT-HARNESS § 2).
   echo "TARGET $TARGET (post-adaptation state):"
   TARGET_READY=1
-  # 5.0.0: the seven astra-* skills, in both trees and identical (install.sh writes them; a
+  # 5.0.0: the astra-* skills (eight since 9.0.0), in both trees and identical (install.sh writes them; a
   # partial apply or a hand edit is what this catches)
   ASTRA_OK=0; ASTRA_BAD=""
-  for SK in astra-grill-with-docs astra-ux astra-to-spec astra-to-tickets astra-implement-with-tdd astra-ui astra-review; do
+  for SK in astra-grill-with-docs astra-ux astra-to-spec astra-to-tickets astra-implement-with-tdd astra-ui astra-review astra-retro; do
     if [ -f "$TARGET/.agents/skills/$SK/SKILL.md" ] && [ -f "$TARGET/.claude/skills/$SK/SKILL.md" ] && cmp -s "$TARGET/.agents/skills/$SK/SKILL.md" "$TARGET/.claude/skills/$SK/SKILL.md"; then
       ASTRA_OK=$((ASTRA_OK+1))
     else
@@ -268,7 +268,7 @@ else
     fi
   done
   if [ -z "$ASTRA_BAD" ]; then
-    ok "7/7 astra-* skills in .agents/skills and .claude/skills, identical"
+    ok "8/8 astra-* skills in .agents/skills and .claude/skills, identical"
   elif [ "$ADAPTED" = "1" ]; then
     miss "astra-* skills missing or unpaired after adaptation:$ASTRA_BAD" \
       "re-run the installer with --apply; .astraler/astragentic.sh doctor names each"
@@ -277,7 +277,9 @@ else
     warn "astra-* skills not present yet:$ASTRA_BAD" \
       "install.sh --apply writes them; expected to be absent before adaptation"
   fi
-  for DOC in issue-tracker triage-labels domain; do
+  # 9.0.3: domain.md left this list. No role or skill reads it (0 readers in the payload, 0 Reads
+  # in 7 days of nizzy and inception transcripts); GLOSSARY.md is read directly.
+  for DOC in issue-tracker triage-labels; do
     if [ -f "$TARGET/docs/agents/${DOC}.md" ]; then
       ok "docs/agents/${DOC}.md"
     else
@@ -513,6 +515,10 @@ PYEOF
           # release by construction and will differ forever. Flagging them would train the
           # reader to skim this list, which is the one thing it cannot afford.
           .agents/memory/INDEX.md|.agents/memory/RULES.md) continue ;;
+          # ARCHIVE-ONLY SINCE 9.0.0: install.sh keeps the ledger in .astraler/releases/<v>/ and no
+          # longer copies it into the project, so its absence is the design, not drift. A local
+          # copy that is present is still compared.
+          .agents/memory/recurring-failure-modes.md) [ -f "$TARGET/$f" ] || continue ;;
         esac
         # An ABSENT payload file is judged like a differing one: a recorded decision in the
         # report excuses it. Until 3.1.1 absence short-circuited before the report was read, so

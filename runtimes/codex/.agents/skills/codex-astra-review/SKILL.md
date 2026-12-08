@@ -15,7 +15,11 @@ helper, not a Herdr pane, and Thomas is not in the loop. If `spawn_agent` fails,
 error and record coverage as incomplete. A local inspection never substitutes for a required lens.
 Correctness is the built-in review: its message starts `Use $review-agent to review <base>..<head>`.
 Intent maps every criterion and Must-not-change to actual test and behavior coverage.
-Standards cites applicable project rules, excluding issues already enforced by lint.
+Standards cites applicable project rules, excluding issues already enforced by lint, then reads
+the module the change lands in whole: a responsibility added to a file or type that already holds
+several, a helper re-implemented that exists elsewhere (search first), coupling across a boundary.
+Caused by this change → a finding; pre-existing debt → a `refactor candidate` line (file, why),
+deferred, listed under its own heading in the handback.
 Helpers inspect only: no edits, no test runs, no recursive delegation. Each lens report ends
 with `Findings: n`; for intent, each criterion not fully met, each one met at the wrong surface
 and each verification gap counts one. If a required

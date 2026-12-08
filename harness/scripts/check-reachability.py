@@ -952,11 +952,18 @@ if LAYOUT == "project":
     _SKIP_ROOTS = tuple(os.path.normpath(os.path.join(ROOT, d)) for d in (
         "node_modules", ".git", "dist", os.path.join(".astraler", "releases"), "site"))
     _WALK_ROOTS = [ROOT] + ([os.path.join(ROOT, ".astraler", "releases", _applied)] if _applied else [])
+# THE SKIP LIST NEVER SWALLOWS A WALK ROOT (9.0.3). The applied release lives under
+# `.astraler/releases/`, which the skip list names, so every directory below the release root was
+# skipped and only its top-level files counted. Harmless while 8.x copied the ledger into the
+# project; 9.0.0 stopped that copy, and a fresh 9.x project failed check 10 on the archive's own
+# `Bound: .agents/memory/recurring-failure-modes.md` (scratch install of 9.0.2, exit 1).
 PAYLOAD_BASENAMES = set()
 for _root in _WALK_ROOTS:
+    _nr = os.path.normpath(_root)
+    _skips = tuple(r for r in _SKIP_ROOTS if not (_nr == r or _nr.startswith(r + os.sep)))
     for _base, _dirs, _files in os.walk(_root):
         _n = os.path.normpath(_base)
-        if _base != _root and any(_n == r or _n.startswith(r + os.sep) for r in _SKIP_ROOTS):
+        if _base != _root and any(_n == r or _n.startswith(r + os.sep) for r in _skips):
             _dirs[:] = []
             continue
         _dirs[:] = [d for d in _dirs if d not in ("node_modules", ".git")]

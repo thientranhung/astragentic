@@ -32,9 +32,14 @@ or blast radius).
   would any test fail if this broke? Read the test before saying what it covers; search for the
   symbol before saying no test exists; a source-text, no-throw, snapshot-only or mock-call
   check does not count.
-- **Standards** (sub-agent, read-only, given the standards and the diff): documented-standard
-  violations citing file and rule; baseline smells, named, hunk quoted; hard violations
-  separated from judgement calls. A documented standard that endorses a smell silences it.
+- **Standards** (sub-agent, read-only, given the standards, the diff and the paths it touches):
+  documented-standard violations citing file and rule; baseline smells, named, hunk quoted; hard
+  violations separated from judgement calls. A documented standard that endorses a smell
+  silences it. **Then the module the change lands in**, read whole: does the change add a
+  responsibility to a file or type that already holds several, re-implement a helper that exists
+  elsewhere (search before saying so), or couple across a boundary the code keeps? Caused by this
+  change → a finding like any other. Debt that was already there → `refactor candidate`, one line
+  with file and why, never a patch in this ticket.
 - **Adversarial**, only when `orchestrator.md`'s arm row `ticket` is `no`, or the arm did not run
   (`codex-arm` § Quota and failover), and never when that row's Claude lens column is `no`:
   `Agent(subagent_type: "astragentic-dispatch:astra-adversarial-lens", model: "opus")`, given the
@@ -80,7 +85,8 @@ comment at the line, the rest in its verdict comment for Thomas.
 - **decision_needed**: the right fix depends on what the owner meant → options one line each,
   your recommendation. Never guess.
 - **defer**: pre-existing and not caused by this change, or all members maybe false → one
-  line with what would settle it. **A finding this change caused, with a
+  line with what would settle it. `refactor candidate` lines go here too, listed under their
+  own heading in the handback (or the verdict comment) so Thomas can carry them to the owner. **A finding this change caused, with a
   verified verdict, is never deferred.** Nothing is dismissed without a reason on record.
 
 Close with one line per axis: the lens's `Findings: n`, how many took each route, the worst

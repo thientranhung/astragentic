@@ -1,3 +1,30 @@
+# Astragentic 9.0.3
+
+**A fresh 9.x project passes its own checks; `domain.md` is no longer required; per-ticket review
+also judges the module a change lands in.** Found reviewing what 9.x needs of a project
+(2026-12-08): `get.sh`/`install.sh --apply` into an empty repository, then the checks the
+adaptation prompt tells the project to run.
+
+| change | số đo | nguồn |
+|---|---|---|
+| **`check-reachability.py` check 10 resolves the ledger archive on a fresh project.** The walk skipped every directory below `.astraler/releases/`, the applied release included, so the archive's own `Bound: .agents/memory/recurring-failure-modes.md` read as a dead binding once 9.0.0 stopped copying the ledger into the project | scratch install of 9.0.2 into an empty repo: `FAIL 10`, exit 1; copying the archived ledger back in: 10/10, exit 0. nizzy and inception passed only because they still carry the 152 KB 8.x copy that the 9.0.0 note said could be deleted. New selftest case `check 10 fresh project`: fails on 9.0.2 (330 passed, 2 failed), passes on 9.0.3 (343/0) | scratch run, `selftest.sh` |
+| **`check-requirements.sh --adapted` no longer reports the archive-only ledger as unrecorded drift** (a local copy that is present is still compared) | the same scratch install: `[MISS] payload files differ … recurring-failure-modes.md (absent)` | scratch run |
+| **`docs/agents/domain.md` leaves the required list** (`check-requirements.sh`, `ADAPT-HARNESS.md` § 2). The domain language is `GLOSSARY.md`, read directly | 0 readers in `harness/` and `runtimes/`; 0 Reads in 7 days of nizzy and inception transcripts; the checker's message claimed `thomas.md` reads it, and `thomas.md`'s Load table does not | grep, transcripts |
+| **Codex suite green again: the bundled `runtimes/codex/.agents/skills/astragentic-update-install/SKILL.md` re-synced with the harness copy** (9.0.1 edited the harness copy only, so a Codex install shipped the older text) | `tests/codex` on 9.0.2: 74 run, 2 failed (`test_shared_skill_reuses_legacy_copy…`, `test_common_stage_routes…`); on 9.0.3: 74 OK | `python3 -m unittest discover -s tests/codex` |
+| **`check-requirements.sh` counts 8 `astra-*` skills** (`astra-retro` was missing; the doctor already counted 8) | 7 vs 8 | `check-requirements.sh:271`, `astragentic.sh:108` |
+| **`astra-review` Standards lens (and `codex-astra-review`) also reads the module the change lands in**: a responsibility added to a file that already holds several, a helper re-implemented, coupling across a boundary. Caused by the change → a finding; pre-existing debt → a `refactor candidate` line, deferred, listed in the handback. Never blocks | inception: `postgres.go` 9,173 lines, `storage.go` 7,084, hand-written fake 7,675; nizzy `main.go` 6,801. In 30 days 91% of commits that touched a file of 2,000+ lines made it longer (nizzy 319/352, inception 158/174). Effect on findings: chưa đo | `wc -l`, `git log --first-parent --since=30.days`, owner 2026-12-08 |
+
+Whole-codebase quality review is not in the harness: it goes to the `astra-crew` plugin so a
+project without Astragentic can use it (owner, 2026-12-08).
+
+By hand downstream:
+- Upgrade, then restart dispatched panes. Keep or delete `docs/agents/domain.md` as you like;
+  nothing reads it.
+- Deleting `.agents/memory/recurring-failure-modes.md` (151 KB) is now safe: check 10 and
+  `check-requirements.sh` read the archive.
+
+---
+
 # Astragentic 9.0.2
 
 **Selftest gate fix for 9.0.x (`330/330` green on `install.sh --apply`).**

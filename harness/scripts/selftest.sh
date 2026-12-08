@@ -1749,6 +1749,21 @@ if [ "$rc" -eq 0 ] && [ "$rc2" -eq 1 ] && says "$out2" "live binding to no-such-
 else
   bad "check 10 project layout" "exit $rc then $rc2: $(printf '%s' "$out" | grep -c 'FAIL 10') and $(printf '%s' "$out2" | grep -c 'FAIL 10') findings"
 fi
+# 9.0.3 — a fresh 9.x project carries the ledger only in its release archive (install.sh stopped
+# copying it in 9.0.0). The archive's own `Bound:` lines cite `.agents/memory/recurring-failure-modes.md`,
+# and the walk skipped every directory under `.astraler/releases/`, so check 10 failed every fresh
+# install (scratch install of 9.0.2: exit 1, `FAIL 10`). Both halves: archive-only is clean, and a
+# binding that exists nowhere is still named.
+FRESH="$TMP/rxfresh"; rm -rf "$FRESH"; cp -R "$PRJ" "$FRESH"; rm -f "$FRESH/.agents/memory/recurring-failure-modes.md"
+out="$(python3 "$S/check-reachability.py" "$FRESH" 2>&1)"; rc=$?
+printf '\n## AST-997 fixture\n\nBound: `no-such-binding-file.md`.\n' > "$FRESH/.agents/memory/project-lessons.md"
+out2="$(python3 "$S/check-reachability.py" "$FRESH" 2>&1)"; rc2=$?
+if [ "$rc" -eq 0 ] && ! says "$out" "FAIL 10" && [ "$rc2" -eq 1 ] && says "$out2" "live binding to no-such-binding-file.md"; then
+  ok "check 10 on a fresh 9.x project resolves the archive-only ledger and still names a dead binding (9.0.3)"
+else
+  bad "check 10 fresh project" "exit $rc then $rc2: $(printf '%s' "$out" | grep 'FAIL' | head -2)"
+fi
+rm -rf "$FRESH"
 rm "$PRJ/.astraler/releases/9.9.9/ADAPT-HARNESS.md"
 out="$(python3 "$S/check-reachability.py" "$PRJ" 2>&1)"
 says "$out" "skill '$PS' is reached by nothing" \
