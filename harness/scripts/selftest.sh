@@ -2529,7 +2529,10 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
       const held = typeof rec()['AB-5']?.skills_run?.['zz-withheld'] === 'number'
       await fire('tool.call', { tool: 'Skill', skill: 'zz-both' }, async () => { await fire('skill.prompt', { skill: 'zz-both' }, async () => ({})); return {} })
       const once = (rec()['AB-5']?.skills_log ?? []).filter(x => x.skill === 'zz-both').length
-      return `${held}:${once}`
+      // 9.0.3 — a refused call (tool_use_error) is not recorded
+      await fire('tool.call', { tool: 'Skill', skill: 'zz-refused' }, async () => ({ isError: true }))
+      const refused = 'zz-refused' in (rec()['AB-5']?.skills_run ?? {})
+      return `${held}:${once}:${refused}`
     })()
     // 7.0.5 — a held TURN-END whose agents all finished wakes the pane on the tick, after two
     // ticks at 0 (nizzy 11-26..28: holds of 20–26 min released only by a steer); one tick at 0, or
@@ -2717,7 +2720,22 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
     await fire('turn.complete', { reason: 'answer', answer: 'parity green, handing back', turnId: 'bg7' }, async () => ({}))
     const bgSubmit = recB().waiting_on === null
     const bgShell = `${bgHeld}:${bgReleased}:${bgMidTurn}:${bgSubmit}`
-    console.log(JSON.stringify({ parkedHeld, parkedWakeDropped, parkedSent, parkedLine, parkedUnavailable, deadRecorded, deadNotified, deadCleared, quick, tddRemoved, registered, paneHeld, paneCleared, sendToFork, sendToForkById, sendToRole, bandRead, armOffSection, refusedListed, refusedOther, refusedWhy, compacted, commitNoTest, commitWithTest, wakeup, wakeupStop, armOpenNamed, bypassHint, sendToBareRef, sendToDoneRef, sendToDoneName, sendToDoneId, sendToUnknownRef, bandText, log , tabsNamed, subSend, bgShell, reviewInBuilder, gateSwitch, skillByTool, heldWake}))
+    // 9.0.3 — a slash brief that arrives mid-turn goes back to its sender, unrecorded and not
+    // handed to the turn; a steer mid-turn still reaches it (inception shaper-arch-1208)
+    const busyBrief = await (async () => {
+      await new Promise(r => setTimeout(r, 300))
+      const out = []; const keepSend = $.session.send; $.session.send = async x => { out.push(String(x?.text ?? '')); return { isDelivered: true } }
+      await fire('turn.start', { text: 'working', turnId: 'bb1' }, async () => ({}))
+      const before = recB().last_brief_received_at
+      let passed = false
+      const r = await fire('session.receive', { text: '<cross-session-message from="uds:/tmp/d.sock" from-name="disp-07">\n/astra-to-spec AB-5\nTDD: n/a — planted\n</cross-session-message>', origin: { kind: 'plugin' } }, async () => { passed = true; return {} })
+      let steered = false
+      await fire('session.receive', { text: '<cross-session-message from="uds:/tmp/d.sock" from-name="disp-07">\nalso cover the empty case\n</cross-session-message>', origin: { kind: 'plugin' } }, async () => { steered = true; return {} })
+      $.session.send = keepSend
+      await fire('turn.complete', { reason: 'answer', answer: 'done', turnId: 'bb1' }, async () => ({}))
+      return `${passed}:${Boolean(r?.consumed)}:${recB().last_brief_received_at === before}:${out.some(t => / BUSY key=AB-5 /.test(t))}:${steered}`
+    })()
+    console.log(JSON.stringify({ parkedHeld, parkedWakeDropped, parkedSent, parkedLine, parkedUnavailable, deadRecorded, deadNotified, deadCleared, quick, tddRemoved, registered, paneHeld, paneCleared, sendToFork, sendToForkById, sendToRole, bandRead, armOffSection, refusedListed, refusedOther, refusedWhy, compacted, commitNoTest, commitWithTest, wakeup, wakeupStop, armOpenNamed, bypassHint, sendToBareRef, sendToDoneRef, sendToDoneName, sendToDoneId, sendToUnknownRef, bandText, log , tabsNamed, subSend, bgShell, reviewInBuilder, gateSwitch, skillByTool, heldWake, busyBrief}))
     return
   }
   await fire('session.start', {}, async () => ({}))
@@ -3390,8 +3408,13 @@ EOS
   else
     bad "held TURN-END wake (7.0.5)" "$(printf '%s' "$out" | grep -o '"heldWake":"[^"]*"' | head -1)"
   fi
-  if says "$out" '"skillByTool":"true:1"'; then
-    ok "a Skill call is recorded from the tool call when the engine withholds skill.prompt, and once when both fire (7.0.4)"
+  if says "$out" '"busyBrief":"false:true:true:true:true"'; then
+    ok "a slash brief to a busy pane goes back to its sender as BUSY, unrecorded; a steer still reaches the turn (9.0.3)"
+  else
+    bad "busy slash brief (9.0.3)" "$(printf '%s' "$out" | grep -o '"busyBrief":"[^"]*"' | head -1)"
+  fi
+  if says "$out" '"skillByTool":"true:1:false"'; then
+    ok "a Skill call is recorded from the tool call when the engine withholds skill.prompt, once when both fire, not when refused (7.0.4, 9.0.3)"
   else
     bad "skill recorded without skill.prompt (7.0.4)" "$(printf '%s' "$out" | grep -o '"skillByTool":"[^"]*"' | head -1)"
   fi

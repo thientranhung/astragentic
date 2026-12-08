@@ -1424,6 +1424,15 @@ export const register: Register = on => {
     }
 
     if (env.inner.startsWith(MARK)) return next(e)
+    // 9.0.3 — A SLASH BRIEF TO A BUSY PANE IS NOT RUN, SO IT IS NOT RECORDED EITHER. The busy path
+    // hands the text to the running turn, where `/astra-to-spec …` is prose: the command never ran,
+    // yet the brief mark and its exemptions were stamped, and the model then called the skill
+    // through the Skill tool and was refused (inception shaper-arch-1208, 2026-12-08T10:27Z). The
+    // brief goes back to its sender instead; steering (no leading slash) still reaches the turn.
+    if (isBusy && env.inner.trimStart().startsWith('/')) {
+      await $.session.send({ to: env.from, text: `${MARK} BUSY key=${me.key} pane=${me.pane}\nBrief not run: this pane is mid-turn, and a slash brief delivered now would reach the running turn as prose (the command never runs). Nothing was recorded. Wait for its TURN-END, then send the brief again.` })
+      return { consumed: `astragentic-dispatch: slash brief to a busy pane returned to its sender` }
+    }
     dispatcher = env.from
     dispatcherName = env.fromName
     const now = await $.clock.now()
@@ -1549,7 +1558,10 @@ export const register: Register = on => {
     if (skill) skillCallsInFlight.set(skill, call)
     let res: any
     try { res = await next(e) } finally { if (skillCallsInFlight.get(skill) === call) skillCallsInFlight.delete(skill) }
-    if (!res?.deny && !call.prompted && skill && me && me.role !== 'resident' && root) {
+    // 9.0.3 — a call the engine REFUSED is not a run: a model call to a skill marked
+    // disable-model-invocation returns a tool_use_error, and this handler, checking only deny, put it
+    // on skills_run and the flow chip (inception shaper-arch-1208, 2026-12-08T10:27:16Z, astra-to-spec)
+    if (!res?.deny && !res?.isError && !call.prompted && skill && me && me.role !== 'resident' && root) {
       const { key } = me
       const at = root
       skillWrites = skillWrites.then(() => recordSkillCall($, at, key, skill, { source: 'tool.call' })).catch(() => {})
