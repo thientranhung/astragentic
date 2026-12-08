@@ -133,11 +133,32 @@ class AstraLaunchTests(unittest.TestCase):
             self.assertFalse(data['readonly'])
             self.assertNotIn('--dangerously-skip-permissions', data['argv'])
 
-            # Explicit --yolo adds --dangerously-skip-permissions
+            # Explicit --yolo adds --dangerously-skip-permissions + --allowedTools Grep,Glob
             yolo_res = self.run_cli('thomas', '--project', tmp, '--yolo', '--dry-run')
             self.assertEqual(yolo_res.returncode, 0, yolo_res.stderr)
             yolo_data = json.loads(yolo_res.stdout)
-            self.assertEqual(yolo_data['argv'][-1], '--dangerously-skip-permissions')
+            self.assertEqual(
+                yolo_data['argv'][-3:],
+                ['--dangerously-skip-permissions', '--allowedTools', 'Grep,Glob'],
+            )
+
+            # Claude pr-reviewer gets --disallowedTools Edit,Write,NotebookEdit; ba does not
+            rev_res = self.run_cli(
+                'pr-reviewer',
+                '--project',
+                str(ROOT / 'harness'),
+                '--dry-run',
+            )
+            self.assertEqual(rev_res.returncode, 0, rev_res.stderr)
+            rev_data = json.loads(rev_res.stdout)
+            self.assertIn('--disallowedTools', rev_data['argv'])
+            idx = rev_data['argv'].index('--disallowedTools')
+            self.assertEqual(rev_data['argv'][idx + 1], 'Edit,Write,NotebookEdit')
+
+            ba_res = self.run_cli('ba', '--project', str(ROOT / 'harness'), '--dry-run')
+            self.assertEqual(ba_res.returncode, 0, ba_res.stderr)
+            ba_data = json.loads(ba_res.stdout)
+            self.assertNotIn('--disallowedTools', ba_data['argv'])
 
             # Blank advisor omits --advisor
             dev_res = self.run_cli('dev', '--project', tmp, '--dry-run')

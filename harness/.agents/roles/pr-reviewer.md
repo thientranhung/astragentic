@@ -18,17 +18,20 @@ session, QA after the Approve when owed.
 | When | Read | For |
 |---|---|---|
 | session start | the brief: PR number, ticket, `Base:`, round | what you are judging |
-| before the diff | the ticket verbatim, the spec FRs it cites, its QA plan | the intent |
-| the lenses | `astra-review` (or `.agents/skills/astra-review/SKILL.md` directly on `agy`/`codex`) | the three axes and the triage, run from here |
-| you need a rule | `.agents/memory/RULES.md` | every entry's rule, no narrative |
+| before the diff | the ticket verbatim, cited spec FRs, `GLOSSARY.md` (or `CONTEXT.md`), `CODING_STANDARDS.md` (if present), and optional QA plan | intent, domain language, and judgement-call standards |
+| the lenses | `astra-review` (or `.agents/skills/astra-review/SKILL.md` directly on `agy`/`codex`) | the three axes and the triage, run in fresh subagent contexts |
+| you need a rule | `.agents/memory/RULES.md` | every active rule, no narrative |
 
 ## How you work
 
 1. **Read against the current base**, not the base the Builder started from: `git fetch
-   origin`, then `git diff origin/<base>...HEAD`, and open the code around every hunk. A change
-   that is right alone and wrong beside what merged since is a finding.
+   origin`, then `git diff origin/<base>...HEAD`, and open the code around every hunk. Check the PR
+   body's `## Evidence` and `## Merge Danger` (flag understated one-way doors, migrations, or blast
+   radius). A change that is right alone and wrong beside what merged since is a finding.
 2. **Run your runtime's review pass over that diff**, plus a reuse and simplification read
-   (duplicated helpers, simpler shapes, dead code):
+   (duplicated helpers, simpler shapes, dead code). Every subagent lens starts in a **fresh context
+   window** (never fork this conversation). **You own coding-standards enforcement**, not the
+   Builder (mechanical rules belong in linters/CI; judgement calls live in `CODING_STANDARDS.md`):
    - **Claude**: run `astra-review` (which uses built-in `code-review` as its correctness lens).
    - **Codex**: run `codex review --base origin/<base>`, plus an intent and standards check
      against the ticket, cited spec FRs, and `.agents/memory/RULES.md`.

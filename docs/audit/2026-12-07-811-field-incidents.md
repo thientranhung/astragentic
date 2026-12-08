@@ -1,0 +1,8 @@
+# Field incidents — 8.1.x batch (opened 2026-12-07)
+
+| # | Incident | số đo | nguồn | Status |
+|---|---|---|---|---|
+| 1 | A Builder brief whose FLOW names astra-ui and that also carries `UX: n/a — …` was sent; the record took the n/a (`ux_owed: false`), the band showed `n/a ui`, the Builder skipped astra-ui. Reported as a FLOW parser miss of `Skill(skill: "astra-ui")`; it is not: `/\bastra-ui\b/` matches both forms, the UX: n/a line won (register.tsx uxOwed) | nizzy TRA-1895 2026-12-07T03:14Z; 1 of 266 FLOW-ui Builder briefs (569 briefs, all nizzy transcripts) carry both | Thomas transcript 0180622b, dispatch-record.json (peer -3a) | built in tree: brief refused at send when FLOW names astra-ui and UX: n/a is present. Plant briefUiUxNa: 8.1.0 sent, fix refused. Claude lane only (Codex has no mod send gate) |
+| 2 | A Builder entry whose worktree, branch and terminal were gone stayed in the record and counted as live ("2 Builders live (TRA-1887…)"), refusing a new brief until deleted by hand. The removal call `… && git worktree remove <p> && git branch -d … ; echo …` removed the worktree and exited 1 on a later command; the mod reaps only when the call is not an error | nizzy TRA-1887 2026-12-06T14:44:29Z, tool result "Exit code 1" with "Deleted branch builder/TRA-1887" | Thomas transcript 5dbeec7a | built in tree: the worktree's absence decides, not the exit code. Plant removedThenErrReaped: 8.1.0 false, fix true |
+
+Selftest (working tree, 2026-12-07): before the fix 332/3 (the two plants + install.sh staging), after 334/1 (install.sh staging only: the known intermittent, dropped by the owner 2026-12-01).

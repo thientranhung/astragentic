@@ -85,6 +85,7 @@ case "$CMD" in
     #   3. the dispatch mod's brief regex and flow table name skills that exist
     #   4. (5.1.0) a declared UI standard holds: spine files committed, an anti-slop skill reachable
     #   5. (8.0.0) the 8 release-managed roles installed under .claude/agents/<role>.md have matching .agents/agents/<role>/agent.md adapters with frontmatter name: and tools:
+    #   6. (8.1.1) project overlays (.astraler/project/overlays/*.md) stay within 1500 words (WARN only, non-blocking)
     # Exit 1 on any finding, so a gate can read it (CLAUDE.md: verify exit codes, not strings).
     findings=0
     say() { printf '  %s\n' "$1"; }
@@ -104,7 +105,7 @@ case "$CMD" in
     if [ "$n" -eq 0 ]; then say "ok   0 files name a retired skill or persona in .agents, .claude, .astraler/project"
     else bad_ "$n file(s) still name mattpocock-skills or bmad-* (5.0.0 ships astra-* only):"; printf '%s\n' "$hits" | sed 's/^/         /'; fi
     # 2. astra-* skills, paired and identical
-    want="astra-grill-with-docs astra-ux astra-to-spec astra-to-tickets astra-implement-with-tdd astra-ui astra-review"
+    want="astra-grill-with-docs astra-ux astra-to-spec astra-to-tickets astra-implement-with-tdd astra-ui astra-review astra-retro"
     okn=0
     for sk in $want; do
       a="$ROOT/.agents/skills/$sk/SKILL.md"; c="$ROOT/.claude/skills/$sk/SKILL.md"
@@ -113,7 +114,7 @@ case "$CMD" in
       elif ! head -1 "$a" | grep -q '^---$' || ! grep -q "^name: $sk\$" "$a"; then bad_ "$sk: SKILL.md has no frontmatter naming it"
       else okn=$((okn+1)); fi
     done
-    say "ok   $okn/7 astra-* skills present in both trees, identical, with frontmatter"
+    say "ok   $okn/8 astra-* skills present in both trees, identical, with frontmatter"
     # 3. the mod points at skills that exist
     mod="$ROOT/.claude/skills/astragentic-dispatch/hooks/register.tsx"
     if [ ! -f "$mod" ]; then bad_ "dispatch mod not found at .claude/skills/astragentic-dispatch/hooks/register.tsx"
@@ -183,6 +184,28 @@ EOF
       say "ok   0 release-managed .claude/agents/<role>.md roles installed (no Agy role adapters checked)"
     else
       say "ok   $aok/$an Agy role adapter(s) present in .agents/agents/<role>/agent.md with name: and tools: frontmatter"
+    fi
+    # 6. project overlay word-budget warning (non-blocking: WARN only, never increments findings)
+    ov_dir="$ROOT/.astraler/project/overlays"
+    ov_limit=1500
+    if [ -d "$ov_dir" ]; then
+      ov_n=0; ov_warn=0
+      for ov in "$ov_dir"/*.md; do
+        [ -f "$ov" ] || continue
+        ov_n=$((ov_n+1))
+        ov_w="$(wc -w < "$ov" | tr -d '[:space:]')"
+        if [ "$ov_w" -gt "$ov_limit" ]; then
+          ov_warn=$((ov_warn+1))
+          say "WARN overlay $(basename "$ov") is $ov_w words (>$ov_limit) — trim narrative/dormant rules to keep always-on context thin"
+        fi
+      done
+      if [ "$ov_n" -eq 0 ]; then
+        say "ok   0 project overlays under .astraler/project/overlays/"
+      elif [ "$ov_warn" -eq 0 ]; then
+        say "ok   $ov_n/$ov_n project overlay(s) under <=${ov_limit}-word soft budget"
+      fi
+    else
+      say "ok   no .astraler/project/overlays/ directory (no overlay size warnings)"
     fi
     if [ "$findings" -eq 0 ]; then echo "doctor: clean"; exit 0; fi
     echo "doctor: $findings finding(s)"; exit 1 ;;

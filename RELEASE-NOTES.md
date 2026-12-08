@@ -1,3 +1,32 @@
+# Astragentic 9.0.0
+
+**Zero-Sediment Factory — Hardened Mod/Hooks, Dated Memory, PR Merge Danger & Environment Retro.**
+Eliminates Team-account `prompt.compose` blind spots, retires the dead per-Bash `hook-test-run.py`
+hook, consolidates 7 Bash mod handlers into one ordered safety pipeline, stops shipping the 151 KB
+narrative archive to downstream project git trees, introduces `astra-retro` + `GLOSSARY.md` +
+structured PR `Merge Danger` / `Evidence` + Builder pre-merge base sync, and folds the 2026-12-07
+`nizzy` field fixes (`TRA-1895`, `TRA-1887`) plus Claude `2.1.337` launcher flags.
+
+| change | số đo | nguồn |
+|---|---|---|
+| **Team-safe dynamic lane context (`hook-role-overlay.py` + `register.tsx` `session.receive`):** moves `REVIEW: pr`, `KIND: quick`, `QUICK LANES`, `REVIEW GATE: pr`, `ARM: off`, `CLAUDE LENS: off`, dispatcher identity, and stray-branch warnings into `SessionStart` (`hook-role-overlay.py`) and Turn-1 brief footers (`session.receive`), eliminating silent drops on Team/Enterprise accounts where `cc-plugin-sec-default` skips `prompt.compose` | 23 Team sessions skipped `prompt.compose` in `nizzy` (11 QA, 10 Builder); `hook-role-overlay.py` verified on startup/compact + dynamic-only repos without static overlay files | `nizzy` 7.0.6 audit, `selftest.sh` |
+| **Retire dead `hook-test-run.py` from `settings.json` (`PostToolUse` + `PostToolUseFailure`):** removes per-Bash shell + Python spawning that logged to `/tmp/harness-test-runs/` with 0 readers since 8.0.0 | 0 callers in `register.tsx` or `scripts/`; 2 settings hooks removed | Repo grep audit + `selftest.sh` |
+| **Consolidated Bash safety pipeline & 2 field fixes in `register.tsx`:** merges 7 standalone `tool.call(Bash)` handlers into 1 explicit priority pipeline (`self-close → cross-host → refused-in-dispatched → wait-gate → deploy-gate → companion/tabs → pr-reviewer`), refuses contradicting `FLOW: astra-ui` + `UX: n/a` (`TRA-1895`), and reaps removed worktrees by absence rather than exit code (`TRA-1887`) | `nizzy TRA-1895` (1/266 FLOW-ui briefs skipped `astra-ui`); `nizzy TRA-1887` (exit-1 chained command left ghost live Builder blocking `builder-target`); planted tests fail on 8.1.0, pass on 9.0.0 | `docs/audit/2026-12-07-811-field-incidents.md`, `selftest.sh` |
+| **Claude `2.1.337` launcher hardening (`scripts/astra-launch.py`):** appends `--allowedTools Grep,Glob` alongside `--dangerously-skip-permissions` (`--yolo`) and `--disallowedTools Edit,Write,NotebookEdit` for `pr-reviewer` on Claude (tool-level read-only parity with Agy & Codex) | 28/28 unit tests pass on `/usr/bin/python3` (Python 3.9.6) | `tests/test_astra_launch.py` |
+| **Zero-Sediment Memory (`ledger-rules.py`, `RULES.md`, `install.sh`, `astragentic.sh doctor`, `thomas.md`):** `ledger-rules.py` extracts concise rule takeaways (truncated lines reduced `61/67 → 13/65`) and omits superseded entries; `install.sh --apply` keeps the 151 KB `recurring-failure-modes.md` in `.astraler/releases/<v>/` instead of copying it into downstream git trees; `astragentic.sh doctor` warns (non-blocking) when `.astraler/project/overlays/*.md` exceeds 1,500 words; `thomas.md` mandates dated + commit-cited (`as of <sha>`) memory entries | `nizzy` overlays measured 7,178 words before trim; `RULES.md` reduced 4,097 → ~3,500 words with 5× fewer truncated lines; 151 KB saved per downstream git tree | `nizzy` rule audit, `ledger-rules.py --check`, `astragentic.sh doctor` |
+| **Structured PR `Merge Danger` + `Evidence`, Builder pre-merge sync & fresh-context subagents (`builder.md`, `pr-reviewer.md`, `astra-review`, `astra-implement-with-tdd`):** standardizes PR body into `## Summary` / `## Evidence` (`Before:`/`After:`) / `## Merge Danger` (`Door: one-way|two-way`, `Blast Radius:`); Builders sync `origin/<base>` before final push for clean `astra-merge.sh` merges; all subagent lenses explicitly run in fresh context windows; `GLOSSARY.md` (with `CONTEXT.md` fallback) added across roles & mod subagents | Paired skill trees `.agents/skills/` ↔ `.claude/skills/` 100% byte-identical | `builder.md`, `pr-reviewer.md`, `astra-review`, `astra-implement-with-tdd` |
+| **New paired skill `astra-retro`:** environment retrospective (~1 in 5 lanes or after friction/refusals) enforcing *mechanical violation → deterministic check (linter/hook/CI); judgement call → `CODING_STANDARDS.md` for Reviewer; keep Builder/overlays lean* | 1 new paired skill (`astra-retro`) wired in `thomas.md` Load table | `harness/.agents/skills/astra-retro/SKILL.md` |
+
+## Migration from 8.x
+
+- Upgrade via `.astraler/astragentic.sh update --apply` (or `bash install.sh <target> --apply`).
+- Remove the retired `PostToolUse` and `PostToolUseFailure` `hook-test-run.py` blocks from your
+  project's `.claude/settings.json` (and delete `scripts/hook-test-run.py` if present).
+- Optionally delete your project's local `.agents/memory/recurring-failure-modes.md` (151 KB) —
+  `RULES.md` + `INDEX.md` stay in git and the full archive remains under `.astraler/releases/9.0.0/`.
+
+---
+
 # Astragentic 8.1.0
 
 **Thin Thomas — Zero-Bottleneck Merge & Self-Close Guard.** Eliminates Thomas's merge-path friction,

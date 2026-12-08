@@ -258,6 +258,11 @@ RM="$ROOT/README.md"
 VF="$ROOT/VERSION"
 LEDGER="$ROOT/harness/.agents/memory/recurring-failure-modes.md"
 [[ -f "$LEDGER" ]] || LEDGER="$ROOT/.agents/memory/recurring-failure-modes.md"
+if [[ ! -f "$LEDGER" && -f "$ROOT/.astraler/state/applied-version" ]]; then
+  _APPLIED_VER="$(tr -d ' \n' < "$ROOT/.astraler/state/applied-version" 2>/dev/null || true)"
+  [[ -n "$_APPLIED_VER" && -f "$ROOT/.astraler/releases/$_APPLIED_VER/harness/.agents/memory/recurring-failure-modes.md" ]] \
+    && LEDGER="$ROOT/.astraler/releases/$_APPLIED_VER/harness/.agents/memory/recurring-failure-modes.md"
+fi
 
 if [[ -f "$RM" && -f "$VF" ]]; then
   WANT="$(tr -d ' \n' < "$VF")"

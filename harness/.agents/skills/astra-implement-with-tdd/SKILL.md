@@ -9,8 +9,9 @@ disable-model-invocation: true
 On Claude Code the brief's first line is `/astra-implement-with-tdd <ticket>`; on Agy or Codex
 the brief file instructs you to read this file directly. Fetch the ticket from the tracker (or
 read the brief's pasted sections), state its title, and read **What to build, Criteria, Must not
-change, `Validation:`**, the project overlay (`.astraler/project/overlays/builder.md`), and for
-a UI ticket **Glance and States**, before editing any file. The ticket distills the spec; open
+change, `Validation:`**, `GLOSSARY.md` (or `CONTEXT.md` if present), the project overlay
+(`.astraler/project/overlays/builder.md`), and for a UI ticket **Glance and States**, before
+editing any file. The ticket distills the spec; open
 the spec only for a seam or FR the ticket cites. Ambiguous ticket: hand back, do not guess.
 
 ## Build cleanly
@@ -54,8 +55,11 @@ tricky seams, and is never a mandatory commit blocker.
 3. **Run your runtime's native pre-PR review.** Follow the review step in your runtime
    supplement (`.agents/roles/builder-<runtime>.md`), fold every finding you agree with, and
    record any dispute in writing.
-4. **Commit and push.** Commit all verified changes, push the ticket branch to origin, and under
-   the PR gate open or update the pull request (`gh pr create`) before handing back.
+4. **Sync base, commit, and push.** Commit all verified changes, run `git fetch origin && git merge origin/<base>`
+   (resolving any conflicts and re-running `Validation:` if base moved), push the ticket branch to
+   origin, and under the PR gate open or update the pull request (`gh pr create`) with `## Summary`
+   (smallest visual), `## Evidence` (`Before:`/`After:` + validation outputs), and `## Merge Danger`
+   (`Door: one-way|two-way`, `Blast Radius:`) before handing back.
 
 ## Stop and hand back, do not guess, when
 

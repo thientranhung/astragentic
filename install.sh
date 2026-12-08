@@ -511,6 +511,11 @@ if [ "$APPLY" -eq 1 ]; then
       .agents/skills/*-issue-tracker/*|.claude/skills/*-issue-tracker/*)
         _tk="${REL#*/skills/}"; _tk="${_tk%%-issue-tracker/*}"
         if [ -n "$TRACKER_ONLY" ] && [ "$_tk" != "$TRACKER_ONLY" ]; then N_SKIP_TRACKER=$((N_SKIP_TRACKER+1)); continue; fi ;;
+      # 9.0.0 (Zero-Sediment Memory): keep the 151 KB raw narrative ledger in the staged release
+      # archive (.astraler/releases/<v>/harness/.agents/memory/) for audit/self-checks, and ship
+      # only the distilled RULES.md + INDEX.md into the project's git tree.
+      .agents/memory/recurring-failure-modes.md)
+        continue ;;
     esac
     DST="$TARGET/$REL"
 

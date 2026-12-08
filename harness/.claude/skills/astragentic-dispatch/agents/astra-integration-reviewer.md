@@ -18,7 +18,7 @@ tools: Read, Grep, Glob, Bash
 
 **Check the deletions.** For every deleted or replaced chunk, ask whether it carried behaviour or a contract that the change neither reproduces nor intentionally removes. Report the regression, the orphaned reference or the newly dead code. Skip pure renames and whitespace.
 
-**Read across tickets.** Two tickets can each pass alone and disagree on a shared name, schema or default. No per-ticket review sees that, so spend time here.
+**Read across tickets.** Two tickets can each pass alone and disagree on a shared name, schema or default. Check `GLOSSARY.md` (or `CONTEXT.md`) and `CODING_STANDARDS.md` if present. No per-ticket review sees cross-ticket drift, so spend time here.
 
 **Name the blind spot.** For each finding, say which earlier review could not have caught it and why.
 

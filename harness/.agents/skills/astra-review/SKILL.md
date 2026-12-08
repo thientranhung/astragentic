@@ -12,10 +12,11 @@ description: "Review a Builder's change against three axes, each in its own cont
 origin`, then `origin/<Base:>`) with HEAD the PR's head, checked out detached; a later round
 reads `git diff <last Reviewed>..HEAD`. Either stages the diff to a temp file outside the repo. Empty diff:
 stop. The **intent** is the ticket verbatim: What to build, Criteria, Must not change, and for
-UI Glance and States; plus the spec FRs the criteria cite. The **standards** are every file
-that documents how code is written here (`CODING_STANDARDS.md`, `CONTRIBUTING.md`,
-`AGENTS.md`/`CLAUDE.md` at root and in touched directories) plus the smell baseline below.
-Skip anything a linter already enforces.
+UI Glance and States; plus the spec FRs the criteria cite. The **standards** are every file that documents how code is written here (`CODING_STANDARDS.md`,
+`CONTRIBUTING.md`, `GLOSSARY.md` or `CONTEXT.md`, `AGENTS.md`/`CLAUDE.md` at root and in touched
+directories) plus the smell baseline below. Skip anything a linter already enforces. Under the PR
+gate, also check the PR body's `## Evidence` and `## Merge Danger` (flag understated one-way doors
+or blast radius).
 
 ## 2. Three lenses (four with the arm off), launched together before any result is read
 
@@ -41,10 +42,10 @@ Skip anything a linter already enforces.
   and writes no arm receipt. Opus, not Sonnet: blind-verified on seven replayed tickets, Opus 13
   real high/medium defects at 0.71 precision, Sonnet 7 at 0.46; about 109k tokens per ticket.
 
-The sub-agents run in the foreground, in one message with the Skill call; what each
-returns is its report. Each prompt ends: inspect only, no edits, no test runs, no skills, no
-sub-agents, findings as text under 400 words (the adversarial lens returns its own JSON),
-then a last line `Findings: n`. For the intent lens, each criterion not fully met, each one met
+The sub-agents run in the foreground, each started in a **fresh context window** (never fork the
+current conversation), in one message with the Skill call; what each returns is its report. Each
+prompt ends: inspect only, no edits, no test runs, no skills, no sub-agents, findings as text under
+400 words (the adversarial lens returns its own JSON), then a last line `Findings: n`. For the intent lens, each criterion not fully met, each one met
 at the wrong surface and each verification gap counts one. A lens that fails is reported as failed, never
 as clean.
 

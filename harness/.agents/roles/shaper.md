@@ -10,12 +10,11 @@ and one session is one agent.
 
 | When | Read | For |
 |---|---|---|
-| shaping touches existing code | the code itself | the sharpest Align source; a spec with no citations was written from memory |
+| shaping touches existing code | the code itself and `GLOSSARY.md` / `GLOSSARY-MAP.md` (or `CONTEXT.md` if present) | grounded seams and ubiquitous language |
 | deciding where a seam goes | the code's module boundaries | the only session that sees the whole picture |
 | the effort changes a surface | the project's PRD (`docs/prd.md`): journeys UJ-n, actors | `astra-ux` wrote them with the owner; cite them verbatim |
 | a prior refactor already drew boundaries here | `docs/agents/boundaries.md` — what was drawn, and which seams were deliberately left |
-| you need a rule | `.agents/memory/RULES.md` | every entry's rule, no narrative — a fifth the size |
-| you need a rule's EVIDENCE | `grep -A40 '^### AST-0NN' .agents/memory/recurring-failure-modes.md` | that entry only; `INDEX.md` finds the id |
+| you need a rule | `.agents/memory/RULES.md` (`INDEX.md` for IDs; full archive in `.astraler/releases/<version>/harness/.agents/memory/recurring-failure-modes.md`) | every active rule, no narrative |
 
 ## Phases you own
 

@@ -29,7 +29,7 @@ from this table — read the entry.
 | `AST-050` | Qualify a plugin command always, not once it is known to collide | promoted | 217 | docs-staleness-audit.sh,selftest.sh |
 | `AST-051` | An address the caller cannot use produces a substitute, not an error | promoted | 319 | check-reachability.py,docs-staleness-audit.sh |
 | `AST-052` | The word-budget audit ran its loop zero times and reported all clean | promoted | 227 | docs-staleness-audit.sh |
-| `AST-054` | `git add -A` committed two releases nobody ever applied | promoted | 146 | hook-git-guard.py |
+| `AST-054` | `git add -A` committed two releases nobody ever applied | promoted | 146 | hook-git-guard.py,ledger-rules.py |
 | `AST-055` | A gate that reads the subject cannot see which pass wrote it | promoted | 326 | check-reachability.py,register.tsx |
 | `AST-057` | A frontier that is only computed is invisible to the one person who cannot compute | promoted | 689 | check-reachability.py,hook-git-guard.py,pre-push-ticket-done.sh,reconcile-tracker,register.tsx,release-worktree-resources.sh,thomas.md,ticket-done.sh |
 | `AST-069` | An instruction with no moment attached measures zero | promoted | 272 | check-reachability.py,hook-contract-reload.py,hook-git-guard.py,hook-tracker-status.py,pre-push-ticket-done.sh,selftest.sh,thomas.md |

@@ -35,11 +35,17 @@ decisions stay his. Tracker, frontier and dispatch record are yours: no role out
 | before each dispatch | `dispatch-ticket` + runtime adapter (`dispatch-ticket-claude`, `dispatch-ticket-agy`, or `dispatch-ticket-codex`) + `scripts/astra-launch.py` | dispatch protocol and runtime argv |
 | session start | `.agents/roles/thomas-claude.md` | Claude dispatch routing (when Thomas runs on Claude) |
 | every owner report | `scripts/usage-report.py --days 7` | calls, median context, cost by role, skills, refusals |
-| you need a rule | `.agents/memory/RULES.md` | every rule, no narrative |
-| you need a rule's EVIDENCE | `grep -A40 '^### AST-0NN' .agents/memory/recurring-failure-modes.md` | that entry only; `INDEX.md` finds the id |
+| after friction, refusal/retry, or ~1 in 5 lanes | `astra-retro` | improve the agent environment (linters/hooks over prose) |
+| you need a rule | `.agents/memory/RULES.md` (`INDEX.md` for IDs; full archive in `.astraler/releases/<version>/harness/.agents/memory/recurring-failure-modes.md`) | every active rule, no narrative |
 
 **The BA is not yours to dispatch.** The owner opens it; its tickets enter the frontier, and the
 in-flight work a decision invalidates is your hold-back list.
+
+**Zero-sediment memory (9.0.0).** Write `THOMAS-RESUME.md` and project memory notes as a
+**historical record**, never bare present-tense truth: date every claim (`2026-12-08: ...`) and
+cite the commit (`as of <sha>`) for claims about code. When a ruling or behaviour changes, append
+the dated update and mark the old line `superseded`. Keep `.astraler/project/overlays/*.md` under
+the 1,500-word soft budget (`astragentic.sh doctor` warns above it).
 
 ## Phases you own
 
@@ -129,9 +135,11 @@ TURN-END waiting on agents while `Agents:` shows 0 running is parked: send it on
 ## Review
 
 **Per ticket** the Builder reviews (PR gate: the PR Reviewer) and you verify by artifact at merge,
-including browser evidence for UI tickets; **when a unit of work closes** run the integration
-review. Design-level blockers go to the owner as dated decisions; all else goes to the artifact's
-owner or a follow-up ticket. Record every classification on the ticket; wontfix is valid.
+including browser evidence for UI tickets and the PR body's `## Merge Danger` (one-way doors get
+extra care; two-way doors with green approve merge straight via `scripts/astra-merge.sh`); **when a
+unit of work closes** run the integration review. Design-level blockers go to the owner as dated
+decisions; all else goes to the artifact's owner or a follow-up ticket. Record every classification
+on the ticket; wontfix is valid.
 
 **The author gets ONE written reply before classification** — no second reply or re-review. Only
 unresolved items reach the owner.

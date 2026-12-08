@@ -22,40 +22,143 @@ import re
 import sys
 
 # A rule is a SENTENCE, not a word count. The first version took 38 words and cut AST-011 at
-# "Codex end-of-p" and AST-012 at "The surviving core:" — precisely where the rule began. A
-# digest four contracts consult BEFORE the ledger cannot end mid-clause, and its freshness
-# check cannot see that, because byte-freshness says nothing about semantic completeness.
-MAX_CHARS = 320
+# "Codex end-of-p" and AST-012 at "The surviving core:" — precisely where the rule began. The
+# second version took the opening 320 chars of every entry, which is almost always incident
+# narrative ("Found by...", "Measured in the field..."), truncating 61/67 rows mid-story.
+# Extract the distilled rule sentence (explicit rule cue -> bold takeaway -> first non-narrative
+# sentence), strip tables/code/Bound metadata before flattening, and omit inactive entries
+# (superseded/reverted/withdrawn) into a footer note.
+MAX_CHARS = 240
 _SENT = re.compile(r"(?<=[.!?])\s+")
 
-# Status modifiers, strongest last: an entry whose body says it was superseded is superseded,
-# whatever the header's first word says. Two entries were reading `promoted` while their own
-# text began "Superseded by".
+# Status modifiers, strongest last: an entry whose header or opening declares it superseded is
+# superseded, whatever the header's first word says. Anchored so incidental prose ("both
+# superseded before anyone ran them", AST-054) does not flip a promoted entry.
 _STATUSES = ("open", "proposed", "promoted", "closed", "reverted", "superseded", "withdrawn")
+_INACTIVE = frozenset(("superseded", "reverted", "withdrawn"))
+
+_RULE_CUE = re.compile(
+    r"(?:^|\*\*)\s*(?:The rule\.?|The narrow rule[^:.]*:|Standing consequence:|"
+    r"The general shape:|Generalises past this case:|The surviving core:|"
+    r"Lesson:|Rule:|Fix:)\s*",
+    re.I,
+)
+_NARRATIVE_START = re.compile(
+    r"^(?:Found by|Also found by|Measured\b|Reported by|Live incident|"
+    r"First real installation|Eleven defects|Seventh escape|Third occurrence|"
+    r"Two new mechanisms|The prior package|A consuming project|In an adapted|"
+    r"Reported upstream)",
+    re.I,
+)
+_META_BOLD = re.compile(
+    r"^(?:Found by|Measured|Note|That reading|The queue|And the counter|"
+    r"This entry corrects|It is not too young|But the fold|It fell back)",
+    re.I,
+)
+
+
+def clean_body(raw_lines):
+    """Strip fenced code, markdown tables, and trailing Bound/Enforced/Wired metadata lines."""
+    kept = []
+    in_code = False
+    for ln in raw_lines:
+        s = ln.strip()
+        if s.startswith("```"):
+            in_code = not in_code
+            continue
+        if in_code:
+            continue
+        if re.match(r"^(?:Bound|Enforced by|Wired):", s):
+            break
+        if s.startswith("|") and s.endswith("|"):
+            continue
+        kept.append(ln)
+    text = re.sub(r"\s+", " ", " ".join(kept)).strip()
+    text = re.sub(r"\s+Bound:\s+`.*$", "", text).strip()
+    return text
+
+
+def _balance_markdown(text):
+    """Ensure markdown bold and inline-code delimiters remain balanced after trimming."""
+    if text.count("`") % 2 == 1:
+        idx = text.rfind("`")
+        text = text[:idx].rstrip()
+    if text.count("**") % 2 == 1:
+        idx = text.rfind("**")
+        # Close bold if it opened an emphasis phrase, otherwise strip the stray opener
+        if idx < len(text) - 2:
+            text = text + "**"
+        else:
+            text = text[:idx].rstrip()
+    return text
+
+
+def _take_rule(sentences, idx):
+    """Return the rule sentence at idx (plus next if idx is a short lead-in or unclosed bold)."""
+    first = sentences[idx].lstrip("- ").strip()
+    out = [first]
+    nxt = idx + 1
+    if nxt < len(sentences) and (len(first) < 45 or first.count("**") % 2 == 1):
+        out.append(sentences[nxt].lstrip("- ").strip())
+    joined = " ".join(out)
+    if len(joined) <= MAX_CHARS + 50:
+        return _balance_markdown(joined), False
+    if len(first) <= 300:
+        return _balance_markdown(first), False
+    trimmed = first[:MAX_CHARS].rsplit(" ", 1)[0]
+    return _balance_markdown(trimmed), True
 
 
 def summarise(body):
-    """Whole sentences up to a budget. Returns (text, truncated)."""
-    sentences = _SENT.split(body)
+    """Extract the actionable rule sentence(s) from an entry body. Returns (text, truncated)."""
+    sentences = [s.strip() for s in _SENT.split(body) if s.strip()]
+    if not sentences:
+        return "", False
+
+    # Short entries fit intact without slicing.
+    if len(body) <= 280:
+        return _balance_markdown(body), False
+
+    # Priority 1: explicit rule/lesson/fix cue (prefer last, usually the distilled rule).
+    cues = [i for i, s in enumerate(sentences) if _RULE_CUE.search(s)]
+    if cues:
+        return _take_rule(sentences, cues[-1])
+
+    # Priority 2: substantial bold takeaway sentence (prefer last non-meta bold sentence).
+    bolds = []
+    for i, s in enumerate(sentences):
+        m = re.search(r"\*\*([^*]{28,})\*\*", s)
+        if m and not _META_BOLD.match(m.group(1)):
+            bolds.append(i)
+    if bolds:
+        return _take_rule(sentences, bolds[-1])
+
+    # Priority 3: first non-narrative sentence(s) within budget.
+    start = 1 if len(sentences) > 1 and _NARRATIVE_START.match(sentences[0]) else 0
     out, n = [], 0
-    for sent in sentences:
-        sent = sent.strip()
+    for sent in sentences[start:]:
+        sent = sent.lstrip("- ").strip()
         if not sent:
             continue
         if out and n + len(sent) > MAX_CHARS:
-            return " ".join(out), True
+            return _balance_markdown(" ".join(out)), True
         out.append(sent)
         n += len(sent) + 1
         if n >= MAX_CHARS:
-            return " ".join(out), len(sentences) > len(out)
-    return " ".join(out), False
+            return _balance_markdown(" ".join(out)), len(sentences) > start + len(out)
+    return _balance_markdown(" ".join(out)), False
 
 
 def status_of(header, body):
-    """Every modifier the entry carries, superseded/reverted winning over promoted."""
+    """Every modifier the entry carries, superseded/reverted/withdrawn winning over promoted."""
     found = [w for w in _STATUSES if re.search(r"\b%s\b" % w, header, re.I)]
+    head = body[:300]
     for strong in ("superseded", "reverted", "withdrawn"):
-        if re.search(r"\b%s\b" % strong, body[:400], re.I) and strong not in found:
+        pat = (
+            r"(?:^|\.\s+)%s\b|\b(?:this entry|entry|rule|fix|loop)\s+is\s+%s\b|\b%s by\b"
+            % (strong, strong, strong)
+        )
+        if re.search(pat, head, re.I) and strong not in found:
             found.append(strong)
     if not found:
         return ""
@@ -75,37 +178,45 @@ def locate(root):
 
 def render(ledger_text):
     blocks = re.split(r"(?m)^(?=### AST-)", ledger_text)
-    rows, truncated = [], []
+    rows, skipped, truncated = [], [], []
     for blk in blocks[1:]:
-        header = blk.split("\n", 1)[0]
+        lines = blk.split("\n")
+        header = lines[0]
         m = re.match(r"### (AST-\d+) — ([^·\n]+)", header)
         if not m:
             continue
         aid, title = m.group(1), m.group(2).strip()
-        body = re.sub(r"\s+", " ", " ".join(blk.split("\n")[1:])).strip()
-        body = re.sub(r"Bound:.*$", "", body).strip()
+        body = clean_body(lines[1:])
+        status = status_of(header, body)
+        if status in _INACTIVE:
+            skipped.append((aid, status))
+            continue
         rule, cut = summarise(body)
         if cut:
             rule += " …"
             truncated.append(aid)
-        rows.append((aid, title, status_of(header, body), rule))
+        rows.append((aid, title, status, rule))
 
     out = ["# Ledger — rules only", "",
            "**Generated from `recurring-failure-modes.md`; do not hand-edit, rerun "
            "`scripts/ledger-rules.py`.**", "",
-           "One line per entry: the id, the lesson, and the opening of its body — the rule, "
-           "without the incident", "that produced it. A `grep -A40` into the full ledger "
-           "returns roughly a quarter rule and three", "quarters narrative, which is the right "
-           "shape for evidence and the wrong shape for a lookup.", "",
-           "**Read the full entry when you need the evidence.** The story is what makes a rule "
-           "survive an", "argument, and it is one grep away:", "",
-           "```bash", "grep -A40 '^### AST-0NN' recurring-failure-modes.md", "```", "",
-           "**Nothing here is authoritative.** The ledger is append-only and this file is "
-           "derived; where the", "two disagree the ledger is right and this file is stale.", "",
+           "One line per active entry: the id, the lesson, and the distilled rule — without the "
+           "incident narrative that produced it. Treat memory as a **historical record**: date "
+           "new project claims and cite the commit (`as of <sha>`) for claims about code; when a "
+           "rule changes, record the dated update and mark the old line `superseded`.", "",
+           "**Full evidence archive:** lives in `astragentic` upstream and under "
+           "`.astraler/releases/<version>/harness/.agents/memory/recurring-failure-modes.md` "
+           "(not copied wholesale into project git trees from 9.0.0):", "",
+           "```bash", "grep -A40 '^### AST-0NN' .astraler/releases/<version>/harness/.agents/memory/recurring-failure-modes.md", "```", "",
            "| ID | Lesson | Status | The rule |", "|---|---|---|---|"]
     for aid, title, status, rule in rows:
         out.append("| `%s` | %s | %s | %s |"
                    % (aid, title.replace("|", "\\|"), status, rule.replace("|", "\\|")))
+    if skipped:
+        out.append("")
+        out.append("*Omitted inactive entries (superseded/reverted/withdrawn): %s. "
+                   "Read those in the ledger.*"
+                   % ", ".join("`%s` (%s)" % (a, s) for a, s in skipped))
     if truncated:
         out.append("")
         out.append("*Entries whose rule did not fit and end with `…`: %s. Read those in the "

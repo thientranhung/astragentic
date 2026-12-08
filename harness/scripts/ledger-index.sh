@@ -33,16 +33,34 @@ set -- "${ARGS[@]+"${ARGS[@]}"}"
 # Resolve by finding the ledger, not by counting directories.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LEDGER=""
+ROOT=""
+INDEX=""
 for CAND in "$SCRIPT_DIR/.." "$SCRIPT_DIR/../.."; do
   for SUB in "harness/.agents/memory" ".agents/memory"; do
     if [[ -f "$CAND/$SUB/recurring-failure-modes.md" ]]; then
-      LEDGER="$(cd "$CAND/$SUB" && pwd)/recurring-failure-modes.md"; break 2
+      LEDGER="$(cd "$CAND/$SUB" && pwd)/recurring-failure-modes.md"
+      ROOT="$(cd "$(dirname "$LEDGER")/../.." && pwd)"
+      INDEX="$(dirname "$LEDGER")/INDEX.md"
+      break 2
     fi
   done
 done
+# 9.0.0: adapted projects keep the 151 KB raw archive under .astraler/releases/<applied>/
+# while shipping RULES.md + INDEX.md into .agents/memory/.
+if [[ -z "$LEDGER" ]]; then
+  for CAND in "$SCRIPT_DIR/.." "$SCRIPT_DIR/../.."; do
+    if [[ -f "$CAND/.astraler/state/applied-version" ]]; then
+      _VER="$(tr -d ' \n' < "$CAND/.astraler/state/applied-version" 2>/dev/null || true)"
+      if [[ -n "$_VER" && -f "$CAND/.astraler/releases/$_VER/harness/.agents/memory/recurring-failure-modes.md" ]]; then
+        LEDGER="$(cd "$CAND/.astraler/releases/$_VER/harness/.agents/memory" && pwd)/recurring-failure-modes.md"
+        ROOT="$(cd "$CAND" && pwd)"
+        INDEX="$ROOT/.agents/memory/INDEX.md"
+        break
+      fi
+    fi
+  done
+fi
 [[ -n "$LEDGER" ]] || { echo "STOP: ledger not found"; exit 1; }
-ROOT="$(cd "$(dirname "$LEDGER")/../.." && pwd)"
-INDEX="$(dirname "$LEDGER")/INDEX.md"
 
 # Surfaces a citation must appear in to count an entry LIVE.
 CITE_DIRS=()

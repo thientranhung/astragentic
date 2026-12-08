@@ -1471,9 +1471,29 @@ export const register: Register = on => {
     if (isBusy) return next(e)
 
     const [first = '', ...rest] = env.inner.split('\n')
+    // 9.0.0 — Team/Enterprise safeguard: cc-plugin-sec-default skips prompt.compose, and a
+    // dispatched pane starts before its brief sets review_gate / kind on the record. Append a
+    // compact lane-state note to the delivered brief arguments so Turn 1 always sees active flags.
+    let stateFooter = ''
+    if (isBriefText && root && me.role !== 'resident') {
+      const stateLines: string[] = []
+      const recNow = (await readRecord($, root)) ?? {}
+      const own = recNow[me.key] ?? {}
+      const off = await armOff($, root)
+      const scope = ARM_SCOPE_BY_ROLE[me.role]
+      if (scope && off.has(scope)) stateLines.push(`ARM: off (${scope}: no in .agents/orchestrator.md)`)
+      if (scope && off.has(`lens:${scope}`)) stateLines.push(`CLAUDE LENS: off (${scope}: no)`)
+      if (me.role === 'builder' && own.review_gate === 'pr') stateLines.push('REVIEW: pr (run built-in code-review once, open PR with Summary/Evidence/Merge Danger, no astra-review or arm)')
+      if (me.role === 'builder' && own.kind === 'quick') stateLines.push('KIND: quick (built-in code-review + existing tests green; no astra-ui/astra-review/arm)')
+      if (dispatcher) {
+        const who = dispatcherName ? `${dispatcherName} (${dispatcher})` : dispatcher
+        stateLines.push(`Dispatcher: ${who} ("thomas" is a role, not an address)`)
+      }
+      if (stateLines.length > 0) stateFooter = `${MARK} lane state:\n- ${stateLines.join('\n- ')}`
+    }
     if (first.startsWith('/')) {
       const [command, ...words] = first.slice(1).trim().split(/\s+/)
-      const args = [words.join(' '), rest.join('\n').trim()].filter(Boolean).join('\n\n')
+      const args = [words.join(' '), rest.join('\n').trim(), stateFooter].filter(Boolean).join('\n\n')
       const key = me.key
       const pane = me.pane
       const to = env.from
@@ -1481,7 +1501,8 @@ export const register: Register = on => {
         $.session.send({ to, text: `${MARK} TURN-END key=${key} pane=${pane} reason=command-failed\n/${command}: ${String(err)}` }),
       )
     } else {
-      void $.prompt.submit({ text: env.inner })
+      const text = [env.inner, stateFooter].filter(Boolean).join('\n\n')
+      void $.prompt.submit({ text })
     }
     return { consumed: `astragentic-dispatch: dispatcher message run as a user turn` }
   })
@@ -1882,6 +1903,11 @@ export const register: Register = on => {
       // pass and nobody saw it; 65 of 209 UI merges were corrections of an earlier UI merge.
       const flowDecl = body.match(/^[ \t]*FLOW[ \t]*:[^\n]*(?:\n[ \t]+[^\n]*)*/im)?.[0] ?? ''
       if (/\bastra-ui\b/.test(flowDecl)) {
+        // 9.0.0: FLOW naming astra-ui and a `UX: n/a` line contradict each other; the n/a used to win
+        // at the record and the ui pass was exempted in silence (one downstream ticket, 2026-12-07)
+        if (/^[ \t]*UX[ \t]*:[ \t]*n\/a\b/im.test(body)) {
+          return { isDelivered: false, reason: `${MARK} not sent. FLOW names astra-ui (a UI ticket) and the brief's UX: n/a exempts it. On a Builder brief UX: n/a means no ui pass: drop the UX: n/a line to owe astra-ui, or drop astra-ui from FLOW if no surface changes.` }
+        }
         const missing = ['## Glance', '## States', '## Criteria'].filter(h => !new RegExp(`^[ \\t]*${h}\\b`, 'm').test(body))
         if (missing.length > 0) {
           return { isDelivered: false, reason: `${MARK} not sent. FLOW names astra-ui (a UI ticket) and the brief lacks ${missing.join(', ')}. A UI ticket carries Glance, States and Criteria (astra-to-tickets § Write each ticket): paste the ticket's three sections into the brief, or send the ticket back to the Shaper to add them.` }
@@ -2022,27 +2048,6 @@ export const register: Register = on => {
     }
   })
 
-  // A companion job has no bell (6.1.7). nizzy 2026-11-11, 2 of 2 Builders on Orca: each ran
-  // `codex-companion adversarial-review --background`, ended the turn with "Agents: 0 running" and
-  // "waiting for the completion notification", and sat until Thomas steered them to status/result.
-  // The pane notes the open job; its TURN-END names it, so the dispatcher's steer is one line.
-  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
-    if (!me || me.role === 'resident') return next(e)
-    const cmd = runnable(e.command)
-    if (/(?:codex-companion(?:\.mjs)?|\$\{?CC\}?)['"]?\s+(?:adversarial-review|review)\b[^\n]*--background\b/.test(cmd)) armJobOpen = true
-    else if (/(?:codex-companion(?:\.mjs)?|\$\{?CC\}?)['"]?\s+(?:result|cancel)\b/.test(cmd)) armJobOpen = false
-    // The pane that opens a browser tab closes it (owner, 2026-11-12). The browser is one shared
-    // profile window (OmniLogin then, ShardX since 2026-11-22); in 10 days on two projects panes ran 172 `tab new` and 148 `tab close`,
-    // 23 of 82 lanes leaving at least one, and the owner closed them by hand. Counted here from the
-    // pane's own commands that ran; the TURN-END names what is left, so the steer is one line.
-    const opened = (cmd.match(/agent-browser\b[^\n;|&]*\btab\s+new\b/g) ?? []).length
-    const closed = (cmd.match(/agent-browser\b[^\n;|&]*\btab\s+close\b/g) ?? []).length
-    if (opened === 0 && closed === 0) return next(e)
-    const ran = await next(e)
-    if (ran?.deny === undefined && !ran?.isError) tabsOpen = Math.max(0, tabsOpen + opened - closed)
-    return ran
-  })
-
   // A harness role is a session, never an in-process agent (6.1.6). nizzy 2026-11-10: an Orca Thomas
   // ran `Agent(subagent_type: builder)`; the project's fork guard refused its arm(ticket) commit about
   // 20 minutes later, and the Builder's own /code-review completion was delivered to the dispatcher's
@@ -2073,64 +2078,6 @@ export const register: Register = on => {
     }
   })
 
-  // THE TWO GATES. Measured on the first two real dispatches after the FLOW line shipped: one
-  // Builder skipped tdd, the other skipped the built-in review, and neither named n/a. A note at
-  // merge made the skip visible; it did not make it impossible. So the skip is refused at the
-  // moment it becomes real — the first commit with content, and the arm — and the dispatcher's
-  // exemption is read from the brief, never from the Builder's own handback.
-  // COMMANDS A DISPATCHED PANE MUST NEVER RUN — the project's list, refused here (4.0.3).
-  // `.astraler/project/refused-in-dispatched-panes`: one regex per line, `#` comments, tested
-  // against the whole command text of every Bash call a Builder, Shaper or QA pane makes. The
-  // owner's resident pane is not a dispatched pane and keeps every command. Measured downstream:
-  // a Builder ran `make db-down` after its tests and stopped the machine-wide shared test
-  // Postgres (AST-115 guarded the cleanup path, not an agent mid-ticket); the only defence was
-  // a sentence in a brief, which the Builder generalised the wrong way.
-  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
-    if (!me || !root || me.role === 'resident') return next(e)
-    const plug = `${root}/.astraler/project/refused-in-dispatched-panes`
-    // A `# reason:` line directly above a pattern is the refusal's text instead of the default (a
-    // marker, so a project's existing comments keep their meaning): a project that lists its
-    // whole-suite test command (the station runs it) is not refusing something shared, and "the
-    // owner runs it" sent the Builder the wrong way (one downstream ask, 2026-10-22).
-    let reason = ''
-    for (const line of (await overlayFile($, plug)).split('\n').map(l => l.trim())) {
-      if (!line) { reason = ''; continue }
-      if (line.startsWith('#')) { reason = line.match(/^#+\s*reason:\s*(.+)$/i)?.[1] ?? ''; continue }
-      const pat = line, why = reason
-      reason = ''
-      let re: RegExp
-      try { re = new RegExp(pat, 'm') } catch { continue }
-      if (re.test(e.command)) {
-        await logRefusal($, root, me.key, 'refused-command', `${pat} :: ${e.command.slice(0, 120)}`)
-        return { deny: why
-          ? `astragentic-dispatch: this command matches "${pat}" in .astraler/project/refused-in-dispatched-panes — ${why}`
-          : `astragentic-dispatch: this command matches "${pat}" in .astraler/project/refused-in-dispatched-panes — a command the project refuses in a dispatched pane (it touches something shared beyond your worktree). Say in your handback what you wanted it for; the owner runs it from a resident pane if it is needed.` }
-      }
-    }
-    return next(e)
-  })
-
-  // INTEGRATION REVIEW BEFORE A DEPLOY (7.0.3). `.astraler/project/deploy-command-pattern`: one
-  // regex per line, `#` comments, the project's own deploy commands (a deploy is the project's: an
-  // ssh into its box, a pull, a compose up). A matching command is refused while the base the box
-  // pulls (the checkout's upstream, else HEAD) carries a merge after the last `arm(integration):`
-  // round on its first-parent line. nizzy, 2026-11-28: a 15-ticket release went merge → staging →
-  // prod with 9 merges since the last round; the ">10 merges is a STOP" count is advisory and no
-  // deploy step read it; 255 merges and 21 rounds in the two weeks before. No plug, no check.
-  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
-    if (!root) return next(e)
-    const pats = (await overlayFile($, `${root}/.astraler/project/deploy-command-pattern`)).split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#'))
-    const hit = pats.find(p => { try { return new RegExp(p, 'm').test(e.command) } catch { return false } })
-    if (!hit) return next(e)
-    const up = await run($, ['git', '-C', root, 'rev-parse', '--verify', '--quiet', '@{upstream}'])
-    const ref = up.code === 0 && up.out ? '@{upstream}' : 'HEAD'
-    const last = (await run($, ['git', '-C', root, 'log', ref, '--first-parent', '-E', '--grep=^arm\\((integration|slice)\\):', '--format=%H', '-n', '1'])).out.split('\n')[0]?.trim() ?? ''
-    const merges = (await run($, ['git', '-C', root, 'log', '--first-parent', '--merges', '--format=%h %s', '-n', '500', last ? `${last}..${ref}` : ref])).out.split('\n').filter(Boolean)
-    if (merges.length === 0) return next(e)
-    const since = last ? `since the last integration round (${last.slice(0, 9)})` : 'and no integration round is recorded on it'
-    return { deny: `astragentic-dispatch: this command matches "${hit}" in .astraler/project/deploy-command-pattern, and ${ref === 'HEAD' ? 'HEAD' : 'the pushed base'} carries ${merges.length} merge(s) ${since}: ${merges.slice(0, 5).join('; ')}${merges.length > 5 ? '; …' : ''}. Run the integration review over ${last ? last.slice(0, 9) : 'the base'}..${ref === 'HEAD' ? 'HEAD' : 'the base'}, fold what blocks, commit its \`arm(integration):\` marker on the base and push it, then deploy. If the owner decides to deploy without the review, commit \`arm(integration): skipped by the owner — <his words>\` instead: it is recorded in git, not checked.` }
-  })
-
   // A BACKGROUNDED RUN IS A WAIT THE PANE WILL BE WOKEN FROM (6.1.24). The engine re-invokes a
   // session when a background shell job ends (task-notification), as it does when an agent ends,
   // but the hold above counted agents only: one downstream project, 2026-11-24, three Builders
@@ -2144,28 +2091,6 @@ export const register: Register = on => {
     else if (e.tool === 'Monitor' && typeof r?.taskId === 'string' && !r.persistent && r.timeoutMs > 0) bgShells.set(r.taskId, String((e as any).description ?? 'monitor'))
     else if ((e.tool === 'TaskStop' || e.tool === 'KillShell') && !(res as any)?.deny) bgShells.delete(String((e as any).task_id ?? (e as any).shell_id ?? ''))
     return res
-  })
-
-  // THE WAITER RULE. Four Builders in a row, two of them with the brief saying the rule in so
-  // many words, waited on backgrounded work with a loop that cannot end: a name-keyed wait
-  // (`until ! pgrep -f <name>` matches its own shell's argv; `until ! ps | grep <name>` matches a
-  // sibling) or a body with no sleep (`do :; done` greps /dev/null at full CPU). Each parked the
-  // pane for ten minutes and was found by a person. The shape is refused; the deny carries the
-  // one-liner that works.
-  const brokenWait = (cmd: string): string | null => {
-    const c = cmd.replace(/\s+/g, ' ')
-    if (/\buntil\s+!\s*(pgrep|ps\b)/.test(c) || /\b(until|while)\b[^;]*\bps\b[^;]*\|\s*grep/.test(c)) return 'a wait keyed on a process NAME (pgrep -f / ps | grep) matches its own shell or a sibling and never ends'
-    if (/\b(until|while)\b[^\n]*?\bdo\s*(:|true)\s*;?\s*done/.test(c)) return 'a loop body with no sleep spins at full CPU'
-    if (/\b(until|while)\b[^\n]*?\bdo\b(?:(?!\bdone\b)(?!\bsleep\b)(?!\bwait\b)(?!\bread\b).)*\bdone\b/.test(c) && /\b(until|while)\s+!?\s*(kill\s+-0|grep|test|\[)/.test(c)) return 'a polling loop with no sleep spins at full CPU'
-    return null
-  }
-  const WAIT_FIX = 'Key the wait on the pid you launched: `cmd & pid=$!; while kill -0 $pid 2>/dev/null; do sleep 10; done; wait $pid`, or run it in the foreground with a timeout.'
-  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
-    if (!me || me.role === 'resident' || !root) return next(e)
-    const why = brokenWait(e.command)
-    if (!why) return next(e)
-    await logRefusal($, root, me.key, 'wait-gate', e.command.slice(0, 120))
-    return { deny: `astragentic-dispatch: refused — ${why}. ${WAIT_FIX}` }
   })
 
   on('tool.call', { tool: 'Skill' }, async ($, e: any, next) => {
@@ -2192,82 +2117,31 @@ export const register: Register = on => {
     }
   })
 
-  // -- one host per session (6.1.0) --------------------------------------------------------
-  // Owner rule, 2026-11-09: a session started in Orca follows Orca's dispatch and never runs
-  // 7.0.0 — THE PR REVIEWER'S VERDICT IS THE PANE'S RECORD, NOT THE PR'S TEXT. One GitHub login
-  // authors every PR (nizzy: 60 of the last 60) and GitHub refuses an author's Approve, so a
-  // verdict on the PR is a comment any pane could type; 4.0.2 measured forged `Pass:` lines doing
-  // exactly that. The record entry this pane writes when its `gh pr review` succeeds is the
-  // verdict the merge gate reads, bound to the head SHA the pane had checked out.
-  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
-    if (!root || me?.role !== 'pr-reviewer') return next(e)
-    const cmd = runnable(e.command)
-    if (!new RegExp(AT_COMMAND + String.raw`gh\s+pr\s+review\b`).test(cmd)) return next(e)
-    let body = e.command
-    const file = cmd.match(/--body-file[\s=]+(['"]?)([^\s'"]+)\1/)?.[2]
-    if (file) { const r = await run($, ['cat', file]); if (r.code === 0) body = r.out }
-    const verdict = body.match(/^[ \t]*Verdict:[ \t]*(approve|changes)\b/im)?.[1]?.toLowerCase()
-    const sha = body.match(/^[ \t]*Reviewed:[ \t]*([0-9a-f]{40})\b/im)?.[1]
-    const round = Number(body.match(/^[ \t]*Round:[ \t]*(\d+)/im)?.[1] ?? 0)
-    if (!verdict) return next(e)   // a plain comment on the PR, not a verdict
-    const pr = cmd.match(/\bgh\s+pr\s+review\s+(\d+)\b/)?.[1]
-    const ticket = me.key.startsWith('review:') ? me.key.slice('review:'.length) : null
-    const ticketEntry = ticket ? ((await readRecord($, root)) ?? {})[ticket] ?? {} : {}
-    // the cap the owner set: two rounds, a third when round 2 still blocks; the mod counts the
-    // verdicts it recorded since the Builder's brief, so a round is not a number the pane types
-    const rounds = Number(ticketEntry.review_round_count ?? 0)
-    if (!pr) return { deny: `astragentic-dispatch: name the PR: \`gh pr review <number> --comment --body-file <file>\`. This checkout is detached, and the verdict is checked on that PR after it posts.` }
-    if (rounds >= 3) {
-      await logRefusal($, root, me.key, 'review-rounds', `round ${rounds + 1} on PR ${pr}`)
-      return { deny: `astragentic-dispatch: ${rounds} review rounds are recorded on ${ticket} since its brief; a fourth is not yours. Post nothing; end your turn and tell Thomas, who takes it to the owner (pr-reviewer.md § How you work).` }
-    }
-    const head = (await run($, ['git', 'rev-parse', 'HEAD'])).out
-    if (!sha || sha !== head) {
-      await logRefusal($, root, me.key, 'review-verdict', `Reviewed: ${sha ?? '(none)'} vs HEAD ${head}`)
-      return { deny: `astragentic-dispatch: a verdict names the head you read: \`Reviewed: <full SHA>\` must be this checkout's HEAD (${head}); this one is ${sha ? sha.slice(0, 12) : 'missing'}. Check out the PR's head, read it, and post the verdict again (pr-reviewer.md § How you work).` }
-    }
-    const ran = await next(e)
-    if (ran.deny !== undefined || ran.isError) return ran
-    // Recorded only when the PR shows it: the record must not say approve for a review GitHub
-    // refused (a network error, an author's --approve, a closed PR)
-    const shown = await run($, ['gh', 'pr', 'view', pr, '--json', 'reviews', '--jq', '.reviews[].body'], 30_000)
-    if (shown.code !== 0 || !shown.out.includes(sha) || !new RegExp(`Verdict:[ \\t]*${verdict}`, 'i').test(shown.out)) return ran
-    const at = await $.clock.now()
-    const patch = { review_verdict: verdict, review_sha: sha, review_at: at, review_round: round || null, review_pr: Number(pr), review_round_count: rounds + 1 }
-    await patchRecord($, root, me.key, patch)
-    if (ticket) await patchRecord($, root, ticket, patch)
-    return ran
-  })
+  // -- consolidated Bash safety & role pipeline (9.0.0) --------------------------------------
+  // Replaces 7 separate Bash tool.call wrappers with one explicit priority order:
+  //   1. Self-close guard (8.1.0, any session)
+  //   2. Cross-host CLI guard (6.1.0, any session)
+  //   3. Dispatched-pane project refusal list (4.0.3)
+  //   4. Dispatched-pane broken wait loop guard
+  //   5. Deploy integration-review gate (7.0.3)
+  //   6. Dispatched-pane companion job & shared browser tab tracker (6.1.7 / 6.1.12)
+  //   7. PR Reviewer verdict gate & recorder (7.0.0)
+  const brokenWait = (cmd: string): string | null => {
+    const c = cmd.replace(/\s+/g, ' ')
+    if (/\buntil\s+!\s*(pgrep|ps\b)/.test(c) || /\b(until|while)\b[^;]*\bps\b[^;]*\|\s*grep/.test(c)) return 'a wait keyed on a process NAME (pgrep -f / ps | grep) matches its own shell or a sibling and never ends'
+    if (/\b(until|while)\b[^\n]*?\bdo\s*(:|true)\s*;?\s*done/.test(c)) return 'a loop body with no sleep spins at full CPU'
+    if (/\b(until|while)\b[^\n]*?\bdo\b(?:(?!\bdone\b)(?!\bsleep\b)(?!\bwait\b)(?!\bread\b).)*\bdone\b/.test(c) && /\b(until|while)\s+!?\s*(kill\s+-0|grep|test|\[)/.test(c)) return 'a polling loop with no sleep spins at full CPU'
+    return null
+  }
+  const WAIT_FIX = 'Key the wait on the pid you launched: `cmd & pid=$!; while kill -0 $pid 2>/dev/null; do sleep 10; done; wait $pid`, or run it in the foreground with a timeout.'
 
-  // `herdr`; one started in Herdr never runs `orca`. Both CLIs work from either pane, so the
-  // leak is real: Builders would appear in the other app. The match is the command position
-  // plus a subcommand, so a path or a doc named orca is not a command.
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
-    const host = await hostOf($)
-    if (!host) return next(e)
     const cmd = runnable(e.command)
-    const herdr = cmd.match(new RegExp(AT_COMMAND + String.raw`herdr\s+(agent|tab|pane|workspace|notification|command)\b`))
-    const orca = cmd.match(new RegExp(AT_COMMAND + String.raw`(?:\S*/)?orca\s+(terminal|orchestration|worktree|agent|repo|project)\b`))
-    if (host === 'orca' && herdr) {
-      return { deny: `astragentic-dispatch: this session runs in Orca (ORCA_PANE_KEY is set); \`herdr ${herdr[1]}\` would put the work in Herdr. Use the Orca rows of dispatch-ticket, or stop and tell the owner.` }
-    }
-    if (host === 'herdr' && orca) {
-      return { deny: `astragentic-dispatch: this session runs in Herdr (HERDR_ENV=1); \`orca ${orca[1]}\` would put the work in Orca. Use the Herdr rows of dispatch-ticket, or stop and tell the owner.` }
-    }
-    return next(e)
-  })
 
-  // -- self-close guard (8.1.0) --------------------------------------------------------------
-  // Measured downstream 2026-12-06: a dispatcher ran `git push origin main ...;
-  // orca terminal close --terminal <own handle>` using its own ORCA_TERMINAL_HANDLE, killing
-  // its own tab mid-cleanup. Inspect EVERY close match across chained commands (matchAll) for
-  // any session (root dispatcher or dispatched worker) and refuse closing its own handle/id.
-  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
-    const cmd = runnable(e.command)
+    // 1. Self-close guard (8.1.0): never let a session close its own Orca handle or Herdr tab/pane.
     const orcaCloseRe = new RegExp(AT_COMMAND + String.raw`(?:(?:do|then|else)\s+)*(?:\S*/)?orca\b[^\n;&|]*?\sterminal\s+close\b[^\n;&|]*?--terminal[\s=]+['"]?([A-Za-z0-9:_-]+)`, 'g')
     const herdrCloseRe = new RegExp(AT_COMMAND + String.raw`(?:(?:do|then|else)\s+)*(?:\S*/)?herdr\b[^\n;&|]*?\s(tab|pane)\s+close\s+(?:-[A-Za-z0-9-]+\s+)*['"]?([A-Za-z0-9:_-]+)`, 'g')
     const orcaMatches = [...cmd.matchAll(orcaCloseRe)]
-    const herdrMatches = [...cmd.matchAll(herdrCloseRe)]
     if (orcaMatches.length > 0) {
       const myOrca = (await $.env.get('ORCA_TERMINAL_HANDLE'))?.trim() || ''
       if (myOrca) {
@@ -2282,6 +2156,7 @@ export const register: Register = on => {
         }
       }
     }
+    const herdrMatches = [...cmd.matchAll(herdrCloseRe)]
     if (herdrMatches.length > 0) {
       const myHerdrTab = (await $.env.get('HERDR_TAB_ID'))?.trim() || ''
       const myHerdrPane = (await $.env.get('HERDR_PANE_ID'))?.trim() || ''
@@ -2301,7 +2176,117 @@ export const register: Register = on => {
         }
       }
     }
-    return next(e)
+
+    // 2. Cross-host CLI guard (6.1.0): an Orca session never calls herdr; a Herdr session never calls orca.
+    const host = await hostOf($)
+    if (host) {
+      const herdr = cmd.match(new RegExp(AT_COMMAND + String.raw`herdr\s+(agent|tab|pane|workspace|notification|command)\b`))
+      const orca = cmd.match(new RegExp(AT_COMMAND + String.raw`(?:\S*/)?orca\s+(terminal|orchestration|worktree|agent|repo|project)\b`))
+      if (host === 'orca' && herdr) {
+        return { deny: `astragentic-dispatch: this session runs in Orca (ORCA_PANE_KEY is set); \`herdr ${herdr[1]}\` would put the work in Herdr. Use the Orca rows of dispatch-ticket, or stop and tell the owner.` }
+      }
+      if (host === 'herdr' && orca) {
+        return { deny: `astragentic-dispatch: this session runs in Herdr (HERDR_ENV=1); \`orca ${orca[1]}\` would put the work in Orca. Use the Herdr rows of dispatch-ticket, or stop and tell the owner.` }
+      }
+    }
+
+    // 3. Dispatched-pane refused command patterns (4.0.3).
+    if (me && root && me.role !== 'resident') {
+      const plug = `${root}/.astraler/project/refused-in-dispatched-panes`
+      let reason = ''
+      for (const line of (await overlayFile($, plug)).split('\n').map(l => l.trim())) {
+        if (!line) { reason = ''; continue }
+        if (line.startsWith('#')) { reason = line.match(/^#+\s*reason:\s*(.+)$/i)?.[1] ?? ''; continue }
+        const pat = line, why = reason
+        reason = ''
+        let re: RegExp
+        try { re = new RegExp(pat, 'm') } catch { continue }
+        if (re.test(e.command)) {
+          await logRefusal($, root, me.key, 'refused-command', `${pat} :: ${e.command.slice(0, 120)}`)
+          return { deny: why
+            ? `astragentic-dispatch: this command matches "${pat}" in .astraler/project/refused-in-dispatched-panes — ${why}`
+            : `astragentic-dispatch: this command matches "${pat}" in .astraler/project/refused-in-dispatched-panes — a command the project refuses in a dispatched pane (it touches something shared beyond your worktree). Say in your handback what you wanted it for; the owner runs it from a resident pane if it is needed.` }
+        }
+      }
+
+      // 4. Dispatched-pane broken wait loop guard.
+      const waitWhy = brokenWait(e.command)
+      if (waitWhy) {
+        await logRefusal($, root, me.key, 'wait-gate', e.command.slice(0, 120))
+        return { deny: `astragentic-dispatch: refused — ${waitWhy}. ${WAIT_FIX}` }
+      }
+    }
+
+    // 5. Integration review before deploy (7.0.3).
+    if (root) {
+      const pats = (await overlayFile($, `${root}/.astraler/project/deploy-command-pattern`)).split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#'))
+      const hit = pats.find(p => { try { return new RegExp(p, 'm').test(e.command) } catch { return false } })
+      if (hit) {
+        const up = await run($, ['git', '-C', root, 'rev-parse', '--verify', '--quiet', '@{upstream}'])
+        const ref = up.code === 0 && up.out ? '@{upstream}' : 'HEAD'
+        const last = (await run($, ['git', '-C', root, 'log', ref, '--first-parent', '-E', '--grep=^arm\\((integration|slice)\\):', '--format=%H', '-n', '1'])).out.split('\n')[0]?.trim() ?? ''
+        const merges = (await run($, ['git', '-C', root, 'log', '--first-parent', '--merges', '--format=%h %s', '-n', '500', last ? `${last}..${ref}` : ref])).out.split('\n').filter(Boolean)
+        if (merges.length > 0) {
+          const since = last ? `since the last integration round (${last.slice(0, 9)})` : 'and no integration round is recorded on it'
+          return { deny: `astragentic-dispatch: this command matches "${hit}" in .astraler/project/deploy-command-pattern, and ${ref === 'HEAD' ? 'HEAD' : 'the pushed base'} carries ${merges.length} merge(s) ${since}: ${merges.slice(0, 5).join('; ')}${merges.length > 5 ? '; …' : ''}. Run the integration review over ${last ? last.slice(0, 9) : 'the base'}..${ref === 'HEAD' ? 'HEAD' : 'the base'}, fold what blocks, commit its \`arm(integration):\` marker on the base and push it, then deploy. If the owner decides to deploy without the review, commit \`arm(integration): skipped by the owner — <his words>\` instead: it is recorded in git, not checked.` }
+        }
+      }
+    }
+
+    // 6. Dispatched-pane companion job & shared browser tab tracking.
+    let opened = 0, closed = 0
+    if (me && me.role !== 'resident') {
+      if (/(?:codex-companion(?:\.mjs)?|\$\{?CC\}?)['"]?\s+(?:adversarial-review|review)\b[^\n]*--background\b/.test(cmd)) armJobOpen = true
+      else if (/(?:codex-companion(?:\.mjs)?|\$\{?CC\}?)['"]?\s+(?:result|cancel)\b/.test(cmd)) armJobOpen = false
+      opened = (cmd.match(/agent-browser\b[^\n;|&]*\btab\s+new\b/g) ?? []).length
+      closed = (cmd.match(/agent-browser\b[^\n;|&]*\btab\s+close\b/g) ?? []).length
+    }
+
+    // 7. PR Reviewer verdict validation & recording (7.0.0).
+    let prVerdictCtx: { pr: string; verdict: string; sha: string; round: number; rounds: number; ticket: string | null } | null = null
+    if (root && me?.role === 'pr-reviewer' && new RegExp(AT_COMMAND + String.raw`gh\s+pr\s+review\b`).test(cmd)) {
+      let body = e.command
+      const file = cmd.match(/--body-file[\s=]+(['"]?)([^\s'"]+)\1/)?.[2]
+      if (file) { const r = await run($, ['cat', file]); if (r.code === 0) body = r.out }
+      const verdict = body.match(/^[ \t]*Verdict:[ \t]*(approve|changes)\b/im)?.[1]?.toLowerCase()
+      const sha = body.match(/^[ \t]*Reviewed:[ \t]*([0-9a-f]{40})\b/im)?.[1]
+      const round = Number(body.match(/^[ \t]*Round:[ \t]*(\d+)/im)?.[1] ?? 0)
+      if (verdict) {
+        const pr = cmd.match(/\bgh\s+pr\s+review\s+(\d+)\b/)?.[1]
+        const ticket = me.key.startsWith('review:') ? me.key.slice('review:'.length) : null
+        const ticketEntry = ticket ? ((await readRecord($, root)) ?? {})[ticket] ?? {} : {}
+        const rounds = Number(ticketEntry.review_round_count ?? 0)
+        if (!pr) return { deny: `astragentic-dispatch: name the PR: \`gh pr review <number> --comment --body-file <file>\`. This checkout is detached, and the verdict is checked on that PR after it posts.` }
+        if (rounds >= 3) {
+          await logRefusal($, root, me.key, 'review-rounds', `round ${rounds + 1} on PR ${pr}`)
+          return { deny: `astragentic-dispatch: ${rounds} review rounds are recorded on ${ticket} since its brief; a fourth is not yours. Post nothing; end your turn and tell Thomas, who takes it to the owner (pr-reviewer.md § How you work).` }
+        }
+        const head = (await run($, ['git', 'rev-parse', 'HEAD'])).out
+        if (!sha || sha !== head) {
+          await logRefusal($, root, me.key, 'review-verdict', `Reviewed: ${sha ?? '(none)'} vs HEAD ${head}`)
+          return { deny: `astragentic-dispatch: a verdict names the head you read: \`Reviewed: <full SHA>\` must be this checkout's HEAD (${head}); this one is ${sha ? sha.slice(0, 12) : 'missing'}. Check out the PR's head, read it, and post the verdict again (pr-reviewer.md § How you work).` }
+        }
+        prVerdictCtx = { pr, verdict, sha, round, rounds, ticket }
+      }
+    }
+
+    if (opened === 0 && closed === 0 && !prVerdictCtx) return next(e)
+
+    const ran = await next(e)
+    if (ran?.deny === undefined && !ran?.isError) {
+      if (opened > 0 || closed > 0) tabsOpen = Math.max(0, tabsOpen + opened - closed)
+      if (prVerdictCtx && root && me) {
+        const { pr, verdict, sha, round, rounds, ticket } = prVerdictCtx
+        const shown = await run($, ['gh', 'pr', 'view', pr, '--json', 'reviews', '--jq', '.reviews[].body'], 30_000)
+        if (shown.code === 0 && shown.out.includes(sha) && new RegExp(`Verdict:[ \\t]*${verdict}`, 'i').test(shown.out)) {
+          const at = await $.clock.now()
+          const patch = { review_verdict: verdict, review_sha: sha, review_at: at, review_round: round || null, review_pr: Number(pr), review_round_count: rounds + 1 }
+          await patchRecord($, root, me.key, patch)
+          if (ticket) await patchRecord($, root, ticket, patch)
+        }
+      }
+    }
+    return ran
   })
 
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
@@ -2492,7 +2477,9 @@ export const register: Register = on => {
         }
       }
       const ran = await next(e)
-      if (hit && ran.deny === undefined && !ran.isError && !(await exists($, target))) {
+      // 9.0.0: the worktree's absence decides, not the call's exit code: a removal chained before a
+      // command that exits 1 left the entry counted as a live Builder (one downstream ticket, 2026-12-06)
+      if (hit && ran.deny === undefined && !(await exists($, target))) {
         const [key, entry] = hit
         // The release reaps the agent rooted in the worktree, and herdr closes a tab whose last
         // pane exited, so the tab is usually gone before anyone closes it (measured). Ask herdr.

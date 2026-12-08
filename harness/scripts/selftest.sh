@@ -220,21 +220,29 @@ printf '%s' '{"source":"startup","session_id":"sess-ba-1","agent_type":"ba"}' \
   || bad "role marker" "hook-tracker-status did not write $TMP/astragentic-role-sess-ba-1"
 guard_role deny  '{"session_id":"sess-ba-1"}' 'git merge builder/AB-1'
 guard_role allow '{"session_id":"sess-none"}' 'git merge builder/AB-1'   # no marker, no agent_type: not a BA pane
-# 7.0.6: the role overlay rides SessionStart, not the mod's prompt.compose (skipped on Team
-# accounts: nizzy, 23 sessions after 7.0.5). Thomas by default, the lane's role from
-# ASTRA_DISPATCH or from the record by session id, nothing on resume; registered in settings.
-OV="$TMP/overlay-repo"; mkdir -p "$OV/.astraler/project/overlays" "$OV/.astraler/state"; git -C "$OV" init -q
+# 7.0.6 + 9.0.0: the role overlay AND dynamic lane state ride SessionStart, not only the mod's
+# prompt.compose (skipped on Team accounts: nizzy, 23 sessions after 7.0.5). Thomas by default,
+# the lane's role from ASTRA_DISPATCH or from the record by session id, nothing on resume;
+# dynamic notices emit even when no static overlay file exists; registered in settings.
+OV="$TMP/overlay-repo"; mkdir -p "$OV/.astraler/project/overlays" "$OV/.astraler/state" "$OV/.agents"; git -C "$OV" init -q
 printf 'CANARY-THOMAS\n' > "$OV/.astraler/project/overlays/thomas.md"
 printf 'CANARY-QA\n' > "$OV/.astraler/project/overlays/qa.md"
 printf 'CANARY-BUILDER\n' > "$OV/.astraler/project/overlays/builder.md"
-printf '{"AB-1":{"role":"builder","session_id":"sess-res-1"}}' > "$OV/.astraler/state/dispatch-record.json"
+printf 'pr\n' > "$OV/.astraler/project/review-gate"
+printf '## Cross-vendor arm\n\n| Scope | Arm | Claude lens |\n|---|---|---|\n| ticket | no | no |\n' > "$OV/.agents/orchestrator.md"
+printf '{"AB-1":{"role":"builder","session_id":"sess-res-1","kind":"quick","review_gate":"pr","pane_id":"p1","dispatcher":"sess-th","dispatcher_name":"thomas-main"}}' > "$OV/.astraler/state/dispatch-record.json"
 ovr() { (cd "$OV" && printf '%s' "$1" | env -u ASTRA_DISPATCH CLAUDE_PROJECT_DIR="$OV" ${2:+ASTRA_DISPATCH="$2"} python3 "$S/hook-role-overlay.py" 2>/dev/null); }
 o1="$(ovr '{"source":"startup","session_id":"s1"}')"; o2="$(ovr '{"source":"startup","session_id":"s2"}' 'qa:AB-1')"
 o3="$(ovr '{"source":"compact","session_id":"sess-res-1"}')"; o4="$(ovr '{"source":"resume","session_id":"s1"}')"
-if says "$o1" CANARY-THOMAS && says "$o1" additionalContext && says "$o2" CANARY-QA && ! says "$o2" CANARY-THOMAS \
-   && says "$o3" CANARY-BUILDER && [ -z "$o4" ] && { [ "$LAYOUT" = project ] && grep -q hook-role-overlay.py "$ROOT/.claude/settings.json" || grep -q hook-role-overlay.py "$ROOT/harness/.claude/settings.json"; }; then
-  ok "hook-role-overlay hands thomas/qa/builder their overlay at startup and compact, not on resume, and settings registers it (7.0.6)"
-else bad "role overlay" "thomas=[$o1] qa=[$o2] builder=[$o3] resume=[$o4]"; fi
+rm -f "$OV/.astraler/project/overlays/builder.md"
+o5="$(ovr '{"source":"startup","session_id":"sess-res-1"}' 'ticket:AB-1')"
+if says "$o1" CANARY-THOMAS && says "$o1" 'REVIEW GATE: pr' && says "$o1" 'QUICK LANES: AB-1' \
+   && says "$o2" CANARY-QA && ! says "$o2" CANARY-THOMAS \
+   && says "$o3" CANARY-BUILDER && says "$o3" 'REVIEW: pr' && says "$o3" 'KIND: quick' && says "$o3" 'ARM: off' && says "$o3" 'CLAUDE LENS: off' && says "$o3" 'thomas-main (sess-th)' \
+   && [ -z "$o4" ] && says "$o5" 'REVIEW: pr' && ! says "$o5" CANARY-BUILDER \
+   && { [ "$LAYOUT" = project ] && grep -q hook-role-overlay.py "$ROOT/.claude/settings.json" || grep -q hook-role-overlay.py "$ROOT/harness/.claude/settings.json"; }; then
+  ok "hook-role-overlay hands thomas/qa/builder their static overlay + dynamic lane state (Team-safe) at startup/compact, even without an overlay file, not on resume (7.0.6 + 9.0.0)"
+else bad "role overlay" "thomas=[$o1] qa=[$o2] builder=[$o3] resume=[$o4] dynonly=[$o5]"; fi
 # planted: a guard with the role gate removed lets the BA commit
 sed 's/if role in READ_ONLY_ROLES:/if False:/' "$S/hook-git-guard.py" > "$TMP/guard-no-role.py"
 guard_role allow '{"agent_type":"ba"}' 'git commit -m "tidy"' "$TMP/guard-no-role.py"
@@ -623,84 +631,15 @@ fi
 # re-ran the four-agent pass for folds of this size).
 # ---------------------------------------------------------------------------------------------
 # ---------------------------------------------------------------------------------------------
-# hook-test-run.py — PostToolUse(Bash) records a test command's exit status, one file per git
-# toplevel; a non-test command is not recorded; the project's test-command-pattern widens it.
+# 9.0.0: hook-test-run.py retired (8.0.0 removed the RED-first commit gate; nothing read its log).
+# Verify settings.json no longer spawns hook-test-run.py on every Bash tool call.
 # ---------------------------------------------------------------------------------------------
-echo "hook-test-run — a test run's status is recorded, a non-test command is not (4.5.2)"
-RT="$TMP/testrun"; mkdir -p "$RT/.astraler/project"; ( cd "$RT" && git init -q . ) >/dev/null 2>&1
-RTLOG="/tmp/harness-test-runs/$(printf '%s' "$(cd "$RT" && pwd -P)" | sed -E 's/[^A-Za-z0-9]+/_/g; s/^_+//; s/_+$//').log"; rm -f "$RTLOG"
-printf '{"tool_input":{"command":"go test ./internal/..."},"tool_response":{"stdout":"FAIL","status":2},"cwd":"%s"}' "$RT" | python3 "$S/hook-test-run.py"
-printf '{"tool_input":{"command":"ls -la"},"tool_response":{"status":0},"cwd":"%s"}' "$RT" | python3 "$S/hook-test-run.py"
-printf '{"tool_input":{"command":"pnpm test"},"tool_response":{"stdout":"Exit code 1\\nfailed","stderr":""},"cwd":"%s"}' "$RT" | python3 "$S/hook-test-run.py"
-printf 'make check\n' > "$RT/.astraler/project/test-command-pattern"
-printf '{"tool_input":{"command":"make check"},"tool_response":{"status":0},"cwd":"%s"}' "$RT" | python3 "$S/hook-test-run.py"
-if [ -f "$RTLOG" ] && [ "$(wc -l < "$RTLOG" | tr -d ' ')" = "3" ] \
-   && [ "$(cut -f2 "$RTLOG" | tr '\n' ',')" = "2,1,0," ]; then
-  ok "three runs recorded with status 2 (field), 1 (parsed from 'Exit code 1'), 0 (project pattern); ls not recorded"
+echo "hook-test-run retired — no PostToolUse Bash recorder in settings.json (9.0.0)"
+if [ ! -e "$S/hook-test-run.py" ] && ! grep -q "hook-test-run.py" "$SJ"; then
+  ok "hook-test-run.py is retired and absent from settings.json (9.0.0)"
 else
-  bad "hook-test-run log" "$(cat "$RTLOG" 2>/dev/null || echo 'no log')"
+  bad "hook-test-run retired" "script exists or still referenced in $SJ"
 fi
-rm -f "$RTLOG"
-# 4.5.3 — a test followed by `;`, `|` or a newline reports the other command's code: logged
-# `masked`, and the hook tells the pane (one downstream ticket, 2026-10-26: a real RED read 0
-# from the trailing grep, two refusals, five turns re-running). `&&` and redirections keep it.
-rm -f "$RT/.astraler/project/test-command-pattern"
-MASKED_OUT="$(printf '{"tool_input":{"command":"go test ./... > log 2>&1; echo EXIT=$?; grep -n FAIL log"},"tool_response":{"status":0},"cwd":"%s"}' "$RT" | python3 "$S/hook-test-run.py")"
-PIPED_OUT="$(printf '{"tool_input":{"command":"pnpm test | tail -5"},"tool_response":{"status":0},"cwd":"%s"}' "$RT" | python3 "$S/hook-test-run.py")"
-KEPT_OUT="$(printf '{"tool_input":{"command":"cd apps && go test ./... > log 2>&1"},"tool_response":{"status":2},"cwd":"%s"}' "$RT" | python3 "$S/hook-test-run.py")"
-printf '{"tool_input":{"command":"go test ./... -run '"'"'TestA|TestB'"'"'"},"tool_response":{"status":2},"cwd":"%s"}' "$RT" | python3 "$S/hook-test-run.py"
-printf '{"tool_input":{"command":"pnpm test\\n"},"tool_response":{"status":1},"cwd":"%s"}' "$RT" | python3 "$S/hook-test-run.py"
-# 6.1.13 — `; echo <label>=$?` right after the test prints the test's own code: logged as that
-# code with no notice (nizzy 2026-11-13: 17 masked notices on `cmd > file; echo rc=$?`); the
-# same command with no code on stdout stays masked (the first case above)
-ECHOED_OUT="$(printf '{"tool_input":{"command":"go test ./... > log 2>&1; echo rc=$?; grep -n FAIL log"},"tool_response":{"status":0,"stdout":"rc=1\\nlog:3: FAIL"},"cwd":"%s"}' "$RT" | python3 "$S/hook-test-run.py")"
-[ "$(tail -1 "$RTLOG" | cut -f2)" = "1" ] && [ -z "$ECHOED_OUT" ] \
-  && ok "a test followed by echo <label>=\$? is logged with the code it printed, and the pane gets no masked notice (6.1.13)" \
-  || bad "hook-test-run echoed code" "log: $(tail -1 "$RTLOG" 2>/dev/null) | out: $ECHOED_OUT"
-sed -i.bak '$d' "$RTLOG" && rm -f "$RTLOG.bak"
-if [ "$(cut -f2 "$RTLOG" 2>/dev/null | tr '\n' ',')" = "masked,masked,2,2,1," ] \
-   && says "$MASKED_OUT" '"additionalContext"' && says "$MASKED_OUT" 'run the test command alone' && says "$PIPED_OUT" 'masked' && [ -z "$KEPT_OUT" ]; then
-  ok "a test followed by ; or | is logged masked and the pane is told; && , redirections, a quoted | and a trailing newline keep the code (4.5.3)"
-else
-  bad "hook-test-run masked" "log: $(cat "$RTLOG" 2>/dev/null || echo 'no log') | masked: $MASKED_OUT | kept: $KEPT_OUT"
-fi
-rm -f "$RTLOG"
-# Row 33 (nizzy 2026-11-26..27): a commit message or a quoted prompt that MENTIONS a test runner
-# is not a run: 76 such Builder commands matched in two days, 75 of them drew a masked notice (12%
-# of all masked notices). A heredoc a shell reads, a bash -c string, and a run after a heredoc count.
-for c in 'git commit -m \"$(cat <<'"'"'EOF'"'"'\nT-1: go test ./... passes\nEOF\n)\"' \
-         "herdr agent prompt b 'run go test ./x and report'" "git commit -m 'run pnpm test first'"; do
-  printf '{"tool_input":{"command":"%s"},"tool_response":{"status":1},"cwd":"%s"}' "$c" "$RT" | python3 "$S/hook-test-run.py"
-done
-printf '{"tool_input":{"command":"cat > x <<'"'"'EOF'"'"'\\ndata\\nEOF\\ngo test ./y"},"tool_response":{"status":1},"cwd":"%s"}' "$RT" | python3 "$S/hook-test-run.py"
-printf '{"tool_input":{"command":"bash <<'"'"'EOF'"'"'\\ngo test ./z\\nEOF"},"tool_response":{"status":1},"cwd":"%s"}' "$RT" | python3 "$S/hook-test-run.py"
-if [ "$(cut -f3 "$RTLOG" 2>/dev/null | grep -c 'go test ./[yz]')" = "2" ] && [ "$(wc -l < "$RTLOG" | tr -d ' ')" = "2" ]; then
-  ok "a commit message (heredoc or quoted) and a quoted prompt that name a test runner are not runs; a run after a heredoc and a heredoc fed to bash are (row 33)"
-else
-  bad "hook-test-run data text" "log: $(cat "$RTLOG" 2>/dev/null || echo 'no log')"
-fi
-rm -f "$RTLOG"
-# 4.5.3 — PostToolUse fires only on success: a failing Bash call goes to PostToolUseFailure,
-# whose payload carries `error` ("Exit code N"), and 4.5.2 registered only the first, so no red
-# run was ever logged (one downstream project, 2026-10-26: every honest Builder refused at its
-# first content commit). A background launch has no code yet: `background`, never 0.
-FAIL_OUT="$(printf '{"hook_event_name":"PostToolUseFailure","tool_name":"Bash","tool_input":{"command":"go test ./does-not-exist/..."},"error":"Exit code 1\\nno Go files","cwd":"%s"}' "$RT" | python3 "$S/hook-test-run.py")"
-printf '{"hook_event_name":"PostToolUseFailure","tool_name":"Bash","tool_input":{"command":"pytest -x"},"error":"killed","cwd":"%s"}' "$RT" | python3 "$S/hook-test-run.py"
-BG_OUT="$(printf '{"hook_event_name":"PostToolUse","tool_input":{"command":"go test ./...","run_in_background":true},"tool_response":{"stdout":"","code":0,"backgroundTaskId":"b1"},"cwd":"%s"}' "$RT" | python3 "$S/hook-test-run.py")"
-if [ "$(cut -f2 "$RTLOG" 2>/dev/null | tr '\n' ',')" = "1,1,background," ] && [ -z "$FAIL_OUT" ] && says "$BG_OUT" 'logged as `background`' \
-   && python3 - "$SJ" <<'PY' 2>/dev/null
-import json, sys
-d = json.load(open(sys.argv[1]))["hooks"]
-f = [h["command"] for m in d.get("PostToolUseFailure", []) if m.get("matcher") == "Bash" for h in m["hooks"]]
-p = [h["command"] for m in d.get("PostToolUse", []) if m.get("matcher") == "Bash" for h in m["hooks"]]
-sys.exit(0 if f and f == p and "hook-test-run.py" in f[0] else 1)
-PY
-then
-  ok "a failing Bash call is logged from PostToolUseFailure (Exit code N, else 1), a background launch as background, and settings.json registers the recorder on both events (4.5.3)"
-else
-  bad "hook-test-run failure event" "log: $(cat "$RTLOG" 2>/dev/null || echo 'no log') | fail: $FAIL_OUT | bg: $BG_OUT | settings: $(python3 -c 'import json,sys;print(list(json.load(open(sys.argv[1]))["hooks"]))' "$SJ")"
-fi
-rm -f "$RTLOG"
 
 echo "marker gate — fold allowance (4.5.0)"
 R5="$TMP/fold"; mkdir -p "$R5"
@@ -2354,14 +2293,20 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
     // one whose terminal shows connected: false (closed) goes with the worktree
     const gitw = (...a) => require('child_process').spawnSync('git', a, { cwd: root, encoding: 'utf8' })
     const wtOf = n => { const p = path.join(root, n); gitw('worktree', 'add', '-q', '--detach', p, 'HEAD'); fs.writeFileSync(path.join(p, 'dirty.txt'), 'x'); return fs.realpathSync(p) }
-    const wtLive = wtOf('wt-live'), wtDead = wtOf('wt-dead')
+    const wtLive = wtOf('wt-live'), wtDead = wtOf('wt-dead'), wtErr = wtOf('wt-err')
     fs.writeFileSync(recPath, JSON.stringify({
       'AB-2': { role: 'builder', host: 'orca', pane_id: 't2:l2', tab_id: 't2', terminal: 'term_orphan_live', worktree: wtLive, last_brief_received_at: 1, last_turn_end_at: 2 },
       'AB-3': { role: 'builder', host: 'orca', pane_id: 't3:l3', tab_id: 't3', terminal: 'term_dead', worktree: wtDead, last_brief_received_at: 1, last_turn_end_at: 2 },
+      'AB-4': { role: 'builder', host: 'orca', pane_id: 't4:l4', tab_id: 't4', terminal: 'term_dead', worktree: wtErr, last_brief_received_at: 1, last_turn_end_at: 2 },
     }))
     const rmWt = async p => fire('tool.call', { tool: 'Bash', command: `git worktree remove ${p}` }, async () => { gitw('worktree', 'remove', '--force', p); return {} })
     await rmWt(wtLive); await rmWt(wtDead)
+    // 9.0.0 — the removal succeeded and a later command in the same call exited 1 (one downstream
+    // ticket, 2026-12-06: `… && git worktree remove <p> && git branch -d … ; echo …` → Exit code 1);
+    // the entry stayed and counted as a live Builder until it was deleted by hand
+    await fire('tool.call', { tool: 'Bash', command: `git worktree remove ${wtErr} && git branch -d gone` }, async () => { gitw('worktree', 'remove', '--force', wtErr); return { isError: true } })
     const afterRm = JSON.parse(fs.readFileSync(recPath, 'utf8'))
+    const removedThenErrReaped = !('AB-4' in afterRm)
     const orphanLiveKept = typeof afterRm['AB-2']?.worktree_removed_at === 'number'
     const disconnectedReaped = !('AB-3' in afterRm)
     // the session that opens a gate pane claims its entry, so only its poll rings the pane's
@@ -2435,7 +2380,7 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
       return `${r?.deny ? 'deny' : 'pass'}:${ran ? 'ran' : 'held'}`
     })()
     selfOrca = undefined
-    console.log(JSON.stringify({ closeSubst, closeBacktick, closeLiteral, closeLiteralReaped, orphanLiveKept, disconnectedReaped, createClaim, claimLoop, claimLoopNoEntry, bareKey, paneHome, paneHomeNoClaim, restartBell, goneMidTurn, selfCloseOrcaChained, selfCloseOrcaWorker }))
+    console.log(JSON.stringify({ closeSubst, closeBacktick, closeLiteral, closeLiteralReaped, orphanLiveKept, disconnectedReaped, removedThenErrReaped, createClaim, claimLoop, claimLoopNoEntry, bareKey, paneHome, paneHomeNoClaim, restartBell, goneMidTurn, selfCloseOrcaChained, selfCloseOrcaWorker }))
     return
   }
   if (isPane) {
@@ -3093,6 +3038,9 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
   // (1b) 5.0.0 — a UI brief (FLOW names astra-ui) without the ticket's three sections is not sent;
   // with them it goes; a brief whose FLOW has no astra-ui is not asked for them
   const briefUiNoSections = await sendBrief('/astra-implement-with-tdd AB-9\nQA: none — no surface\nFLOW: 1 Skill(astra-ui) [UI ticket] → 2 Skill(astra-review)\n## Glance\n- **Orders:** the seller must see the overdue row first.\nAcceptance criteria: …')
+  // 9.0.0 — FLOW names astra-ui and the brief also says UX: n/a: the n/a won and the ui pass was
+  // exempted in silence (one downstream ticket, 2026-12-07; 1 of 266 FLOW-ui briefs). Refused, not resolved.
+  const briefUiUxNa = await sendBrief('/astra-implement-with-tdd AB-9\nQA: none — no surface\nUX: n/a — no new screen\nFLOW: 1 Skill(skill: "astra-ui") → 2 Skill(astra-review)\n## Glance\n- **Orders:** x\n## States\n- empty: y\n## Criteria\n1. z')
   const uiTail = '\n## Glance\n- **Orders:** the seller must see the overdue row first.\n## States\n- empty: a line saying no orders\n## Criteria\n1. **Overdue first** (FR-1)'
   // (1d) 5.1.0 — a UI brief goes only to a project that declared its design standard: a committed
   // design spine and an anti-slop skill that resolves, named on the FLOW line before astra-ui
@@ -3255,7 +3203,7 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
   const deployNewMerge = r2d?.deny && /1 merge\(s\) since the last integration round/.test(String(r2d.deny)) && /Merge deploy-side two/.test(String(r2d.deny)) ? 'deny:named' : 'wrong'
   fs.unlinkSync(deployPlug); gd('branch', '-q', '-D', 'deploy-side')
   const deployGate = [deployNoPlug, deployNoRound, deployAfterRound, deployOther, deployNewMerge].join(',')
-  console.log(JSON.stringify({ deployGate, owedWhen, agentBuilder, agentPlugin, agentExplore, agentDev, agentPr, orcaInHerdr, orcaDocInHerdr, deadRow, deadBell, launchDoubled, launchPlain, kind, shaper, afterSend, afterAck, afterRetire, stubBells, stubLeft, deadTurnBellHeld, deadTurnBellRerung, deadTurnNoDouble, staleBells, staleRow, ownerBells, herdrClaim, subagentHeld, heldCleared, latestChip, mergeGap, mergeFull, mergeUi, mergeEmpty, mergeTddByBranch, mergeTddNoTest, prGate, prGhFallback, armOffDispatcher, armOffIntegration, mergeByShaLiveGapped, mergeByShaLiveFull, elsewhere, briefNoQa, briefQaPlan, briefUiNoSections, briefUiStd, briefUiSections, briefNoUi, briefUpgrade, briefAdvisor, closeRefusal, selfCloseHerdr, roleWritten, briefOverTarget, briefUnderTarget, briefToRegistered, log }))
+  console.log(JSON.stringify({ deployGate, owedWhen, agentBuilder, agentPlugin, agentExplore, agentDev, agentPr, orcaInHerdr, orcaDocInHerdr, deadRow, deadBell, launchDoubled, launchPlain, kind, shaper, afterSend, afterAck, afterRetire, stubBells, stubLeft, deadTurnBellHeld, deadTurnBellRerung, deadTurnNoDouble, staleBells, staleRow, ownerBells, herdrClaim, subagentHeld, heldCleared, latestChip, mergeGap, mergeFull, mergeUi, mergeEmpty, mergeTddByBranch, mergeTddNoTest, prGate, prGhFallback, armOffDispatcher, armOffIntegration, mergeByShaLiveGapped, mergeByShaLiveFull, elsewhere, briefNoQa, briefQaPlan, briefUiNoSections, briefUiUxNa, briefUiStd, briefUiSections, briefNoUi, briefUpgrade, briefAdvisor, closeRefusal, selfCloseHerdr, roleWritten, briefOverTarget, briefUnderTarget, briefToRegistered, log }))
 })().catch(e => { console.error(e); process.exit(2) })
 DRVEOS
   mod_drive() {  # $1 mod dir → prints {afterSend, afterAck, afterRetire}
@@ -3309,7 +3257,7 @@ DRVEOS
     bad "mod self-close guard (Herdr, 8.1.0)" "$(printf '%s' "$out" | grep -o '"selfCloseHerdr":{[^}]*}')"
   fi
   # 4.1.0 — the four gates no field data had seen fire, each shown firing on its planted defect
-  if says "$out" '"briefNoQa":"refused:' && says "$out" 'no \"QA:' && says "$out" '"briefUiNoSections":"refused:' && says "$out" 'FLOW names astra-ui' && says "$out" '"briefUiNoSpine":"refused:' && says "$out" 'declares no design spine' && says "$out" '"briefUiSpineUncommitted":"refused:' && says "$out" 'not committed on the base' && says "$out" '"briefUiNoSlopPlug":"refused:' && says "$out" 'declares no anti-slop skill' && says "$out" '"briefUiSlopUnresolved":"refused:' && says "$out" 'none resolves to a SKILL.md' && says "$out" '"briefUiSlopNotInFlow":"refused:' && says "$out" 'not the project' && says "$out" '"uiStampWritten":"x-anti-slop"' && says "$out" '"briefUiHomeSymlink":"sent"' && says "$out" '"briefUiSections":"sent"' && says "$out" '"briefNoUi":"sent"' && says "$out" '"briefUpgrade":"refused:' && says "$out" '"briefAdvisor":"refused:' && says "$out" '"closeRefusal":"deny:held"' && says "$out" '"roleWritten":true' && says "$out" '"briefOverTarget":"refused:' && says "$out" '"briefUnderTarget":"sent"' && says "$out" '"briefToRegistered":"sent"' && says "$out" '"deployGate":"pass:ran,deny:held,pass:ran,pass:ran,deny:named"'; then
+  if says "$out" '"briefNoQa":"refused:' && says "$out" 'no \"QA:' && says "$out" '"briefUiNoSections":"refused:' && says "$out" '"briefUiUxNa":"refused:' && says "$out" 'UX: n/a exempts it' && says "$out" 'FLOW names astra-ui' && says "$out" '"briefUiNoSpine":"refused:' && says "$out" 'declares no design spine' && says "$out" '"briefUiSpineUncommitted":"refused:' && says "$out" 'not committed on the base' && says "$out" '"briefUiNoSlopPlug":"refused:' && says "$out" 'declares no anti-slop skill' && says "$out" '"briefUiSlopUnresolved":"refused:' && says "$out" 'none resolves to a SKILL.md' && says "$out" '"briefUiSlopNotInFlow":"refused:' && says "$out" 'not the project' && says "$out" '"uiStampWritten":"x-anti-slop"' && says "$out" '"briefUiHomeSymlink":"sent"' && says "$out" '"briefUiSections":"sent"' && says "$out" '"briefNoUi":"sent"' && says "$out" '"briefUpgrade":"refused:' && says "$out" '"briefAdvisor":"refused:' && says "$out" '"closeRefusal":"deny:held"' && says "$out" '"roleWritten":true' && says "$out" '"briefOverTarget":"refused:' && says "$out" '"briefUnderTarget":"sent"' && says "$out" '"briefToRegistered":"sent"' && says "$out" '"deployGate":"pass:ran,deny:held,pass:ran,pass:ran,deny:named"'; then
     ok "brief refused without a QA line, during a half-applied upgrade, without an Advisor column, and at builder-target; a UI brief refused on a project with no design spine, an uncommitted spine path, no anti-slop plug, an anti-slop name with no SKILL.md, or a FLOW that skips it (5.1.0), sent with all five and the admitted names stamped on the record, sent with the skill reachable only through a ~/.claude/skills symlink; a mid-turn pane's close is refused; a delivered brief writes the role on the record"
   else
     bad "mod merge gate" "$out"
@@ -3458,7 +3406,7 @@ EOS
     bad "mod orca pane" "$out"
   fi
   out="$(mod_drive "$MOD" orcadisp)"
-  if says "$out" '"closeSubst":"deny:held:literal","closeBacktick":"deny:held:literal","closeLiteral":"pass:ran:-","closeLiteralReaped":true,"orphanLiveKept":true,"disconnectedReaped":true,"createClaim":"true,true,true","claimLoop":"deny:held","claimLoopNoEntry":true,"bareKey":"deny:held,deny:held,pass:ran","paneHome":"deny:held,deny:held,deny:held,pass:ran","paneHomeNoClaim":true,"restartBell":"1:true:true","goneMidTurn":"pass,deny,pass:removed,deny:kept","selfCloseOrcaChained":"deny:held:self","selfCloseOrcaWorker":"pass:ran"'; then
+  if says "$out" '"closeSubst":"deny:held:literal","closeBacktick":"deny:held:literal","closeLiteral":"pass:ran:-","closeLiteralReaped":true,"orphanLiveKept":true,"disconnectedReaped":true,"removedThenErrReaped":true,"createClaim":"true,true,true","claimLoop":"deny:held","claimLoopNoEntry":true,"bareKey":"deny:held,deny:held,pass:ran","paneHome":"deny:held,deny:held,deny:held,pass:ran","paneHomeNoClaim":true,"restartBell":"1:true:true","goneMidTurn":"pass,deny,pass:removed,deny:kept","selfCloseOrcaChained":"deny:held:self","selfCloseOrcaWorker":"pass:ran"'; then
     ok "orca dispatcher (6.1.1 / 8.1.0): a terminal close with a substituted --terminal is refused and told to pass the literal handle; a literal close on an entry whose worktree is gone removes the entry; at git worktree remove an orphaned-but-connected terminal keeps its entry and a disconnected one goes; the session that creates a pane claims its entry as dispatcher; a create or a worktree activate that names a ticket checkout is refused and claims nothing, the base form runs (6.1.12); a pending turn end whose dispatcher socket is gone (both restarted, 6.1.9) rings once here and the entry stays; a mid-turn entry whose terminal shows connected: false is closed and its worktree removed, a connected one is refused; closing this session's own ORCA_TERMINAL_HANDLE (including in a chained command) is refused while closing a worker's handle is allowed (8.1.0)"
   else
     bad "mod orca close" "$out"

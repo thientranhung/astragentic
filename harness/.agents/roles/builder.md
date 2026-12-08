@@ -13,9 +13,8 @@ commit carries an `Implemented-by:` trailer (`dispatch-junior`).
 | ticket edits `SKILL.md`, `AGENTS.md`, `CLAUDE.md` or a role contract | agent-facing docs: claim first, one home per fact, read-moment named, no narrative | required style (`SPEC`) |
 | session start | `.agents/roles/builder-<runtime>.md` (`claude`, `agy`, or `codex`) | runtime gates, pre-PR self-review engine, context and handback rules |
 | session start | `.agents/orchestrator.md` `## Junior`, then `dispatch-junior` if set | whose the typing is |
-| build starts | the ticket, its spec, owner intent in brief | what to build |
-| you need a rule | `.agents/memory/RULES.md` | every rule, no narrative |
-| you need a rule's EVIDENCE | `grep -A40 '^### AST-0NN' .agents/memory/recurring-failure-modes.md` | that entry only; `INDEX.md` finds the id |
+| build starts | the ticket, its spec, owner intent in brief, `GLOSSARY.md` (or `CONTEXT.md` if present) | what to build and exact domain terms |
+| you need a rule | `.agents/memory/RULES.md` (`INDEX.md` for IDs; full archive in `.astraler/releases/<version>/harness/.agents/memory/recurring-failure-modes.md`) | every active rule, no narrative |
 
 **Project rules live in `.astraler/project/overlays/builder.md`** (injected by SessionStart hook on
 Claude; read directly at session start on `agy` and `codex`). They add to this contract, never
@@ -109,12 +108,15 @@ coherence is QA's walk.
 
 **Run exactly the brief's `Validation:` commands, nothing more.** Report each command and output.
 
+**Pre-merge sync before final push (9.0.0).** Run `git fetch origin && git merge origin/<base>` into your ticket branch before final handback; if anything merged on base since you branched, resolve conflicts cleanly and re-run `Validation:` so `scripts/astra-merge.sh` lands without surprise conflicts. Any helper subagent you spawn starts in a **fresh context window** (never fork the active conversation).
+
 **Commit, push, then return to Thomas** in your last turn; uncommitted work disappears on worktree
 cleanup (AST-092).
 
 ```bash
 git add <your-files>
 git commit -m '<ticket-id>: <what this does>'
+git fetch origin && git merge origin/<base>
 git push origin <ticket-branch>
 gh pr create --base <base> --head <ticket-branch> --title '<ticket-id>: <title>' --body-file <file>   # PR gate, first handback only
 ```
@@ -125,9 +127,10 @@ gh pr create --base <base> --head <ticket-branch> --title '<ticket-id>: <title>'
 scripts/check-simplify-markers.sh <base> HEAD --marker 'arm(ticket)'   # skip when Arm: off or quick
 ```
 
-**Under the PR gate, the PR body is the review surface**: `Closes #<n>` (or ticket key), summary,
-Glance lines served, `Validation:` commands and results, browser evidence (or named skip), and QA
-plan path.
+**Under the PR gate, the PR body is the review surface** — keep prose brief and use `GLOSSARY.md` terms in three sections:
+- `## Summary` — `Closes #<n>` (or ticket key), Glance lines served (if UI), and the smallest visual that makes the change clear (pseudocode, call tree, file tree, Mermaid, or diff).
+- `## Evidence` — `Before:` / `After:` proof, exact `Validation:` commands and outputs, browser evidence (or named skip), and optional QA plan path.
+- `## Merge Danger` — `**Door:** one-way | two-way` and `**Blast Radius:** <one-word>` (with brief ramifications if one-way or high-blast).
 
 Return to Thomas (or write the handback file named in your brief on `agy`/`codex`): PR number (PR
 gate), branch, final SHA, passing criteria, validation outputs, `arm(ticket):` receipt or `Arm: off

@@ -158,8 +158,10 @@ def build_argv(
             argv += ['--effort', effort]
         if advisor:
             argv += ['--advisor', advisor]
+        if role_agent == 'pr-reviewer':
+            argv += ['--disallowedTools', 'Edit,Write,NotebookEdit']
         if yolo:
-            argv.append('--dangerously-skip-permissions')
+            argv += ['--dangerously-skip-permissions', '--allowedTools', 'Grep,Glob']
         return argv
 
     if runtime == 'agy':
