@@ -1,3 +1,20 @@
+# Astragentic 9.0.4
+
+**`astra-retro` runs when a unit of work closes, not on a guess.** Owner, 2026-12-09: «gọi sau khi
+xong epic», and proactively by hand. Matt Pocock's `retro` is owner-invoked only
+(`disable-model-invocation: true`, one session); BMAD's retrospective runs after an epic.
+
+| change | số đo | nguồn |
+|---|---|---|
+| **Thomas runs `astra-retro` right after the integration review, over the same merged range**, puts the ranked candidates to the owner and applies only what he approves (`thomas.md` Load row and § Integration review, `astra-retro` § When to run, both mirrors). The owner still calls it whenever he wants. The trigger "after friction, refusal/retry, or ~1 in 5 lanes" is gone | old trigger: 0 Skill calls, 0 slash runs, 0 `skills_run.astra-retro` in nizzy and inception since 9.0.0, over 22 tickets (inception 16, nizzy 6) and 2 refusals. Per merge would mean 542 (nizzy) / 340 (inception) runs in 30 days; integration reviews in the same 30 days: 28 / 11 | transcripts, dispatch-record.json, git log (read-only); `docs/audit/2026-12-09-904-field-incidents.md` row 1 |
+
+Claude lane only: the Codex runtime ships no retro counterpart (`runtimes/codex/skill-map.json`).
+Owed: retro runs per integration review, counted downstream after the upgrade.
+
+By hand downstream: nothing. A project overlay that repeats the "1 in 5 lanes" rule can drop it.
+
+---
+
 # Astragentic 9.0.3
 
 **A fresh 9.x project passes its own checks; `domain.md` is no longer required; per-ticket review
