@@ -2190,7 +2190,11 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
     // 7.0.0: the walk's verdict reaches the ticket's own entry, where the PR gate reads it
     const qaVerdictRecorded = JSON.parse(fs.readFileSync(path.join(root, '.astraler/state/dispatch-record.json'), 'utf8'))['AB-5']?.qa_verdict === 'PASS'
     const wakeupQa = await (async () => { let ran = false; const r = await fire('tool.call', { tool: 'ScheduleWakeup', delaySeconds: 300 }, async () => { ran = true; return {} }); return `${r?.deny ? 'deny' : 'pass'}:${ran ? 'ran' : 'held'}` })()
-    console.log(JSON.stringify({ qaRecordPath: /by the record/.test(qaBand), qaNoBypassHint: !/shift\+tab/.test(qaBand), qaNotRed: !/not delivered to the dispatcher/.test(qaBand), wakeupQa, qaVerdictRecorded, qaBand }))
+    // 9.0.5 — the QA model's own sends are refused, to the dispatcher by name, by address or by
+    // any other name (inception 2026-12-09: held in the owner's pane); the mod's TURN-END is not a model send
+    const qaSend = async (to) => { let seen = null; const r = await fire('session.send', { to, text: 'Verdict: PASS', origin: { kind: 'model' } }, async ev => { seen = ev.to; return { isDelivered: true } }); return seen === null && r?.isDelivered === false && /GATE_FILE/.test(String(r?.reason ?? '')) ? 'refused' : 'sent' }
+    const qaSendRefused = [await qaSend('disp-07'), await qaSend('uds:/tmp/d.sock'), await qaSend('thomas')].join(',')
+    console.log(JSON.stringify({ qaRecordPath: /by the record/.test(qaBand), qaNoBypassHint: !/shift\+tab/.test(qaBand), qaNotRed: !/not delivered to the dispatcher/.test(qaBand), wakeupQa, qaVerdictRecorded, qaSendRefused, qaBand }))
     return
   }
   if (mode === 'qagate') {
@@ -3154,7 +3158,11 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
     return `${r?.deny ? 'deny' : 'pass'}:${ran ? 'ran' : 'held'}`
   })()
   selfTab = undefined; selfPane = undefined
-  const selfCloseHerdr = { selfCloseHerdrTab, selfCloseHerdrPane, selfCloseHerdrOther }
+  // 9.0.5 — keys into a recorded QA pane are refused (they answer its Held-message dialog); a Builder pane's are not
+  fs.writeFileSync(recPath, JSON.stringify({ 'qa:AB-8': { role: 'qa', pane_id: 'w3:p1Y', tab_id: 'w3:t8', session_id: 'sq8' }, 'AB-8': { role: 'builder', pane_id: 'w3:p2Z', tab_id: 'w3:t9', session_id: 'sb8' } }))
+  const keyTry = async (c) => { let ran = false; const r = await fire('tool.call', { tool: 'Bash', command: c }, async () => { ran = true; return {} }); return `${r?.deny ? 'deny' : 'pass'}:${ran ? 'ran' : 'held'}` }
+  const qaKeys = [await keyTry('herdr pane send-keys w3:p1Y Down Enter'), await keyTry('sleep 1 && herdr pane send-keys "w3:p1Y" Enter'), await keyTry('herdr pane send-keys w3:p2Z Enter')].join(',')
+  const selfCloseHerdr = { selfCloseHerdrTab, selfCloseHerdrPane, selfCloseHerdrOther, qaKeys }
   const roleAtDispatch = (() => { fs.writeFileSync(recPath, '{}'); return null })()
   // a delivered Builder brief writes the role on the record at dispatch
   await sendBrief('/astra-implement-with-tdd AB-9\nQA: none — no surface')
@@ -3295,7 +3303,7 @@ DRVEOS
     bad "mod optional QA plan (8.1.0)" "$(printf '%s' "$out" | grep -o '"briefQaPlan":{[^}]*}')"
   fi
   # 8.1.0 — Herdr self-close guard in the mod
-  if says "$out" '"selfCloseHerdr":{"selfCloseHerdrTab":"deny:held:self","selfCloseHerdrPane":"deny:held:self","selfCloseHerdrOther":"pass:ran"}'; then
+  if says "$out" '"selfCloseHerdr":{"selfCloseHerdrTab":"deny:held:self","selfCloseHerdrPane":"deny:held:self","selfCloseHerdrOther":"pass:ran","qaKeys":"deny:held,deny:held,pass:ran"}'; then
     ok "mod self-close guard (Herdr, 8.1.0): closing this session's own HERDR_TAB_ID or HERDR_PANE_ID is refused (including in chained commands), while closing a worker's pane is allowed"
   else
     bad "mod self-close guard (Herdr, 8.1.0)" "$(printf '%s' "$out" | grep -o '"selfCloseHerdr":{[^}]*}')"
@@ -3494,7 +3502,7 @@ EOS
     bad "PR Reviewer verdict record" "$out"
   fi
   out="$(mod_drive "$MOD" qapane)"
-  if says "$out" '"qaRecordPath":true,"qaNoBypassHint":true,"qaNotRed":true,"wakeupQa":"deny:held","qaVerdictRecorded":true'; then
+  if says "$out" '"qaRecordPath":true,"qaNoBypassHint":true,"qaNotRed":true,"wakeupQa":"deny:held","qaVerdictRecorded":true,"qaSendRefused":"refused,refused,refused"'; then
     ok "qa pane (4.6.1): a QA pane runs under permissions, so its TURN-END goes by the record every turn — the band says so, never advises bypass, is not red; ScheduleWakeup is refused there too"
   else
     bad "qa pane record path" "$out"

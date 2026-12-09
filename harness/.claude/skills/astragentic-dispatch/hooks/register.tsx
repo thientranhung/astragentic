@@ -1382,7 +1382,9 @@ export const register: Register = on => {
       // The one address a written reply may go to, in the pane's own words: the role name is
       // not an address, and another project's session may carry it.
       const who = dispatcherName ? `${dispatcherName} (${dispatcher})` : dispatcher
-      text = `${text ? text + '\n\n' : ''}Your dispatcher is the session ${who}. A written reply goes there and nowhere else: SendMessage to any other name is readdressed to it. "thomas" is a role, not an address.`
+      text = me.role === 'qa'
+        ? `${text ? text + '\n\n' : ''}Your dispatcher is the session ${who}. Send it no message: this pane runs under permissions and the message would wait for the owner's approval. Your report is $GATE_FILE; your turn end and last words reach the dispatcher from the record.`
+        : `${text ? text + '\n\n' : ''}Your dispatcher is the session ${who}. A written reply goes there and nowhere else: SendMessage to any other name is readdressed to it. "thomas" is a role, not an address.`
     }
     if (!text) return res
     return { sections: [...res.sections, { id: 'astragentic-dispatch:overlay', text, scope: 'session' as const }] }
@@ -1499,7 +1501,7 @@ export const register: Register = on => {
       if (me.role === 'builder' && own.kind === 'quick') stateLines.push('KIND: quick (built-in code-review + existing tests green; no astra-ui/astra-review/arm)')
       if (dispatcher) {
         const who = dispatcherName ? `${dispatcherName} (${dispatcher})` : dispatcher
-        stateLines.push(`Dispatcher: ${who} ("thomas" is a role, not an address)`)
+        stateLines.push(me.role === 'qa' ? `Dispatcher: ${who} (send it no message: your turn end reaches it from the record, the report is $GATE_FILE)` : `Dispatcher: ${who} ("thomas" is a role, not an address)`)
       }
       if (stateLines.length > 0) stateFooter = `${MARK} lane state:\n- ${stateLines.join('\n- ')}`
     }
@@ -1704,6 +1706,24 @@ export const register: Register = on => {
   // ---- dispatcher side -------------------------------------------------------------------
 
   on('session.send', async ($, e, next) => {
+    // A QA PANE WRITES NO MESSAGE (9.0.5). It runs under permissions, so the dispatcher's session
+    // holds every peer message from it for the OWNER to approve: inception 2026-12-09, 12 sends
+    // from gate panes to Thomas over 9 runs, 1 shown as delivered, the owner asking who wanted
+    // permission. Its verdict is $GATE_FILE and its turn end (with its last words) reaches the
+    // dispatcher from the record (GATE.md § 3). The sends are refused here, not readdressed;
+    // consuming them on the dispatcher side would carry text from the pane that reads the live
+    // product past the one check between it and a bypass session.
+    if (me?.role === 'qa' && e.origin.kind === 'model' && e.agentId === undefined) {
+      const to = addressName(e.to)
+      const mine = await $.agent.list().catch(() => [])
+      const own = (mine ?? []).some((a: any) => a.name === to || String(a.id ?? '') === to || a.teammateId === to)
+      if (!own) {
+        return {
+          isDelivered: false,
+          reason: `${MARK} not sent. A QA pane runs under permissions, so the dispatcher's session would hold this message for the owner to approve. Your report is $GATE_FILE; your turn end, with your last words, reaches the dispatcher from the record. Put the verdict line, the counts and one line per blocking finding in your final answer and end the turn.`,
+        }
+      }
+    }
     // A dispatched pane's own written reply goes to its dispatcher, whatever name the model
     // typed. The cross-session namespace is flat across projects: a Builder answered its
     // dispatcher's question by sending to "thomas", and another project on the machine ran a
@@ -2404,6 +2424,19 @@ export const register: Register = on => {
       const first = launch[1]?.match(/\s--\s+['"]?([^\s'"]+)/)?.[1]
       if (kind && first && first === kind) {
         return { deny: `astragentic-dispatch: the argv after \`--\` starts with "${first}", which --kind ${kind} already supplies: herdr would run \`${kind} ${kind} …\` and the pane's first prompt would be the word "${kind}". Start the argv at its first flag (dispatch-ticket-claude § Launch).` }
+      }
+    }
+
+    // -- keystrokes into a QA pane (9.0.5) ---------------------------------------------------
+    // A QA pane runs under permissions. `herdr pane send-keys <qa pane> Down Enter` on its "Held
+    // message" dialog approves a permission prompt that is the owner's: inception 2026-12-09, 16
+    // such calls from Thomas over 9 QA runs. A follow-up is typed input through `herdr agent
+    // prompt` (GATE.md § 2), which crosses no permission boundary and answers no dialog.
+    const keys = cmd.match(new RegExp(AT_COMMAND + String.raw`(?:\S*/)?herdr\b[^\n;&|]*?\spane\s+send-keys\s+['"]?([A-Za-z0-9:_.-]+)`))
+    if (keys) {
+      const hit = Object.entries(rec).find(([, en]) => en?.role === 'qa' && isLive(en) && en.pane_id === keys[1])
+      if (hit) {
+        return { deny: `astragentic-dispatch: ${keys[1]} is the QA pane of ${hit[0]}, which runs under permissions; keys sent there answer its dialogs, and a "Held message" approval is the owner's. Send a follow-up as typed input: herdr agent prompt <its agent name> "…" (dispatch-ticket/GATE.md § 2). A brief that needed correcting is re-sent whole the same way.` }
       }
     }
 

@@ -110,6 +110,16 @@ would be held on the mode boundary. At each turn end the pane writes `turn_end_p
 pane's turn end. That bell says the pane stopped; the verdict is `$GATE_FILE`. Reading the pane
 with `herdr-watch-terminal.sh` is a second path, not a requirement.
 
+**A follow-up to a gate pane is typed input, never a message or a keystroke** (9.0.5). A Claude QA
+pane runs under permissions: a `SendMessage` that reaches it mid-turn waits on a "Held message"
+dialog, and one it sends waits in your session for the owner's approval. Send a correction or a
+steer with `herdr agent prompt <its agent name> "…"` (Orca: `terminal send`). Do not
+`herdr pane send-keys` into the pane: Down Enter on that dialog approves a permission prompt that
+is the owner's, and the mod refuses it on a recorded QA pane. The pane sends you nothing either:
+its mod refuses the model's sends, and its last words come with the record's bell. Measured,
+inception 2026-12-09, 9 QA runs: 16 send-keys approvals by the dispatcher, 12 QA sends to
+Thomas held for the owner.
+
 **Evidence goes to files. Panes and replies carry pointers and headlines.** A verdict held only in your context dies at the next compaction.
 
 ## 4. Cleanup

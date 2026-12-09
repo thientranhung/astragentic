@@ -342,10 +342,17 @@ def dynamic_sections(root, role, key, is_dispatched, stray, rec):
         disp_name = entry.get("dispatcher_name")
         if isinstance(disp, str) and disp:
             who = "%s (%s)" % (disp_name, disp) if (isinstance(disp_name, str) and disp_name) else disp
-            notes.append(
-                "Your dispatcher is the session %s. A written reply goes there and nowhere else: "
-                "\"thomas\" is a role, not an address." % who
-            )
+            if role == "qa":
+                notes.append(
+                    "Your dispatcher is the session %s. Send it no message: this pane runs under "
+                    "permissions and the message would wait for the owner's approval. Your report is "
+                    "$GATE_FILE; your turn end and last words reach the dispatcher from the record." % who
+                )
+            else:
+                notes.append(
+                    "Your dispatcher is the session %s. A written reply goes there and nowhere else: "
+                    "\"thomas\" is a role, not an address." % who
+                )
 
     return notes
 

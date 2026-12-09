@@ -1,3 +1,25 @@
+# Astragentic 9.0.5
+
+**A QA pane's messages no longer land on the owner.** From inception (2026-12-09, 9 QA runs on
+9.0.4). A Claude QA pane runs under permissions on purpose; the friction was the message path.
+
+| change | số đo | nguồn |
+|---|---|---|
+| **The mod refuses a QA pane's own SendMessage** (to its dispatcher by name, by address, or any name the mod would readdress there; its own agents still take messages). The reason tells it: the report is `$GATE_FILE`, the turn end and its last words reach the dispatcher from the record. QA's dispatcher line (overlay hook and lane-state footer) now says "send it no message" instead of "a written reply goes there" | 12 sends from gate panes to Thomas in 9 runs, held in the owner's pane; 1 appears delivered. Selftest `qaSendRefused`: fails on 9.0.4, passes now | inception report, transcripts, `selftest.sh` |
+| **`herdr pane send-keys` into a recorded, live QA pane is refused on the dispatcher side**; a follow-up to a gate pane is typed input, `herdr agent prompt <agent> "…"` (`dispatch-ticket/GATE.md` § 3, both mirrors) | 16 `send-keys … Down Enter` calls by inception's Thomas that day, each approving a "Held message" dialog in a QA pane. Selftest `qaKeys` (QA pane refused twice, a Builder pane allowed): fails on 9.0.4, passes now | Thomas transcript, `selftest.sh` |
+
+Not changed: QA still runs without `--dangerously-skip-permissions`. A dispatcher-side mod that
+consumed a QA pane's free text was declined: that hold is the only check between a pane that reads
+the live product and a bypass session. Claude lane only: Codex QA has no SendMessage.
+
+By hand downstream:
+- Restart QA panes after the upgrade (the mod and the overlay line load at session start).
+- A dispatch helper that steers a QA pane with SendMessage or `send-keys` switches to
+  `herdr agent prompt`. inception: the QA brief helper also printed the two file paths with stray
+  quotes in 9 of 9 runs; that helper is the project's, fix it there.
+
+---
+
 # Astragentic 9.0.4
 
 **`astra-retro` runs when a unit of work closes, not on a guess.** Owner, 2026-12-09: «gọi sau khi
