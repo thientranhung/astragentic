@@ -1,6 +1,6 @@
 ---
 name: astra-retro
-description: "Run an environment retrospective after friction, refusals, retries, or about 1 in 5 ticket lanes. Turns mechanical failures into deterministic checks (linters, hooks, CI) and routes judgement calls to the project's coding-standards home (CODING_STANDARDS.md or stack playbooks) for Reviewers instead of bloating Builder prompts or overlays."
+description: "Run an environment retrospective when a unit of work closes (Thomas, at the integration review, over the merged range) or when the owner asks for one. Turns mechanical failures into deterministic checks (linters, hooks, CI) and routes judgement calls to the project's coding-standards home (CODING_STANDARDS.md or stack playbooks) for Reviewers instead of bloating Builder prompts or overlays."
 ---
 
 # Environment Retrospective
@@ -10,8 +10,14 @@ code in a retro pass.
 
 ## When to run
 
-Run after any lane that hit a refusal, retry loop, workaround, or surprise merge failure, and on
-roughly **1 in 5** completed lanes as routine hygiene.
+- **Thomas, when a unit of work closes**: at the integration review, over the same merged range.
+  Read every lane in the range; refusals, retries and review rounds are on their record entries.
+- **The owner, whenever he asks for one** (`astra-retro` by name): over the session or range he names, else the
+  current session.
+
+Not per merge: nizzy 542 merges / 28 integration reviews and inception 340 / 11 in 30 days; one
+lane is rarely enough to show a pattern. The earlier trigger ("after friction, or ~1 in 5 lanes")
+fired 0 times in the first day of 9.x over 22 tickets.
 
 ## Steps
 

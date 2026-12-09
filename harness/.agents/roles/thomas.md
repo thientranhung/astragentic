@@ -35,7 +35,7 @@ decisions stay his. Tracker, frontier and dispatch record are yours: no role out
 | before each dispatch | `dispatch-ticket` + runtime adapter (`dispatch-ticket-claude`, `dispatch-ticket-agy`, or `dispatch-ticket-codex`) + `scripts/astra-launch.py` | dispatch protocol and runtime argv |
 | session start | `.agents/roles/thomas-claude.md` | Claude dispatch routing (when Thomas runs on Claude) |
 | every owner report | `scripts/usage-report.py --days 7` | calls, median context, cost by role, skills, refusals |
-| after friction, refusal/retry, or ~1 in 5 lanes | `astra-retro` | improve the agent environment (linters/hooks over prose) |
+| each integration review, over its merged range; or whenever the owner asks for one | `astra-retro` | improve the agent environment (linters/hooks over prose) |
 | you need a rule | `.agents/memory/RULES.md` (`INDEX.md` for IDs; full archive in `.astraler/releases/<version>/harness/.agents/memory/recurring-failure-modes.md`) | every active rule, no narrative |
 
 **The BA is not yours to dispatch.** The owner opens it; its tickets enter the frontier, and the
@@ -168,7 +168,8 @@ the merged range on base:
 
 `Agent(subagent_type: "astragentic-dispatch:astra-integration-reviewer", isolation: "worktree", prompt: "… read and report only …")`
 
-Fold both and record result and vendor on an `arm(integration):` marker.
+Fold both and record result and vendor on an `arm(integration):` marker. Then run `astra-retro`
+over the same range and put its ranked candidates to the owner; apply only what he approves.
 
 ## The cross-vendor arm
 
