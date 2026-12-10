@@ -232,9 +232,10 @@ it by the tab id or the literal handle its create returned.
 ## The brief
 
 **The first line is the phase's slash command**: `/astra-implement-with-tdd <ticket>` for a
-Builder, `/astra-grill-with-docs` or `/astra-to-tickets <spec-id>` for a Shaper. The flow
-skills are `disable-model-invocation: true`, so only text arriving as a user turn reaches
-them; an agent told about the skill in prose starts coding without it. Claude
+Builder, `/astra-grill-with-docs` or `/astra-to-tickets <spec-id>` for a Shaper. On Claude the
+pane's mod runs that line as the command, so the phase starts with the skill and the record
+notes it; an agent told about the skill in prose starts coding without it. The skills are also
+model-invocable (9.0.8): a pane that must re-enter one invokes it by name. Claude
 Code's own `/compact` and `/clear` keep bare names. A skill the model can call
 (`astra-review`) is written `Skill(skill: "astra-review")` in a brief, never as a slash command.
 

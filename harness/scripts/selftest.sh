@@ -254,6 +254,40 @@ o7="$(hov "$TMP/overlay-no-label.py")"
 if says "$o6" CANARY-QA && ! says "$o6" CANARY-THOMAS && says "$o7" CANARY-THOMAS && ! cmp -s "$S/hook-role-overlay.py" "$TMP/overlay-no-label.py"; then
   ok "a fresh Herdr pane takes its role from the tab label (qa:IN-649 -> qa overlay); planted: without the label read it gets thomas (9.0.3)"
 else bad "herdr label overlay" "label=[$o6] planted=[$o7]"; fi
+# 9.0.8: an Agy pane runs these hooks through hook-agy.py, from its role adapter's hooks.json
+# (Agy 1.5.28: any stdout but a deny blocks, so an allow prints nothing; nizzy ran Thomas and
+# Builder on Agy 2026-12-10 with no guard and no overlay)
+agyh() { (cd "$OV" && printf '%s' "$2" | env -u ASTRA_DISPATCH -u HERDR_TAB_ID -u ORCA_PANE_KEY python3 "${3:-$S/hook-agy.py}" --role "$1" 2>/dev/null); }
+apre() { printf '{"hookEventName":"PreToolUse","cwd":"%s","conversationId":"c1","toolCall":{"name":"%s","args":{"CommandLine":"%s"}}}' "$OV" "$1" "$2"; }
+a1="$(agyh builder "$(apre run_command 'git add -A')")"
+a2="$(agyh builder "$(apre run_command 'echo hi')")"
+a3="$(agyh pr-reviewer "$(apre write_file '')")"
+a4="$(agyh qa "$(printf '{"hookEventName":"SessionStart","cwd":"%s","conversationId":"c2"}' "$OV")")"
+sed 's/^    if isinstance(at, str) and at in AGENT_ROLES:$/    if False:/' "$S/hook-role-overlay.py" > "$TMP/overlay-no-agent.py"
+cp "$S/hook-agy.py" "$TMP/hook-agy-planted.py"; cp "$TMP/overlay-no-agent.py" "$TMP/hook-role-overlay.py"; cp "$S/hook-git-guard.py" "$TMP/hook-git-guard.py"
+a5="$(agyh qa "$(printf '{"hookEventName":"SessionStart","cwd":"%s","conversationId":"c3"}' "$OV")" "$TMP/hook-agy-planted.py")"
+rm -f "$TMP/hook-role-overlay.py" "$TMP/hook-git-guard.py"
+wired="$(python3 - "${PAYLOAD_DIR:-$ROOT}" <<'PY'
+import json, os, re, sys
+base = sys.argv[1]
+d = next((p for p in (os.path.join(base, ".agents", "agents"), os.path.join(base, "harness", ".agents", "agents")) if os.path.isdir(p)), None)
+bad = []
+for role in sorted(os.listdir(d)) if d else []:
+    am = open(os.path.join(d, role, "agent.md")).read().split("---")[1]
+    try:
+        h = json.load(open(os.path.join(d, role, "hooks.json")))["astragentic"]
+        ok = re.search(r"^hooks:\n  - hooks.json$", am, re.M) and all(("--role %s" % role) in g["hooks"][0]["command"] for g in h["PreToolUse"]) and ("--role %s" % role) in h["SessionStart"][0]["command"]
+    except (OSError, ValueError, KeyError):
+        ok = False
+    if not ok:
+        bad.append(role)
+print("ok" if d and not bad else "missing:" + ",".join(bad))
+PY
+)"
+if says "$a1" '"decision": "deny"' && says "$a1" 'git add' && [ -z "$a2" ] && says "$a3" '"decision": "deny"' \
+   && says "$a4" injectSteps && says "$a4" CANARY-QA && ! says "$a4" CANARY-THOMAS && says "$a5" CANARY-THOMAS && [ "$wired" = ok ]; then
+  ok "an Agy pane's hooks.json runs the git guard (git add -A refused, echo allowed with no output), refuses a PR Reviewer's write_file, and injects its role's overlay; every role adapter wires it; planted: an overlay with no agent_type fallback hands a qa pane thomas (9.0.8)"
+else bad "agy hooks" "add=[$a1] echo=[$a2] write=[$a3] start=[$a4] planted=[$a5] wired=[$wired]"; fi
 # planted: a guard with the role gate removed lets the BA commit
 sed 's/if role in READ_ONLY_ROLES:/if False:/' "$S/hook-git-guard.py" > "$TMP/guard-no-role.py"
 guard_role allow '{"agent_type":"ba"}' 'git commit -m "tidy"' "$TMP/guard-no-role.py"
@@ -458,6 +492,13 @@ then
   ok "settings.json wrappers carry the found-but-unreadable fallback"
 else
   bad "wrapper fallback registration" "settings.json has no shell-read fallback for the python hooks"
+fi
+# 9.0.8 — the launcher's own unittest ran in no suite (9.0.7 changed --effort and --yolo with it
+# run by hand). Package layout only: tests/ is not shipped.
+if [ "$LAYOUT" = package ] && [ -f "$ROOT/tests/test_astra_launch.py" ]; then
+  lt="$(cd "$ROOT" && python3 -m unittest tests.test_astra_launch 2>&1 | tail -3)"
+  if says "$lt" OK && ! says "$lt" FAILED; then ok "astra-launch.py unittest (argv per runtime, Agy effort, --yolo on read-only roles) passes (9.0.8: wired)"
+  else bad "astra-launch unittest" "$lt"; fi
 fi
 # 6.1.8 — the inline SubagentStop command is a log writer too: run as registered, with the
 # override unset under a temp HOME, it writes one timestamped line to the default path (2,348

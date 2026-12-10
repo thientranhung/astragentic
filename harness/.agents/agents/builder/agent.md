@@ -9,6 +9,8 @@ tools:
   - search_web
   - manage_task
   - invoke_subagent
+hooks:
+  - hooks.json
 ---
 
 **Your role is decided by how this session was started.** You are `builder` because you were

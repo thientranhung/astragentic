@@ -1,7 +1,6 @@
 ---
 name: astra-implement-with-tdd
 description: "Build and verify one ticket in a Builder pane (Thin Harness, Native Engine): read ticket criteria, Must not change, Validation, and project overlay, implement cleanly using native strengths, add or update tests as required, run Validation green, run native pre-PR review, then commit and push."
-disable-model-invocation: true
 ---
 
 # Build & Verify (Thin Harness, Native Engine)

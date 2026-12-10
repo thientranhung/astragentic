@@ -49,8 +49,8 @@ SendMessage({
 ```
 
 **The first line is the slash command, and everything below it arrives as the command's
-arguments.** A peer message is not a user turn, so it cannot invoke a
-`disable-model-invocation` skill. The pane's mod runs the first line through `$.command.run`.
+arguments.** A peer message is not a user turn and would reach the model as prose; the pane's
+mod runs the first line through `$.command.run`.
 Steering is a plain SendMessage too: to an idle pane it becomes a user turn, to a mid-turn
 pane it is delivered the normal way.
 

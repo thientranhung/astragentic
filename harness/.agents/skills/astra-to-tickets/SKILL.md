@@ -1,7 +1,6 @@
 ---
 name: astra-to-tickets
 description: "Cut a committed spec into tracer-bullet tickets a Builder can take one per session: vertical slices with prerequisite edges, published to the project's tracker in build order. A ticket that changes a surface carries Glance, States and Criteria; every ticket carries its quick/full label. Shaper's Tickets phase; opens on Thomas's release line."
-disable-model-invocation: true
 ---
 
 # To tickets

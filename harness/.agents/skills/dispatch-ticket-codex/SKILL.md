@@ -64,8 +64,7 @@ herdr agent read <pane-id>   # confirm state is `idle` or `ready` — NEVER `blo
 Write the full brief OUTSIDE the worktree (e.g. `<repo-root>/.astraler/state/briefs/<id>.md`)
 so `git status` stays clean and cleanup cannot erase it. Instruct the pane to read
 `.agents/skills/astra-implement-with-tdd/SKILL.md` (or the phase's `SKILL.md` path) directly
-via file read (`disable-model-invocation: true` prevents slash-command dispatch without the
-Claude mod), plus `.agents/roles/builder-codex.md` (for Builders),
+by name or by file read (the slash first line is run by the Claude mod only), plus `.agents/roles/builder-codex.md` (for Builders),
 `.astraler/project/overlays/<role>.md`, and the handback file path.
 
 ```bash

@@ -62,8 +62,8 @@ report in handback. Thomas relabels `full` and re-briefs; a `quick` ticket never
 **`astra-review` reads the brief's `Base:`** — "the increment" is not a git ref.
 
 **Invoke or read phase skills explicitly.** `astra-implement-with-tdd` is the brief's entry skill
-(`disable-model-invocation: true`; Claude expands the first line, while `agy`/`codex` read
-`.agents/skills/astra-implement-with-tdd/SKILL.md` directly — see `builder-<runtime>.md`). Invoke
+(on Claude the mod runs the brief's first line; on `agy`/`codex` invoke it by name or read
+`.agents/skills/astra-implement-with-tdd/SKILL.md` — see `builder-<runtime>.md`). Invoke
 `astra-ui` and `astra-review` by name when owed. Exemptions come from the dispatcher: `REVIEW: n/a
 — <why>`, `UX: n/a — <why>` (reported as `UI audit: n/a — <why>`), or `quick`.
 

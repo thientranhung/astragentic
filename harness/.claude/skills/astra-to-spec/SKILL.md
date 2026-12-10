@@ -1,7 +1,6 @@
 ---
 name: astra-to-spec
 description: "Turn an answered Align frontier and the codebase into a spec and publish it to the project's tracker: what is built, from whose seat, how it will be known to work. Synthesis, not a new interview; the one thing it checks with the owner is the test seams. Shaper's Spec phase."
-disable-model-invocation: true
 ---
 
 # To spec

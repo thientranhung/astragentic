@@ -34,6 +34,7 @@ import subprocess
 import sys
 
 OVERLAYS = ".astraler/project/overlays"
+AGENT_ROLES = {"thomas", "ba", "shaper", "builder", "quick-builder", "qa", "pr-reviewer", "dev"}
 RECORD = ".astraler/state/dispatch-record.json"
 ROLE_BY_PREFIX = {
     "ticket": "builder",
@@ -195,6 +196,12 @@ def identify_session(root, payload, rec, source=None):
                         )
                         return entry["role"], k, True, stray
                 return entry["role"], k, True, None
+
+    # An Agy pane (hook-agy.py) and a Claude `--agent <role>` session name their role here when no
+    # lane names it (9.0.8); before, every such pane read as Thomas.
+    at = payload.get("agent_type")
+    if isinstance(at, str) and at in AGENT_ROLES:
+        return at, None, False, None
 
     return "thomas", None, False, None
 

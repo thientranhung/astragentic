@@ -7,8 +7,8 @@ runs on Codex (`codex`). It is self-contained for Codex sessions.
 
 - **The brief arrives by file outside the worktree.** Read the brief file named in your launch
   prompt and fetch the ticket before opening or editing source files.
-- **Read flow skills directly from disk.** Flow skills set `disable-model-invocation: true`, so
-  Codex will not expand them automatically from a slash line. Read
+- **Load flow skills by name or from disk.** Flow skills are model-invocable since 9.0.8; when
+  one does not expand, read
   `.agents/skills/astra-implement-with-tdd/SKILL.md` directly at session start (and
   `.agents/skills/astra-ui/SKILL.md` when the brief's `FLOW:` names a UI pass).
 - **Load the project overlay yourself.** If `.astraler/project/overlays/builder.md` exists, read

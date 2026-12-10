@@ -558,6 +558,12 @@ def payload_invocability():
 
 INVOCABILITY, ADDR_SOURCE = payload_invocability()
 
+# A dispatch brief's FIRST LINE types these as commands, and on Claude the pane's mod runs that
+# line (`$.command.run`), so `/name` is their address there; since 9.0.8 (37 refused Skill calls in
+# 30 days on two projects, and Agy listing none of them) the model can also invoke them by name.
+# Both forms are correct for these four only.
+BRIEF_LINE = {"astra-implement-with-tdd", "astra-to-spec", "astra-to-tickets", "astra-grill-with-docs"}
+
 def user_only(name):
     """True = only a typed user turn reaches it. None = not a skill we can classify."""
     if name in CLI_LOCAL:
@@ -585,7 +591,7 @@ for path, text in sorted(addr_sources.items()):
             continue
         for name in SLASH.findall(line):
             bare = unqualify(name)
-            if user_only(bare) is False:
+            if user_only(bare) is False and bare not in BRIEF_LINE:
                 fail("6", f"{os.path.basename(path)}:{lineno} addresses `{bare}` as "
                           f"`/{name}`, but the model can invoke it",
                      f"an agent has no keyboard: write `Skill(skill: \"{bare}\")`, or mark "

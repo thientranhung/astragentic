@@ -1,3 +1,30 @@
+# Astragentic 9.0.8
+
+**An Agy pane runs the git guard and gets its project overlay; the flow skills can be invoked by
+name, so Agy and Codex see them.** From nizzy (owner, 2026-12-10: Thomas and Builders on Agy, «tại
+sao bên Agy builder mất hết tất cả khả năng làm việc chính xác»).
+
+| change | số đo | nguồn |
+|---|---|---|
+| **Each role adapter `.agents/agents/<role>/agent.md` lists `hooks: [hooks.json]`; its hooks run `scripts/hook-agy.py --role <role>`**: PreToolUse `run_command` → `hook-git-guard.py` (Claude payload shape, `agent_type` = role); SessionStart → `hook-role-overlay.py`, its context injected as a systemMessage; a PR Reviewer's `write_file`/`edit_file` refused | Probes on Agy 1.5.28: agent-scoped hooks fire (SessionStart, PreToolUse, PostToolUse, Stop), `HERDR_PANE_ID` reaches the hook, `{"decision":"deny"}` blocks, a crash lets the call run, and **any other stdout, `{}` included, blocks** (so an allow prints nothing). Live: an Agy Builder's `git add -A` refused by the guard, nothing staged; the Builder read its overlay canary. On Claude the guard refused 35 lines on nizzy in 7 days; on Agy, 0 ran. Selftest `agy hooks` + planted overlay | scratch probes, hook log, `selftest.sh` |
+| **`hook-role-overlay.py` takes the role from `agent_type` when no lane names it** (before: thomas) | an Agy pane has no ASTRA_DISPATCH and no record entry: it read as Thomas. Planted overlay without the fallback hands a qa pane thomas.md | `selftest.sh` |
+| **`astra-implement-with-tdd`, `astra-to-spec`, `astra-to-tickets`, `astra-grill-with-docs` drop `disable-model-invocation: true`** (kept from Matt Pocock's frontmatter at 5.0.0, commit 3334f50). The brief's slash first line is unchanged; `check-reachability` check 6 accepts both forms for these four only (planted: `/astra-review` still fails) | 37 Skill calls refused for this flag in 30 days (inception 22, nizzy 15), mostly a Shaper calling `astra-to-spec`. Agy: a flagged skill is absent from its skill list, the same skill unflagged loads and runs (probe) | transcripts, Agy probe, check-reachability |
+| **`builder-agy.md`: invoke `astra-implement-with-tdd` and `astra-review` by name**; each review axis runs as a `research` subagent (Agy has no built-in code-review and no Agent tool); the handback names the axes run | before: one diff-reading subagent instead of the three-axis review; the 2 Agy commits of 2026-12-10 name no review pass | nizzy git log (read-only) |
+| **`tests/test_astra_launch.py` runs in selftest** | ran in no suite through 9.0.7 | `selftest.sh` |
+
+Not built yet, `chưa đo`: an Agy lane writes nothing to `dispatch-record.json` and rings no turn
+end; with Thomas on Agy nothing reads the record either, so a writer there has no caller. The
+merge gate is the Claude mod's; on an Agy Thomas, merges are verified by artifact (PR Reviewer
+`approve` at the head SHA, CI green, handback file). A Codex PR Reviewer under `--yolo` has no
+write denial (Codex runs no harness hook here). Hooks in a pane started without
+`--dangerously-skip-permissions` (workspace trust): probed only with it.
+
+By hand downstream: upgrade, then relaunch every Agy pane (`python3 scripts/astra-launch.py <role> --yolo`);
+hooks load at session start. A project that edited `.agents/agents/<role>/agent.md` keeps its
+copy: add `hooks:\n  - hooks.json` to its frontmatter.
+
+---
+
 # Astragentic 9.0.7
 
 **`astra-launch.py` no longer passes `--effort` to an Agy model that refuses it, and `--yolo` reaches a read-only role.** From nizzy

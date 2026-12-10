@@ -1,7 +1,6 @@
 ---
 name: astra-grill-with-docs
 description: "Stress-test a plan, direction or effort with the owner until the design tree has no unvisited branch: rounds of numbered questions, each with a recommended answer, facts found by the agent, decisions made by the owner, every answer carrying its source, and the project's glossary and ADRs kept honest along the way. Shaper's Align phase."
-disable-model-invocation: true
 ---
 
 # Grill, with the docs open

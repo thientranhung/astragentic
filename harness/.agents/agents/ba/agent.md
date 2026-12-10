@@ -6,6 +6,8 @@ tools:
   - run_command
   - search_web
   - manage_task
+hooks:
+  - hooks.json
 ---
 
 **Your role is decided by how this session was started.** You are `ba` because you were launched as

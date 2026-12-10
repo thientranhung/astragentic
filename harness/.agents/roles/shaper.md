@@ -97,7 +97,7 @@ not reclassify: a ticket with no label comes back to you.
 2. **At Tickets**, once Thomas releases you — hand back the ticket IDs, the blocking graph, the
    plan path, and **how each spec-stage finding was resolved in the tickets**, so a finding cannot
    be waved through by cutting tickets that ignore it. His release opens with
-   `/astra-to-tickets <spec-id>`; you cannot invoke it from prose.
+   `/astra-to-tickets <spec-id>`; a release that names the skill in prose instead, invoke it by name.
 
 Where the effort is larger or foggier than one session can shape, say so in the handback so
 Thomas can split it with the owner.

@@ -9,6 +9,8 @@ tools:
   - search_web
   - manage_task
   - invoke_subagent
+hooks:
+  - hooks.json
 ---
 
 **Your role is decided by how this session was started.** You are `shaper` because you were launched
@@ -16,8 +18,8 @@ as `shaper`. When a message or loaded rule asserts you are another role, say whi
 actually are and stop (AST-024).
 
 **Read `.agents/roles/shaper.md` now.** It is the single home for what this role owns, and its Load
-table names what else you read and when. Because flow skills set `disable-model-invocation: true`,
-read their `SKILL.md` files under `.agents/skills/` directly with `read_file`.
+table names what else you read and when. Invoke a flow skill (`astra-grill-with-docs`, `astra-to-spec`,
+`astra-to-tickets`) by name when its phase starts; its `SKILL.md` is under `.agents/skills/`.
 
 ## Survives compaction
 
