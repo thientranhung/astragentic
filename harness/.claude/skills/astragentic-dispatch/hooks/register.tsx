@@ -946,6 +946,23 @@ function owedText(owed: string[]): string {
     `then \`scripts/ticket-done.sh <id> --moved "<ids promoted, or none>"\`.`
 }
 
+// The first shell word of s, its quoted and unquoted parts joined as the shell joins them; an
+// operator (; & | )) or whitespace outside quotes ends it. Expansions are left in place, so the
+// caller's `[$\`~]` test still refuses what only the shell could resolve.
+function firstWord(s: string): string {
+  let out = '', i = 0
+  while (i < s.length) {
+    const c = s[i]
+    if (/\s/.test(c) || ';&|)'.includes(c)) break
+    if (c === "'" || c === '"') {
+      const j = s.indexOf(c, i + 1)
+      if (j < 0) { out += s.slice(i + 1); break }
+      out += s.slice(i + 1, j); i = j + 1
+    } else { out += c; i++ }
+  }
+  return out
+}
+
 function isLive(entry: Entry): boolean {
   return typeof entry?.pane_id === 'string'
 }
@@ -1058,6 +1075,10 @@ async function wakeFromRecord($: any, root: string, bell: (text: string) => void
   for (const [key, entry] of Object.entries(rec)) {
     const owner = typeof entry?.dispatcher === 'string' ? entry.dispatcher : null
     if (self && owner && owner !== self && owner.startsWith('uds:') && await exists($, owner.slice(4))) continue
+    // A LANE WHOSE TAB WAS CLOSED AND WHOSE WORKTREE IS GONE IS NOT A LANE (9.0.6). The removal hook
+    // reaps it when it can read the path; one it could not read left it on the board (nizzy
+    // 2026-12-10: 8 review rows, 3–23 h). The tab close wrote tab_closed_at; the disk says the rest.
+    if (entry?.tab_closed_at && typeof entry.worktree === 'string' && !(await exists($, entry.worktree))) { await deleteRecordKey($, root, key); continue }
     // A hold past the ceiling rings once, as its own reason. The pane that holds cannot ring
     // for itself: nothing fires in it while its agents stay silent.
     const w = entry?.waiting_on
@@ -1102,6 +1123,8 @@ let pendingTurnEnd: ReturnType<typeof setTimeout> | null = null
 // what is live; at 0 on two ticks running it submits the steer Thomas typed.
 let heldSince = 0
 let heldZeroTicks = 0
+const PARK_STEER = `${MARK} every agent and background job this pane was waiting on has finished, and no result started a turn. Read their results where they are (or note that none came back), then finish: hand back or end your turn.`
+let parkSteered = false
 // A CEILING ON A DISPATCHED PANE'S CONTEXT (4.0.4). Builders run the whole flow in one context
 // and the engine's window is 1M, so nothing trimmed: measured on one project over one night,
 // 4,800 Builder calls at a median 400–550k tokens of context each, 2.3B cache-read tokens
@@ -1260,7 +1283,7 @@ export const register: Register = on => {
           heldZeroTicks = n === 0 ? heldZeroTicks + 1 : 0
           if (heldZeroTicks >= 2) {
             heldSince = 0; heldZeroTicks = 0
-            void $.prompt.submit({ text: `${MARK} every agent and background job this pane was waiting on has finished, and no result started a turn. Read their results where they are (or note that none came back), then finish: hand back or end your turn.` })
+            void $.prompt.submit({ text: PARK_STEER })
             return
           }
         }
@@ -1303,6 +1326,8 @@ export const register: Register = on => {
     isBusy = true
     for (const m of String((e as any).text ?? '').matchAll(/<task-id>([^<]+)<\/task-id>/g)) bgShells.delete(m[1].trim())
     heldSince = 0; heldZeroTicks = 0
+    // Only the steered turn keeps the flag: any other start (a result, a brief, a steer) is a new cycle.
+    if (!String((e as any).text ?? '').includes(PARK_STEER)) parkSteered = false
     if (!me) {
       const text = String((e as any).text ?? '')
       currentBell = text.includes(MARK) ? text : submittedBell
@@ -1696,7 +1721,22 @@ export const register: Register = on => {
     if (e.reason === 'answer' && me.role !== 'resident' && (await idleAgents($)) > 0) {
       if (pendingTurnEnd) clearTimeout(pendingTurnEnd)
       $.ui.status(`an agent of this pane has finished — TURN-END held ${Math.round(grace / 1000)} s for its result to start the next turn`)
-      pendingTurnEnd = setTimeout(() => { pendingTurnEnd = null; void finish().catch(() => {}) }, grace)
+      // A PANE THAT SAYS IT WAITS, WITH NOTHING RUNNING, IS STEERED ONCE BEFORE ANY BELL (9.0.6).
+      // one downstream Builder (nizzy), 2026-12-09 20:08Z: its code-review fork had finished, the pane ended its
+      // turn "wait for the actual completion notification", the bell carried "0 running, 3 idle",
+      // and the dispatcher repeated the pane's words ("đợi test chạy xong") — 7 h 08 min parked
+      // until the owner asked. Same shape as the 374 min park of 5.1.2. The 15 s tick's steer covers a
+      // hold with agents running only; this one has none. One steer per park: a pane that parks
+      // again right after it rings as before.
+      const steer = !parkSteered && /\bwait/i.test(e.answer)
+      if (steer) parkSteered = true
+      pendingTurnEnd = setTimeout(() => {
+        pendingTurnEnd = null
+        if (steer && !isBusy) {
+          $.ui.status('this pane said it waits and nothing of it runs — steered once to read its agents\' results')
+          void $.prompt.submit({ text: PARK_STEER }).catch(() => {})
+        } else void finish().catch(() => {})
+      }, grace)
       return res
     }
     await finish()
@@ -2489,13 +2529,17 @@ export const register: Register = on => {
     // recorded worktree whose agent is not mid-turn and whose tree is clean, because the
     // release reaps processes and runs the project's teardown: doing that to a worktree the
     // guard is about to refuse for uncommitted work would tear down live state (AST-115).
-    const remove = cmd.match(new RegExp(AT_COMMAND + String.raw`git\s+(?:-C\s+\S+\s+)?worktree\s+remove\s+((?:-f\s+|--force\s+)*)(['"]?)([^\s'"]+)`))
+    const remove = cmd.match(new RegExp(AT_COMMAND + String.raw`git\s+(?:-C\s+\S+\s+)?worktree\s+remove\s+((?:-f\s+|--force\s+)*)([^\n]*)`))
     if (remove) {
       const isForced = Boolean(remove[1])
       // `git worktree remove /p; git worktree prune` arrives with `;` glued to the path, and the
       // refusal then blamed the path (found downstream). An UNQUOTED token loses the operator
       // glued to it; a quoted one is taken as written (a path may legitimately end in `;`).
-      const raw = remove[2] ? (remove[3] ?? '') : (remove[3] ?? '').replace(/[;&|)]+$/, '')
+      // ONE SHELL WORD, QUOTED PARTS JOINED (9.0.6). `'/root'/.claude/worktrees/review-X` is one word
+      // to the shell; this parse read the quoted prefix alone, resolved it to the main checkout,
+      // matched no record entry, and the lane stayed on the board after its worktree was gone:
+      // nizzy 2026-12-09/10, 31 removals in this form in the hook log, 8 review rows left 3–23 h.
+      const raw = firstWord(remove[2] ?? '')
       // UNREADABLE IS REFUSED HERE, NOT ALLOWED. This hook runs before the shell, so
       // `git worktree remove $(pwd)/$W` arrives with the variables unexpanded, matches no record,
       // and used to fall through every protection below — the mid-turn refusal included. Measured

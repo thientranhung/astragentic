@@ -2339,6 +2339,20 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
     const removedThenErrReaped = !('AB-4' in afterRm)
     const orphanLiveKept = typeof afterRm['AB-2']?.worktree_removed_at === 'number'
     const disconnectedReaped = !('AB-3' in afterRm)
+    // 9.0.6 — one shell word, quoted prefix + unquoted rest: `cd <root> && git worktree remove --force '<dir>'/<name>`
+    // (nizzy 2026-12-09/10: 31 removals in this form; the quoted half resolved to the main checkout,
+    // no entry matched, 8 review rows stayed 3–23 h). A closed tab whose worktree is gone is reaped by the poll.
+    const wtMix = wtOf('wt-mix')
+    const r5 = JSON.parse(fs.readFileSync(recPath, 'utf8'))
+    r5['AB-5'] = { role: 'builder', host: 'orca', pane_id: 't5:l5', tab_id: 't5', terminal: 'term_dead', worktree: wtMix, last_brief_received_at: 1, last_turn_end_at: 2 }
+    r5['AB-6'] = { role: 'reviewer', host: 'herdr', pane_id: 'w9:p6', tab_id: 'w9:t6', tab_closed_at: 3, worktree: path.join(root, 'gone-review'), last_brief_received_at: 1, last_turn_end_at: 2 }
+    r5['AB-8'] = { role: 'reviewer', host: 'herdr', pane_id: 'w9:p8', tab_id: 'w9:t8', tab_closed_at: 3, worktree: root, last_brief_received_at: 1, last_turn_end_at: 2 }
+    fs.writeFileSync(recPath, JSON.stringify(r5))
+    await fire('tool.call', { tool: 'Bash', command: `cd '${root}' && git worktree remove '${path.dirname(wtMix)}'/${path.basename(wtMix)}` }, async () => { gitw('worktree', 'remove', '--force', wtMix); return {} })
+    const mixReaped = !('AB-5' in JSON.parse(fs.readFileSync(recPath, 'utf8')))
+    await every()
+    const afterGc = JSON.parse(fs.readFileSync(recPath, 'utf8'))
+    const closedGoneReaped = `${mixReaped}:${!('AB-6' in afterGc)}:${'AB-8' in afterGc}`
     // the session that opens a gate pane claims its entry, so only its poll rings the pane's
     // record-path bell (inception 2026-11-10: a 10-day-old Thomas session took 3 of 3 QA bells)
     selfSock = path.join(root, 'self.sock')
@@ -2410,7 +2424,7 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
       return `${r?.deny ? 'deny' : 'pass'}:${ran ? 'ran' : 'held'}`
     })()
     selfOrca = undefined
-    console.log(JSON.stringify({ closeSubst, closeBacktick, closeLiteral, closeLiteralReaped, orphanLiveKept, disconnectedReaped, removedThenErrReaped, createClaim, claimLoop, claimLoopNoEntry, bareKey, paneHome, paneHomeNoClaim, restartBell, goneMidTurn, selfCloseOrcaChained, selfCloseOrcaWorker }))
+    console.log(JSON.stringify({ closeSubst, closeBacktick, closeLiteral, closeLiteralReaped, orphanLiveKept, disconnectedReaped, removedThenErrReaped, closedGoneReaped, createClaim, claimLoop, claimLoopNoEntry, bareKey, paneHome, paneHomeNoClaim, restartBell, goneMidTurn, selfCloseOrcaChained, selfCloseOrcaWorker }))
     return
   }
   if (isPane) {
@@ -2681,8 +2695,18 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
     await fire('turn.start', { text: '', turnId: 'tp1' }, async () => ({}))
     await fire('turn.complete', { reason: 'answer', answer: 'The five angle sub-agents are still in-roster. I will end this turn and wait for its completion notification.', turnId: 'tp1' }, async () => ({}))
     const parkedNotYet = sentTexts.length === 0
-    await new Promise(r => setTimeout(r, 300))  // nothing woke the pane: the bell goes after the grace
-    const parkedSent = parkedNotYet && sentTexts.length === 1 && /TURN-END key=AB-5/.test(sentTexts[0]) && rec()['AB-5']?.waiting_on === null
+    // 9.0.6 — nothing woke the pane and its words say it waits: it is steered once, no bell yet
+    // (one downstream Builder, 2026-12-09: the bell rang, the dispatcher repeated "waiting", 7 h parked)
+    const steers = []; const keepSubmit = $.prompt.submit; $.prompt.submit = async p => { steers.push(String(p?.text ?? '')) }
+    await new Promise(r => setTimeout(r, 300))
+    const parkSteered = parkedNotYet && sentTexts.length === 0 && steers.length === 1 && /every agent and background job this pane was waiting on has finished/.test(steers[0])
+    // the steered turn parks again with the same words: now the bell goes, and no second steer
+    await fire('turn.start', { text: steers[0] ?? '', turnId: 'tp1s' }, async () => ({}))
+    await fire('turn.complete', { reason: 'answer', answer: 'Still waiting for the completion notification.', turnId: 'tp1s' }, async () => ({}))
+    await new Promise(r => setTimeout(r, 300))
+    $.prompt.submit = keepSubmit
+    const parkSteerOnce = parkSteered && steers.length === 1
+    const parkedSent = parkSteerOnce && sentTexts.length === 1 && /TURN-END key=AB-5/.test(sentTexts[0]) && rec()['AB-5']?.waiting_on === null
     // "0 s" is the fixture's 120 ms grace rounded; the shipped line says 5 s
     const parkedLine = parkedSent && /\nAgents: 0 running, 5 idle, 1 ended — nothing of this pane's own is running, and nothing woke it in the 0 s after the turn end; an idle teammate never does/.test(sentTexts[0])
     $.agent.list = async () => { throw new Error('no agent api') }
@@ -3463,7 +3487,7 @@ EOS
     bad "mod orca pane" "$out"
   fi
   out="$(mod_drive "$MOD" orcadisp)"
-  if says "$out" '"closeSubst":"deny:held:literal","closeBacktick":"deny:held:literal","closeLiteral":"pass:ran:-","closeLiteralReaped":true,"orphanLiveKept":true,"disconnectedReaped":true,"removedThenErrReaped":true,"createClaim":"true,true,true","claimLoop":"deny:held","claimLoopNoEntry":true,"bareKey":"deny:held,deny:held,pass:ran","paneHome":"deny:held,deny:held,deny:held,pass:ran","paneHomeNoClaim":true,"restartBell":"1:true:true","goneMidTurn":"pass,deny,pass:removed,deny:kept","selfCloseOrcaChained":"deny:held:self","selfCloseOrcaWorker":"pass:ran"'; then
+  if says "$out" '"closeSubst":"deny:held:literal","closeBacktick":"deny:held:literal","closeLiteral":"pass:ran:-","closeLiteralReaped":true,"orphanLiveKept":true,"disconnectedReaped":true,"removedThenErrReaped":true,"closedGoneReaped":"true:true:true","createClaim":"true,true,true","claimLoop":"deny:held","claimLoopNoEntry":true,"bareKey":"deny:held,deny:held,pass:ran","paneHome":"deny:held,deny:held,deny:held,pass:ran","paneHomeNoClaim":true,"restartBell":"1:true:true","goneMidTurn":"pass,deny,pass:removed,deny:kept","selfCloseOrcaChained":"deny:held:self","selfCloseOrcaWorker":"pass:ran"'; then
     ok "orca dispatcher (6.1.1 / 8.1.0): a terminal close with a substituted --terminal is refused and told to pass the literal handle; a literal close on an entry whose worktree is gone removes the entry; at git worktree remove an orphaned-but-connected terminal keeps its entry and a disconnected one goes; the session that creates a pane claims its entry as dispatcher; a create or a worktree activate that names a ticket checkout is refused and claims nothing, the base form runs (6.1.12); a pending turn end whose dispatcher socket is gone (both restarted, 6.1.9) rings once here and the entry stays; a mid-turn entry whose terminal shows connected: false is closed and its worktree removed, a connected one is refused; closing this session's own ORCA_TERMINAL_HANDLE (including in a chained command) is refused while closing a worker's handle is allowed (8.1.0)"
   else
     bad "mod orca close" "$out"

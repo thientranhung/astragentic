@@ -1,3 +1,24 @@
+# Astragentic 9.0.6
+
+**A pane that says it waits, with nothing running, is steered instead of parked; a worktree path
+written half-quoted reaps its lane.** From nizzy (2026-12-10, on 9.0.4), measured here from the
+pane's transcript, the dispatcher's transcript and the hook log.
+
+| change | số đo | nguồn |
+|---|---|---|
+| **A Builder (any dispatched pane) whose turn ends with 0 agents running, a finished one idle, and words that say it waits is steered once by its own mod after the 5 s grace, instead of ringing.** The steer is the one the 15 s tick already sends a hold whose agents all finished ("read their results … then hand back or end your turn"); that tick covered only a hold with agents running at the Stop. A pane that parks again right after the steer rings as before | TRA-1938, 2026-12-09: code-review fork finished 20:08:15Z; three turns asked it for "final findings" and ended "wait for the actual completion notification"; the TURN-END reached Thomas at 20:08:53Z with "Agents: 0 running, 3 idle — nothing woke it", and Thomas answered "Builder đợi test chạy xong". Parked 7 h 08 min until the owner asked. Same shape as TRA-1321 (374 min, 5.1.2). Selftest `parkedSent` now needs the one steer first: fails on 9.0.5, passes now | builder and Thomas transcripts (read-only), `selftest.sh` |
+| **`git worktree remove '<dir>'/<name>` is read as one shell word.** The parse took the quoted half alone, resolved it to the main checkout, matched no record entry, and left the lane on the board. A lane whose tab was closed (`tab_closed_at`) and whose worktree is gone is also dropped by the dispatcher's 30 s poll | 31 removals in this form in the hook log; 8 `review:<ticket>` rows left 3–23 h (one read "working 23h"), deleted by hand. Selftest `closedGoneReaped`: fails on 9.0.5, passes now | hook log, nizzy report, `selftest.sh` |
+
+Not changed: nizzy's report read the 7 h as "no TURN-END reached the dispatcher"; it did, and was
+misread. The bell text is unchanged; the pane no longer depends on the dispatcher reading it.
+Claude lane only: the Codex runtime has no dispatch mod.
+
+By hand downstream:
+- Restart dispatched panes and the dispatcher after the upgrade (the mod loads at session start).
+- Nothing else. Removing a worktree as one literal command remains the safest form.
+
+---
+
 # Astragentic 9.0.5
 
 **A QA pane's messages no longer land on the owner.** From inception (2026-12-09, 9 QA runs on
