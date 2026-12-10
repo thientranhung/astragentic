@@ -165,6 +165,34 @@ class AstraLaunchTests(unittest.TestCase):
             dev_data = json.loads(dev_res.stdout)
             self.assertNotIn('--advisor', dev_data['argv'])
 
+    def test_agy_worktree_of_trusted_repo_gets_session_trust(self):
+        # Agy asks trust per exact path; a worktree of a trusted main checkout gets it for the
+        # session via --settings (never saved). An untrusted repo's worktree gets nothing (9.0.9)
+        table = ('## Active assignments\n\n| Role | Runtime | Model | Effort | Advisor |\n|---|---|---|---|---|\n'
+                 '| builder | agy | gemini-4-neon-high | medium | |\n')
+        with tempfile.TemporaryDirectory() as tmp:
+            self.write_orchestrator(tmp, table)
+            subprocess.run(['git', 'init', '-q', tmp], check=True)
+            subprocess.run(['git', '-C', tmp, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'i'], check=True)
+            wt = os.path.join(tmp, 'wt')
+            subprocess.run(['git', '-C', tmp, 'worktree', 'add', '-q', '--detach', wt], check=True)
+            settings = os.path.join(tmp, 'agy-settings.json')
+            env = dict(os.environ, ASTRA_AGY_SETTINGS=settings)
+            def argv(trusted):
+                with open(settings, 'w') as fh:
+                    json.dump({'trustedWorkspaces': trusted}, fh)
+                r = subprocess.run([sys.executable, str(SCRIPT), 'builder', '--project', tmp, '--workspace', wt, '--dry-run'],
+                                   capture_output=True, text=True, env=env)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                return json.loads(r.stdout)['argv']
+            got = argv([os.path.realpath(tmp)])
+            self.assertEqual(got[-2], '--settings')
+            with open(got[-1]) as fh:
+                self.assertEqual(json.load(fh), {'trustedWorkspaces': [os.path.realpath(wt)]})
+            self.assertNotIn('--settings', argv(['/somewhere/else']))
+            st = subprocess.run(['git', '-C', tmp, 'status', '--porcelain', '--untracked-files=all'], capture_output=True, text=True).stdout
+            self.assertNotIn('trust', st)
+
     def test_agy_model_that_fixes_effort_gets_no_effort_flag(self):
         # Agy 1.5.28 refuses --effort beside an orchestrator id or an effort-suffixed id, and a pane
         # starts another model instead (nizzy 2026-12-10)

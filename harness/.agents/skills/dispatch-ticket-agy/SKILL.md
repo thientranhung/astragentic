@@ -16,9 +16,14 @@ Resolve runtime argv from `.agents/orchestrator.md` using `scripts/astra-launch.
 host commands (`orca`, `herdr`) literal**, never wrapped:
 
 ```bash
-python3 scripts/astra-launch.py <role> --argv-only      # exact runtime argv (starts with `agy`)
-python3 scripts/astra-launch.py <role> --dry-run --json # inspect resolved role, model, adapter
+python3 scripts/astra-launch.py <role> --workspace <abs-worktree-path> --argv-only  # exact argv (starts with `agy`)
+python3 scripts/astra-launch.py <role> --workspace <abs-worktree-path> --dry-run --json
 ```
+
+Agy trusts folders by exact path, so each new worktree asked for trust again. With
+`--workspace`, when that worktree's main checkout is already trusted, the argv gains
+`--settings <file>` trusting the worktree for that session only (never saved to Agy's settings).
+A worktree of an untrusted repository gets nothing and still asks.
 
 Verify tracked payload exists in the new worktree before launching:
 

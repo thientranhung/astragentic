@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import subprocess
 import sys
 
 SUPPORTED_ROLES = (
@@ -205,12 +206,40 @@ def build_argv(
     raise ValueError(f'Unsupported runtime: {runtime!r}')
 
 
+AGY_SETTINGS = '~/.gemini/antigravity-cli/settings.json'
+
+
+def agy_inherited_trust(workspace: Path) -> tuple[str, Path] | None:
+    """(worktree path to trust for one Agy session, its git common dir), or None.
+
+    Agy 1.5.28 trusts `trustedWorkspaces` by exact path: a trusted repository's worktree is asked
+    again (nizzy 2026-12-10: one dialog per Builder, 3 worktree entries saved). `--settings` is
+    session-only and never saved (measured: the dialog is skipped, settings.json unchanged). Only a
+    git worktree of a repository whose main checkout the owner already trusted inherits it.
+    """
+    try:
+        ws = workspace.resolve(strict=True)
+        common = subprocess.run(['git', '-C', str(ws), 'rev-parse', '--path-format=absolute', '--git-common-dir'],
+                                capture_output=True, text=True, timeout=10)
+        if common.returncode != 0:
+            return None
+        main_root = Path(common.stdout.strip()).resolve().parent
+        settings = Path(os.path.expanduser(os.environ.get('ASTRA_AGY_SETTINGS', AGY_SETTINGS)))
+        trusted = json.loads(settings.read_text(encoding='utf-8')).get('trustedWorkspaces') or []
+        if not any(Path(t).expanduser().resolve() == main_root for t in trusted if isinstance(t, str)):
+            return None
+        return str(ws), Path(common.stdout.strip()).resolve()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
 def build_launch_plan(
     role: str,
     project: Path,
     orchestrator: Path | None = None,
     kind: str | None = None,
     yolo: bool = False,
+    workspace: Path | None = None,
 ) -> dict[str, object]:
     """Resolve orchestrator row and construct the full launch plan dict."""
     resolved_project = project.resolve(strict=True)
@@ -244,6 +273,16 @@ def build_launch_plan(
         kind=kind,
         requested_role=role,
     )
+    inherited = agy_inherited_trust(workspace) if runtime == 'agy' and workspace is not None else None
+    trusted_ws = inherited[0] if inherited else None
+    if inherited:
+        # a file path, not inline JSON: the argv lands inside Orca's double-quoted --command;
+        # under the git dir, not .astraler/state (a project tracks that, and git status must stay clean)
+        trust_dir = inherited[1] / 'astraler-agy-trust'
+        trust_dir.mkdir(parents=True, exist_ok=True)
+        trust_file = trust_dir / (Path(trusted_ws).name + '.json')
+        trust_file.write_text(json.dumps({'trustedWorkspaces': [trusted_ws]}) + '\n', encoding='utf-8')
+        argv += ['--settings', str(trust_file)]
 
     return {
         'role': role,
@@ -256,6 +295,7 @@ def build_launch_plan(
         'readonly': readonly,
         'yolo': yolo,
         'argv': argv,
+        'trusted_workspace': trusted_ws,
         'host_args': {
             'herdr_kind': runtime,
             'runtime_args': argv[1:],
@@ -296,6 +336,12 @@ def make_parser() -> argparse.ArgumentParser:
         action='store_true',
         help='Explicit opt-in permission bypass (never inferred silently); a read-only role keeps its contract, not a sandbox',
     )
+    parser.add_argument(
+        '--workspace',
+        type=Path,
+        default=None,
+        help='Agy: the worktree the pane starts in; trusted for that session when its main checkout is already trusted',
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
         '--dry-run',
@@ -327,6 +373,7 @@ def main(cli_args: list[str] | None = None) -> int:
             orchestrator=args.orchestrator,
             kind=args.kind,
             yolo=args.yolo,
+            workspace=args.workspace,
         )
         argv: list[str] = plan['argv']  # type: ignore[assignment]
         if args.dry_run:

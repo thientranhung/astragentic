@@ -1,3 +1,19 @@
+# Astragentic 9.0.9
+
+**An Agy pane opened in a worktree of a trusted repository no longer asks to trust the folder.**
+From nizzy (owner, 2026-12-10: «mỗi lần agy dispatch builder là cứ hỏi trusted folder hoài»).
+
+| change | số đo | nguồn |
+|---|---|---|
+| **`astra-launch.py --workspace <worktree>`**: on Agy, when that worktree's main checkout is in Agy's `trustedWorkspaces`, the argv gains `--settings <file>` trusting the worktree for that session only; the file lives under the git dir (`astraler-agy-trust/`), so `git status` stays clean. An untrusted repository's worktree gets nothing and still asks. `dispatch-ticket-agy` passes `--workspace` | Agy 1.5.28 trusts by exact path: nizzy's main checkout was trusted, and every Builder worktree asked again (3 worktree entries saved by hand on 2026-12-10). `--dangerously-skip-permissions` does not skip the dialog. Probe: `--settings` file in a fresh worktree pane → no dialog, Agy's settings.json unchanged; without it → dialog. Unittest + planted (no main-checkout check → untrusted repo trusted → FAIL) | herdr pane probes, `tests/test_astra_launch.py` |
+
+`chưa đo`: the same in an Orca pane (only Herdr probed); Codex trust (not reported).
+
+By hand downstream: upgrade. Nothing else; a Thomas following `dispatch-ticket-agy` passes
+`--workspace` on its next dispatch.
+
+---
+
 # Astragentic 9.0.8
 
 **An Agy pane runs the git guard and gets its project overlay; the flow skills can be invoked by
