@@ -2697,19 +2697,31 @@ export const register: Register = on => {
     }
     const tip = ref && !/[$`]/.test(ref) ? await run($, ['git', '-C', root, 'rev-parse', '--verify', '-q', `${ref}^{commit}`]) : null
     const mergedSha = tip && tip.code === 0 && /^[0-9a-f]{40}$/.test(tip.out) ? tip.out : ''
-    const carriesTip = async (branch: string): Promise<boolean> => {
+    const carriesTip = async (branch: string): Promise<'tip' | 'carries' | false> => {
       if (!mergedSha || !branch) return false
       const b = await run($, ['git', '-C', root, 'rev-parse', '--verify', '-q', `${branch}^{commit}`])
       if (b.code !== 0) return false
-      if (b.out === mergedSha) return true
+      if (b.out === mergedSha) return 'tip'
       if ((await run($, ['git', '-C', root, 'merge-base', '--is-ancestor', mergedSha, b.out])).code !== 0) return false
-      return (await run($, ['git', '-C', root, 'merge-base', '--is-ancestor', mergedSha, 'HEAD'])).code !== 0
+      return (await run($, ['git', '-C', root, 'merge-base', '--is-ancestor', mergedSha, 'HEAD'])).code !== 0 ? 'carries' : false
     }
-    const named: Array<[string, Entry]> = []
+    // A LANE THAT MERELY CARRIES THE MERGED COMMIT IS NOT THE MERGED LANE WHEN ANOTHER IS NAMED
+    // (9.0.10). One downstream project 2026-12-10: lane B's brief had it merge lane A's branch
+    // first (stacked tickets); `git merge --no-ff origin/<lane A branch>` and the same merge by
+    // lane A's sha were both refused with lane B's review gaps, because lane B's branch carries
+    // that commit. So an entry named by the merge itself (its key or branch as the ref, the PR
+    // head, or a branch whose tip IS the merged commit) is the merged lane; ancestry alone counts
+    // only when nothing names one.
+    const exact: Array<[string, Entry]> = []
+    const carriers: Array<[string, Entry]> = []
     for (const [key, entry] of Object.entries(rec)) {
       const branch = typeof entry?.branch === 'string' ? entry.branch : ''
-      if (words.includes(key) || (head && branch === head) || (branch && words.includes(branch)) || await carriesTip(branch)) named.push([key, entry])
+      const byName = words.includes(key) || (head && branch === head) || (branch && (words.includes(branch) || words.includes(`origin/${branch}`)))
+      const c = await carriesTip(branch)
+      if (byName || c === 'tip') exact.push([key, entry])
+      else if (c === 'carries') carriers.push([key, entry])
     }
+    const named: Array<[string, Entry]> = exact.length ? exact : carriers
     // THE RECORD IS THE EVIDENCE, AND IT REFUSES THE MERGE (4.0.2). Until now a merge whose
     // Builder pane recorded no run of a flow step got a NOTE after the fact, while the marker
     // script read the `Pass:` line in the commit — a line anyone can type. Measured downstream

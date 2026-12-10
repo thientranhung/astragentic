@@ -1,3 +1,17 @@
+# Astragentic 9.0.10
+
+**A reviewed ticket merges while a dependent ticket that already merged its branch is still in
+flight.** From inception (cross-session report, 2026-12-10). Claude lane only: the merge gate is the
+Claude dispatch mod; an Agy or Codex Thomas has no merge gate.
+
+| change | số đo | nguồn |
+|---|---|---|
+| **The merge gate judges the lane the merge names** (its key or branch as the ref, `origin/<branch>`, the PR head, or a branch whose tip is the merged commit); a lane whose branch merely carries the merged commit is judged only when no lane is named | inception: lane A reviewed and walked; lane B's brief merged A's branch first. `git merge --no-ff origin/<A's branch>` and the merge by A's sha were both refused with **B's** gaps ("B has no record of: astra-review, built-in code-review"), so stacked tickets deadlocked. Selftest `stacked lane merge`: by branch and by sha → pass, B's own merge → refused; planted (carriers judged too) → "stackedMerge":"deny:held,deny:held,deny:held" | inception report, `selftest.sh` |
+
+By hand downstream: upgrade; restart Claude Thomas so the mod reloads.
+
+---
+
 # Astragentic 9.0.9
 
 **An Agy pane opened in a worktree of a trusted repository no longer asks to trust the folder.**

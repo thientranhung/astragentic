@@ -3077,6 +3077,20 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
   }
   const mergeByShaLiveGapped = await mergeBySha({ ...full, 'astra-review': undefined })
   const mergeByShaLiveFull = await mergeBySha(full)
+  // 9.0.10 — stacked lanes (one project 2026-12-10): lane AB-8 merged AB-6's branch first, so its
+  // branch carries AB-6's tip; merging AB-6 by branch or by sha must judge AB-6, not AB-8's gaps
+  gitq('checkout', '-q', '-b', 'builder/AB-8', baseSha)
+  gitq('-c', 'user.name=t', '-c', 'user.email=t@t', 'merge', '-q', '--no-ff', '--no-edit', 'builder/AB-6')
+  fs.writeFileSync(path.join(root, 'stack.js'), 's'); gitq('add', 'stack.js'); gitq('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'stacked lane')
+  gitq('checkout', '-q', '-')
+  const stacked = async (command) => {
+    fs.writeFileSync(path.join(root, '.astraler/state/dispatch-record.json'), JSON.stringify({ 'AB-6': lane('p6', 'builder/AB-6', full), 'AB-8': lane('p8', 'builder/AB-8', { ...full, 'astra-review': undefined }) }))
+    let nextRan = false
+    const r = await fire('tool.call', { tool: 'Bash', command }, async () => { nextRan = true; return {} })
+    return `${r?.deny ? 'deny' : 'pass'}:${nextRan ? 'ran' : 'held'}`
+  }
+  const stackedMerge = [await stacked('git merge --no-ff builder/AB-6 -m x'), await stacked(`git merge --no-ff ${ab6Sha} -m x`), await stacked('git merge --no-ff builder/AB-8 -m x')].join(',')
+  gitq('branch', '-q', '-D', 'builder/AB-8'); gitq('clean', '-fdq', '--', 'stack.js')
   // 7.0.5 — a merge into a detached gate worktree is not a base merge: no "merged owing" note
   // (nizzy 11-26..28: 31 such notes, all false); `git merge-tree` is not a merge at all
   const elsewhere = await (async () => {
@@ -3320,7 +3334,7 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
   const deployNewMerge = r2d?.deny && /1 merge\(s\) since the last integration round/.test(String(r2d.deny)) && /Merge deploy-side two/.test(String(r2d.deny)) ? 'deny:named' : 'wrong'
   fs.unlinkSync(deployPlug); gd('branch', '-q', '-D', 'deploy-side')
   const deployGate = [deployNoPlug, deployNoRound, deployAfterRound, deployOther, deployNewMerge].join(',')
-  console.log(JSON.stringify({ deployGate, owedWhen, agentBuilder, agentPlugin, agentExplore, agentDev, agentPr, orcaInHerdr, orcaDocInHerdr, deadRow, deadBell, launchDoubled, launchPlain, kind, shaper, afterSend, afterAck, afterRetire, stubBells, stubLeft, deadTurnBellHeld, deadTurnBellRerung, deadTurnNoDouble, staleBells, staleRow, ownerBells, herdrClaim, subagentHeld, heldCleared, latestChip, mergeGap, mergeFull, mergeUi, mergeEmpty, mergeTddByBranch, mergeTddNoTest, prGate, prGhFallback, armOffDispatcher, armOffIntegration, mergeByShaLiveGapped, mergeByShaLiveFull, elsewhere, briefNoQa, briefQaPlan, briefUiNoSections, briefUiUxNa, briefUiStd, briefUiSections, briefNoUi, briefUpgrade, briefAdvisor, closeRefusal, selfCloseHerdr, roleWritten, briefOverTarget, briefUnderTarget, briefToRegistered, log }))
+  console.log(JSON.stringify({ deployGate, owedWhen, agentBuilder, agentPlugin, agentExplore, agentDev, agentPr, orcaInHerdr, orcaDocInHerdr, deadRow, deadBell, launchDoubled, launchPlain, kind, shaper, afterSend, afterAck, afterRetire, stubBells, stubLeft, deadTurnBellHeld, deadTurnBellRerung, deadTurnNoDouble, staleBells, staleRow, ownerBells, herdrClaim, subagentHeld, heldCleared, latestChip, mergeGap, mergeFull, mergeUi, mergeEmpty, mergeTddByBranch, mergeTddNoTest, prGate, prGhFallback, armOffDispatcher, armOffIntegration, mergeByShaLiveGapped, mergeByShaLiveFull, stackedMerge, elsewhere, briefNoQa, briefQaPlan, briefUiNoSections, briefUiUxNa, briefUiStd, briefUiSections, briefNoUi, briefUpgrade, briefAdvisor, closeRefusal, selfCloseHerdr, roleWritten, briefOverTarget, briefUnderTarget, briefToRegistered, log }))
 })().catch(e => { console.error(e); process.exit(2) })
 DRVEOS
   mod_drive() {  # $1 mod dir → prints {afterSend, afterAck, afterRetire}
@@ -3392,6 +3406,11 @@ DRVEOS
     ok "a merge into another checkout (cd <gate> && git merge, git -C <gate> merge) and git merge-tree carry no merged-owing note; a base merge still does (7.0.5)"
   else
     bad "merge outside the base (7.0.5)" "$(printf '%s' "$out" | grep -o '"elsewhere":"[^"]*"' | head -1)"
+  fi
+  if says "$out" '"stackedMerge":"pass:ran,pass:ran,deny:held"'; then
+    ok "stacked lanes: merging a reviewed lane by branch or sha is judged on that lane, not on a gapped live lane whose branch carries it; the gapped lane's own merge is still refused (9.0.10)"
+  else
+    bad "stacked lane merge (9.0.10)" "$(printf '%s' "$out" | grep -o '"stackedMerge":"[^"]*"' | head -1)"
   fi
   if says "$out" '"mergeByShaLiveGapped":"pass:ran:AB-6:-"' && says "$out" '"mergeByShaLiveFull":"pass:ran:AB-6:-"'; then
     ok "a merge by sha names the lane whose branch carries that commit: the live lane its message cites is neither noted as merged nor, with a gapped record, able to refuse the merge (5.0.9)"
