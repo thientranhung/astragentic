@@ -165,6 +165,22 @@ class AstraLaunchTests(unittest.TestCase):
             dev_data = json.loads(dev_res.stdout)
             self.assertNotIn('--advisor', dev_data['argv'])
 
+    def test_agy_model_that_fixes_effort_gets_no_effort_flag(self):
+        # Agy 1.5.28 refuses --effort beside an orchestrator id or an effort-suffixed id, and a pane
+        # starts another model instead (nizzy 2026-12-10)
+        table = (
+            '## Active assignments\n\n| Role | Runtime | Model | Effort | Advisor |\n|---|---|---|---|---|\n'
+            '| thomas | agy | gemini-pro-orchestrator | medium | |\n'
+            '| builder | agy | gemini-4-neon-high | medium | |\n'
+            '| qa | agy | gemini-3.1-pro | low | |\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            self.write_orchestrator(tmp, table)
+            argv = {r: json.loads(self.run_cli(r, '--project', tmp, '--dry-run').stdout)['argv'] for r in ('thomas', 'builder', 'qa')}
+            self.assertEqual(argv['thomas'], ['agy', '--agent', 'thomas', '--model', 'gemini-pro-orchestrator'])
+            self.assertEqual(argv['builder'], ['agy', '--agent', 'builder', '--model', 'gemini-4-neon-high'])
+            self.assertEqual(argv['qa'], ['agy', '--agent', 'qa', '--model', 'gemini-3.1-pro', '--effort', 'low'])
+
     def test_agy_argv_write_readonly_yolo_and_ignores_advisor(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.write_orchestrator(tmp, MIXED_ORCHESTRATOR)
@@ -197,8 +213,12 @@ class AstraLaunchTests(unittest.TestCase):
                 ],
             )
 
-            # Readonly role (ba) gets --mode plan --sandbox even if --yolo is passed
-            ba_res = self.run_cli('ba', '--project', tmp, '--yolo', '--dry-run')
+            # Readonly role (ba) gets --mode plan --sandbox without --yolo; with it, the bypass (9.0.7:
+            # a read-only Codex PR Reviewer sat on a git fetch prompt for the owner, nizzy 2026-12-10)
+            ba_yolo = json.loads(self.run_cli('ba', '--project', tmp, '--yolo', '--dry-run').stdout)
+            self.assertEqual(ba_yolo['argv'][-1], '--dangerously-skip-permissions')
+            self.assertNotIn('plan', ba_yolo['argv'])
+            ba_res = self.run_cli('ba', '--project', tmp, '--dry-run')
             self.assertEqual(ba_res.returncode, 0, ba_res.stderr)
             ba_data = json.loads(ba_res.stdout)
             self.assertTrue(ba_data['readonly'])
@@ -217,7 +237,7 @@ class AstraLaunchTests(unittest.TestCase):
                     '--sandbox',
                 ],
             )
-            self.assertNotIn('--dangerously-skip-permissions', ba_data['argv'])
+            self.assertNotIn('--dangerously-skip-permissions', ba_data['argv'])  # without --yolo
 
             # Advisor on non-Claude agy row (builder-quick has `opus`) is ignored
             bq_data = json.loads(
@@ -261,8 +281,11 @@ class AstraLaunchTests(unittest.TestCase):
                 ],
             )
 
-            # Readonly pr-reviewer on codex gets -s read-only even with --yolo
-            pr_res = self.run_cli('pr-reviewer', '--project', tmp, '--yolo', '--dry-run')
+            # Readonly pr-reviewer on codex: -s read-only without --yolo, the bypass with it (9.0.7)
+            pr_yolo = json.loads(self.run_cli('pr-reviewer', '--project', tmp, '--yolo', '--dry-run').stdout)
+            self.assertIn('--dangerously-bypass-approvals-and-sandbox', pr_yolo['argv'])
+            self.assertNotIn('read-only', pr_yolo['argv'])
+            pr_res = self.run_cli('pr-reviewer', '--project', tmp, '--dry-run')
             self.assertEqual(pr_res.returncode, 0, pr_res.stderr)
             pr_data = json.loads(pr_res.stdout)
             self.assertTrue(pr_data['readonly'])

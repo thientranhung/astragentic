@@ -1,3 +1,22 @@
+# Astragentic 9.0.7
+
+**`astra-launch.py` no longer passes `--effort` to an Agy model that refuses it, and `--yolo` reaches a read-only role.** From nizzy
+(owner, 2026-12-10): Thomas set to `agy | gemini-pro-orchestrator | medium` started as another model.
+
+| change | số đo | nguồn |
+|---|---|---|
+| **An Agy model id that names its effort (`gemini-4-neon-high`) or takes none (`gemini-pro-orchestrator`) gets no `--effort`**; other Agy ids keep it (`orchestrator.md` § Effort says so) | Agy 1.5.28, print mode: `--model gemini-pro-orchestrator --effort medium` → `--effort is not supported`; `--model gemini-4-neon-high --effort medium` → `conflicts with --effort=medium`; without `--effort` → SUCCESS. In a pane the first one started "Gemini 4 Neon (Medium)" instead. `agy models`: 20 ids, 17 effort-suffixed, 3 orchestrator. `tests/test_astra_launch.py` new case: fails on 9.0.6, passes now | owner's pane, `agy` probes, unittest |
+| **`--yolo` now reaches a read-only role (PR Reviewer, BA) on Codex and Agy**: `--dangerously-bypass-approvals-and-sandbox` / `--dangerously-skip-permissions` instead of `-s read-only` / `--mode plan --sandbox`. Without `--yolo` nothing changes. On Claude a read-only role already got the bypass and kept only its tool denials; its contract is the limit there and now here | nizzy 2026-12-10: a Codex PR Reviewer launched `--yolo` as `dispatch-ticket` § PR gate says sat on "Would you like to run … git fetch origin" for the owner; the launcher dropped `--yolo` for read-only roles. Two unittest cases: fail on 9.0.6, pass now | owner's pane, unittest |
+
+Claude argv is unchanged. Still not built for Agy: the git guard, the role overlay and
+the dispatch mod (record, bells, merge gate) are Claude Code hooks and mod; an Agy Thomas or Builder
+runs without them (nizzy, last 7 days on Claude: 35 git-guard denials, 21 refused commands, 23 TDD
+gate refusals, 9 merge-gate refusals). Measuring Agy's `hooks.json` comes first.
+
+By hand downstream: upgrade, then relaunch the Agy panes with `python3 scripts/astra-launch.py <role>`.
+
+---
+
 # Astragentic 9.0.6
 
 **A pane that says it waits, with nothing running, is steered instead of parked; a worktree path

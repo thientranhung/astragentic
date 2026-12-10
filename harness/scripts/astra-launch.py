@@ -140,6 +140,14 @@ def build_codex_bootstrap(role_agent: str, kind: str | None, requested_role: str
     return f'Read .agents/roles/{role_agent}.md before acting. Stay in role {role_agent}.'
 
 
+AGY_EFFORT_SUFFIX = re.compile(r'-(none|low|medium|high|xhigh|max)$')
+
+
+def agy_model_fixes_effort(model: str) -> bool:
+    """True when the Agy model id already carries its effort, or takes none (`agy models`)."""
+    return bool(AGY_EFFORT_SUFFIX.search(model)) or 'orchestrator' in model
+
+
 def build_argv(
     runtime: str,
     role_agent: str,
@@ -166,22 +174,31 @@ def build_argv(
 
     if runtime == 'agy':
         argv = ['agy', '--agent', role_agent, '--model', model]
-        if effort:
+        # Agy 1.5.28 names the effort inside the model id (`gemini-4-neon-high`) and has none for
+        # an orchestrator id; `--effort` beside either is refused in print mode ("conflicts with
+        # --effort=medium", "--effort is not supported") and swapped for another model in a pane
+        # (nizzy 2026-12-10: Thomas on `gemini-pro-orchestrator` started as Gemini 4 Neon Medium).
+        if effort and not agy_model_fixes_effort(model):
             argv += ['--effort', effort]
-        if readonly:
-            argv += ['--mode', 'plan', '--sandbox']
-        elif yolo:
+        # A READ-ONLY ROLE STILL RUNS `git fetch` AND `gh` (9.0.7). Plan mode and a read-only
+        # sandbox prompt the owner for each: nizzy 2026-12-10, a Codex PR Reviewer launched with
+        # --yolo, as dispatch-ticket says, sat on "Would you like to run … git fetch origin". With
+        # --yolo a read-only role gets the bypass as on Claude, where it keeps only its tool
+        # denials; its contract (pr-reviewer.md: read-only git, review comments) is the limit.
+        if yolo:
             argv.append('--dangerously-skip-permissions')
+        elif readonly:
+            argv += ['--mode', 'plan', '--sandbox']
         return argv
 
     if runtime == 'codex':
         argv = ['codex', '-m', model]
         if effort:
             argv += ['-c', f'model_reasoning_effort={effort}']
-        if readonly:
-            argv += ['-s', 'read-only']
-        elif yolo:
+        if yolo:
             argv.append('--dangerously-bypass-approvals-and-sandbox')
+        elif readonly:
+            argv += ['-s', 'read-only']
         argv.append(build_codex_bootstrap(role_agent, kind=kind, requested_role=requested_role))
         return argv
 
@@ -277,7 +294,7 @@ def make_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         '--yolo',
         action='store_true',
-        help='Explicit opt-in permission bypass for non-readonly roles (never inferred silently)',
+        help='Explicit opt-in permission bypass (never inferred silently); a read-only role keeps its contract, not a sandbox',
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(

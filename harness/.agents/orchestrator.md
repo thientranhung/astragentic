@@ -85,7 +85,9 @@ other value is misconfigured — take it to the owner.
 **Model** is passed on the CLI by `scripts/astra-launch.py`; nothing mirrors it.
 
 **Effort** is `low|medium|high|xhigh|max` (`--effort <value>` on Claude/Agy, `-c
-model_reasoning_effort=<value>` on Codex). Junior rows use their runtime's values
+model_reasoning_effort=<value>` on Codex). An Agy model id that names its effort
+(`gemini-4-neon-high`) or takes none (`gemini-pro-orchestrator`) gets no `--effort`: Agy refuses
+the pair (`agy models` lists the ids). Junior rows use their runtime's values
 (`dispatch-junior`).
 
 **Advisor** (Claude only): `--advisor <value>` when set, blank for none; leave blank on `agy` and
