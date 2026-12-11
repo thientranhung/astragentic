@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -66,6 +67,32 @@ class LauncherTests(unittest.TestCase):
                 self.assertFalse(any('developer_instructions=' in a for a in argv))
                 self.assertIn('Read the Codex role contract',argv[-1])
                 self.assertEqual(list(Path(d).iterdir()),[Path(d)/'.git'])
+
+    def test_installed_codex_accepts_every_config_override_the_harness_passes(self):
+        # Codex 0.175.0 deprecated -c/--config and rejects any key off its legacy list
+        # (openai/codex#65357). Effort, notify and the Herdr profile have no dedicated flag in
+        # 0.177.1, so they stay on -c; this names the key on the first Codex that drops one.
+        codex = shutil.which('codex')
+        if not codex:
+            self.skipTest('codex is not installed')
+        def overrides(argv):
+            return [x for i, a in enumerate(argv[:-1]) if a == '-c' for x in ('-c', argv[i + 1])]
+        with tempfile.TemporaryDirectory() as d, socket.socket(socket.AF_UNIX) as listener:
+            home = Path(d) / 'home'
+            home.mkdir()
+            sock = Path(d) / 'h.sock'
+            listener.bind(str(sock))
+            base = {k: v for k, v in os.environ.items() if k != 'ORCA_PANE_KEY'}
+            env = {**base, 'CODEX_HOME': str(home), 'HERDR_ENV': '1', 'HERDR_SOCKET_PATH': str(sock)}
+            result = self.run_cli('thomas', '--project', str(ROOT), '--herdr', '--coordinator-notify', '--dry-run', env=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            sent = overrides(json.loads(result.stdout)['argv'])
+            for key in ('model_reasoning_effort=', 'default_permissions=', 'features.network_proxy=', 'permissions.', 'notify='):
+                self.assertTrue(any(x.startswith(key) for x in sent), key)
+            # astra-launch.py sends the effort unquoted; the codex arm sends an empty notify
+            for args in (sent, ['-c', 'model_reasoning_effort=medium', '-c', 'notify=[]']):
+                probe = subprocess.run([codex, *args, 'features', 'list'], text=True, capture_output=True, env=env, timeout=60)
+                self.assertEqual(probe.returncode, 0, probe.stderr)
 
     def test_dispatch_opens_with_the_host_check_as_a_hard_stop(self):
         dispatch = (ROOT / 'runtimes/codex/.codex/DISPATCH.md').read_text()
