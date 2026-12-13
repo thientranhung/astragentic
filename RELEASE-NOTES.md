@@ -1,3 +1,22 @@
+# Astragentic 9.0.11
+
+**Thomas orders the fourth review round himself when it only reads round 3's fixes; a Builder edits
+nothing outside its worktree.** From nizzy (cross-session reports, 2026-12-12 and 2026-12-13).
+
+| change | số đo | nguồn |
+|---|---|---|
+| **Round 4 reads round 3's fixes and needs no owner.** `changes` in round 4 goes to the owner; the Claude mod now refuses a fifth recorded round instead of a fourth. `thomas.md`, `pr-reviewer.md`, the Agy adapter, `dispatch-ticket` | two nizzy PRs waited 14 h 13 min and 14 h 21 min between the last fix and round 4, which approved both. Of 11 PRs that opened with three `changes`, round 4 approved 5 and blocked 6: those 6 still reach the owner | GitHub reviews, `selftest.sh` |
+| **`builder.md` (both runtimes): a change owed outside the worktree is written out in the handback, not made** | 2 cases in 761 Builder-worktree sessions; one put an unmerged change into a live deploy runbook as shipped | transcripts |
+| **The Codex suite runs the installed Codex on every `-c` key the launchers pass** | Codex 0.175.0 rejects keys off a legacy list; 0.177.1 accepts all of ours; a planted unknown key fails | `tests/codex/test_launcher.py` |
+
+Not covered: a PR Reviewer on Codex or Agy follows the round limit by contract only; the refusal is
+the Claude mod's. A PR that GitHub calls CONFLICTING because only a local merge driver resolves it
+is still merged by hand (`git merge --no-ff <approved head>`): 1 case, no script change.
+
+By hand downstream: upgrade; restart Claude Thomas and open new Reviewer and Builder panes.
+
+---
+
 # Astragentic 9.0.10
 
 **A reviewed ticket merges while a dependent ticket that already merged its branch is still in

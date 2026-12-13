@@ -158,7 +158,8 @@ handback, dispatch a `pr-reviewer` pane (`dispatch-ticket` § The PR Reviewer) o
 `orchestrator.md` runtime via `scripts/astra-launch.py`. `changes`: Builder fixes, Reviewer reads
 the delta. `approve`: merge directly for `QA: none`, or run QA on that head for `QA:
 walk|probe|verify` (any QA fix returns through Builder and Reviewer). Two rounds, a third only if
-round 2 still blocks; then owner. Merge requires `Verdict: approve` at the merged head SHA (mod
+round 2 still blocks, then you order a fourth yourself to read round 3's fixes; `changes` there
+goes to the owner. Merge requires `Verdict: approve` at the merged head SHA (mod
 record or GitHub PR review comment) plus QA when owed.
 
 ## Integration review

@@ -4,7 +4,8 @@ Read `common.md` beside this file. Load the brief, ticket/spec, acceptance crite
 base SHA, write-set, validation commands, QA plan and orchestrator Junior/cross-vendor policy.
 Verify cwd, branch and base before writing. Missing dispatch identity, criteria or
 write-set blocks implementation. You own the assigned worktree; do not edit another
-worker's checkout. Keep the dispatch checkpoint current across compaction/resume.
+worker's checkout, the main checkout or a file in the user's home (a live runbook, a skill):
+write that change out in the handback for Thomas to apply after the merge. Keep the dispatch checkpoint current across compaction/resume.
 
 ## Full ticket
 

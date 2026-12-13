@@ -2342,9 +2342,11 @@ export const register: Register = on => {
         const ticketEntry = ticket ? ((await readRecord($, root)) ?? {})[ticket] ?? {} : {}
         const rounds = Number(ticketEntry.review_round_count ?? 0)
         if (!pr) return { deny: `astragentic-dispatch: name the PR: \`gh pr review <number> --comment --body-file <file>\`. This checkout is detached, and the verdict is checked on that PR after it posts.` }
-        if (rounds >= 3) {
+        // 9.0.11 — the fourth is the read of round 3's fixes, ordered by Thomas: at 3 the fix had no
+        // way to an approve at its own head (one project 2026-12-12: two PRs, 14 h each, on the owner).
+        if (rounds >= 4) {
           await logRefusal($, root, me.key, 'review-rounds', `round ${rounds + 1} on PR ${pr}`)
-          return { deny: `astragentic-dispatch: ${rounds} review rounds are recorded on ${ticket} since its brief; a fourth is not yours. Post nothing; end your turn and tell Thomas, who takes it to the owner (pr-reviewer.md § How you work).` }
+          return { deny: `astragentic-dispatch: ${rounds} review rounds are recorded on ${ticket} since its brief; a fifth is not yours. Post nothing; end your turn and tell Thomas, who takes it to the owner (pr-reviewer.md § How you work).` }
         }
         const head = (await run($, ['git', 'rev-parse', 'HEAD'])).out
         if (!sha || sha !== head) {

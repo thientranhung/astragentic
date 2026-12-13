@@ -2273,8 +2273,9 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
     const recorded = r2['review:AB-5']?.review_verdict === 'approve' && r2['AB-5']?.review_verdict === 'approve' && r2['AB-5']?.review_sha === head && r2['AB-5']?.review_round_count === 1
     await post(body); await post(body)
     const fourth = await post(body)
+    const fifth = await post(body)
     fs.unlinkSync(vf)
-    console.log(JSON.stringify({ reviewWrongSha: wrongSha, reviewAfterWrong: afterWrong, reviewPlain: plain, reviewNoNumber: noNumber, reviewNotShown: notShown, reviewApprove: approve, reviewRecorded: recorded, reviewFourth: fourth }))
+    console.log(JSON.stringify({ reviewWrongSha: wrongSha, reviewAfterWrong: afterWrong, reviewPlain: plain, reviewNoNumber: noNumber, reviewNotShown: notShown, reviewApprove: approve, reviewRecorded: recorded, reviewFourth: fourth, reviewFifth: fifth }))
     return
   }
   if (mode === 'lensoff') {
@@ -3580,8 +3581,8 @@ EOS
     bad "shaper spec lens" "$out"
   fi
   out="$(mod_drive "$MOD" reviewpane)"
-  if says "$out" '"reviewWrongSha":"deny:held","reviewAfterWrong":null,"reviewPlain":"pass:ran","reviewNoNumber":"deny:held","reviewNotShown":null,"reviewApprove":"pass:ran","reviewRecorded":true,"reviewFourth":"deny:held"'; then
-    ok "a PR Reviewer pane records its verdict only when the PR shows it, bound to its HEAD, on its own entry and the ticket's; a verdict naming another SHA or no PR number is refused; a plain comment records nothing; a fourth recorded round is refused (7.0.0)"
+  if says "$out" '"reviewWrongSha":"deny:held","reviewAfterWrong":null,"reviewPlain":"pass:ran","reviewNoNumber":"deny:held","reviewNotShown":null,"reviewApprove":"pass:ran","reviewRecorded":true,"reviewFourth":"pass:ran","reviewFifth":"deny:held"'; then
+    ok "a PR Reviewer pane records its verdict only when the PR shows it, bound to its HEAD, on its own entry and the ticket's; a verdict naming another SHA or no PR number is refused; a plain comment records nothing; a fourth recorded round (the read of round 3's fixes) posts, a fifth is refused (7.0.0, 9.0.11)"
   else
     bad "PR Reviewer verdict record" "$out"
   fi

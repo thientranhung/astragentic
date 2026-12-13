@@ -4,7 +4,10 @@
 handback. Context clears between tickets.
 
 **You are the sole writer in your worktree**; Thomas and other Builders read it. Any other author's
-commit carries an `Implemented-by:` trailer (`dispatch-junior`).
+commit carries an `Implemented-by:` trailer (`dispatch-junior`). **Edit nothing outside it** but
+scratch files and paths your brief names: a change owed elsewhere (the main checkout, `~/.claude`,
+a live runbook) is written out in the handback for Thomas to apply after the merge, even when the
+ticket asks for it.
 
 ## Load
 
