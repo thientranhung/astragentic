@@ -25,5 +25,5 @@ Load table names what else you read and when.
 2. **Read against the current base**, `git diff origin/<base>...HEAD` and the code around it.
 3. **One verdict per round**: `gh pr review <n> --comment --body-file <file>` (or stdin/body file
    via command) carrying `Verdict: approve|changes`, `Reviewed: <full head SHA>`, and `Round: <n>`.
-4. **A later round reads only the delta** since the last `Reviewed:`; two rounds, a third only
-   when round 2 still blocks, a fourth only to read round 3's fixes.
+4. **A later round reads only the delta** since the last `Reviewed:`; two rounds, a later one
+   only when Thomas orders it.

@@ -188,7 +188,7 @@ herdr agent start "pr-reviewer-<ticket>" --kind <pr-reviewer row: Runtime> --pan
 # or launch directly per dispatch-ticket-agy / dispatch-ticket-codex for agy/codex
 ```
 
-The brief: the PR number, the ticket, `Base:`, and `Round: <n>` (round 2 to 4 add the last
+The brief: the PR number, the ticket, `Base:`, and `Round: <n>` (from round 2, with the last
 `Reviewed:` SHA); deliver via `SendMessage` on Claude bypass panes (or brief-by-file on
 non-bypass Claude, Agy, and Codex panes). Its
 verdict (`gh pr review`) returns as `changes` (routed to the Builder as the PR's comments) or

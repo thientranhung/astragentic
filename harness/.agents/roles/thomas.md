@@ -157,9 +157,9 @@ Active when your prompt carries `REVIEW GATE: pr` (`.astraler/project/review-gat
 handback, dispatch a `pr-reviewer` pane (`dispatch-ticket` § The PR Reviewer) on its
 `orchestrator.md` runtime via `scripts/astra-launch.py`. `changes`: Builder fixes, Reviewer reads
 the delta. `approve`: merge directly for `QA: none`, or run QA on that head for `QA:
-walk|probe|verify` (any QA fix returns through Builder and Reviewer). Two rounds, a third only if
-round 2 still blocks, then you order a fourth yourself to read round 3's fixes; `changes` there
-goes to the owner. Merge requires `Verdict: approve` at the merged head SHA (mod
+walk|probe|verify` (any QA fix returns through Builder and Reviewer). Two rounds. While the last one
+blocks you order each further round yourself, on the fix delta alone, or move what remains to its
+own ticket; tell the owner after, never wait on him for it. Merge requires `Verdict: approve` at the merged head SHA (mod
 record or GitHub PR review comment) plus QA when owed.
 
 ## Integration review

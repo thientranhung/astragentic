@@ -2273,9 +2273,8 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
     const recorded = r2['review:AB-5']?.review_verdict === 'approve' && r2['AB-5']?.review_verdict === 'approve' && r2['AB-5']?.review_sha === head && r2['AB-5']?.review_round_count === 1
     await post(body); await post(body)
     const fourth = await post(body)
-    const fifth = await post(body)
     fs.unlinkSync(vf)
-    console.log(JSON.stringify({ reviewWrongSha: wrongSha, reviewAfterWrong: afterWrong, reviewPlain: plain, reviewNoNumber: noNumber, reviewNotShown: notShown, reviewApprove: approve, reviewRecorded: recorded, reviewFourth: fourth, reviewFifth: fifth }))
+    console.log(JSON.stringify({ reviewWrongSha: wrongSha, reviewAfterWrong: afterWrong, reviewPlain: plain, reviewNoNumber: noNumber, reviewNotShown: notShown, reviewApprove: approve, reviewRecorded: recorded, reviewFourth: fourth }))
     return
   }
   if (mode === 'lensoff') {
@@ -3092,6 +3091,28 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
   }
   const stackedMerge = [await stacked('git merge --no-ff builder/AB-6 -m x'), await stacked(`git merge --no-ff ${ab6Sha} -m x`), await stacked('git merge --no-ff builder/AB-8 -m x')].join(',')
   gitq('branch', '-q', '-D', 'builder/AB-8'); gitq('clean', '-fdq', '--', 'stack.js')
+  // 9.0.11 — syncing the base is no lane's merge: a fresh gapped lane whose tip is origin's base,
+  // stale (already in HEAD) or ahead of HEAD, and one with a commit on top of it; its own merge,
+  // by name, is still refused
+  const syncBase = await (async () => {
+    const own = gitq('symbolic-ref', '--short', 'HEAD').stdout.trim()
+    const commit = (m) => gitq('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', m)
+    const at = gitq('rev-parse', 'HEAD').stdout.trim()
+    gitq('config', 'remote.origin.url', root); gitq('config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*')
+    gitq('config', `branch.${own}.remote`, 'origin'); gitq('config', `branch.${own}.merge`, `refs/heads/${own}`)
+    gitq('update-ref', `refs/remotes/origin/${own}`, at)
+    const sync = `git merge --ff-only origin/${own}`
+    gitq('branch', 'builder/AB-8', at)
+    const out = [await stacked(sync)]
+    gitq('checkout', '-q', 'builder/AB-8'); commit('landed on origin')
+    gitq('update-ref', `refs/remotes/origin/${own}`, 'HEAD'); gitq('checkout', '-q', own)
+    out.push(await stacked(sync))
+    gitq('checkout', '-q', 'builder/AB-8'); commit('lane work'); gitq('checkout', '-q', own)
+    out.push(await stacked(sync), await stacked('git merge --no-ff builder/AB-8 -m x'))
+    gitq('branch', '-q', '-D', 'builder/AB-8'); gitq('update-ref', '-d', `refs/remotes/origin/${own}`)
+    gitq('config', '--remove-section', 'remote.origin'); gitq('config', '--remove-section', `branch.${own}`)
+    return out.join(',')
+  })()
   // 7.0.5 — a merge into a detached gate worktree is not a base merge: no "merged owing" note
   // (nizzy 11-26..28: 31 such notes, all false); `git merge-tree` is not a merge at all
   const elsewhere = await (async () => {
@@ -3335,7 +3356,7 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
   const deployNewMerge = r2d?.deny && /1 merge\(s\) since the last integration round/.test(String(r2d.deny)) && /Merge deploy-side two/.test(String(r2d.deny)) ? 'deny:named' : 'wrong'
   fs.unlinkSync(deployPlug); gd('branch', '-q', '-D', 'deploy-side')
   const deployGate = [deployNoPlug, deployNoRound, deployAfterRound, deployOther, deployNewMerge].join(',')
-  console.log(JSON.stringify({ deployGate, owedWhen, agentBuilder, agentPlugin, agentExplore, agentDev, agentPr, orcaInHerdr, orcaDocInHerdr, deadRow, deadBell, launchDoubled, launchPlain, kind, shaper, afterSend, afterAck, afterRetire, stubBells, stubLeft, deadTurnBellHeld, deadTurnBellRerung, deadTurnNoDouble, staleBells, staleRow, ownerBells, herdrClaim, subagentHeld, heldCleared, latestChip, mergeGap, mergeFull, mergeUi, mergeEmpty, mergeTddByBranch, mergeTddNoTest, prGate, prGhFallback, armOffDispatcher, armOffIntegration, mergeByShaLiveGapped, mergeByShaLiveFull, stackedMerge, elsewhere, briefNoQa, briefQaPlan, briefUiNoSections, briefUiUxNa, briefUiStd, briefUiSections, briefNoUi, briefUpgrade, briefAdvisor, closeRefusal, selfCloseHerdr, roleWritten, briefOverTarget, briefUnderTarget, briefToRegistered, log }))
+  console.log(JSON.stringify({ deployGate, owedWhen, agentBuilder, agentPlugin, agentExplore, agentDev, agentPr, orcaInHerdr, orcaDocInHerdr, deadRow, deadBell, launchDoubled, launchPlain, kind, shaper, afterSend, afterAck, afterRetire, stubBells, stubLeft, deadTurnBellHeld, deadTurnBellRerung, deadTurnNoDouble, staleBells, staleRow, ownerBells, herdrClaim, subagentHeld, heldCleared, latestChip, mergeGap, mergeFull, mergeUi, mergeEmpty, mergeTddByBranch, mergeTddNoTest, prGate, prGhFallback, armOffDispatcher, armOffIntegration, mergeByShaLiveGapped, mergeByShaLiveFull, stackedMerge, syncBase, elsewhere, briefNoQa, briefQaPlan, briefUiNoSections, briefUiUxNa, briefUiStd, briefUiSections, briefNoUi, briefUpgrade, briefAdvisor, closeRefusal, selfCloseHerdr, roleWritten, briefOverTarget, briefUnderTarget, briefToRegistered, log }))
 })().catch(e => { console.error(e); process.exit(2) })
 DRVEOS
   mod_drive() {  # $1 mod dir → prints {afterSend, afterAck, afterRetire}
@@ -3412,6 +3433,11 @@ DRVEOS
     ok "stacked lanes: merging a reviewed lane by branch or sha is judged on that lane, not on a gapped live lane whose branch carries it; the gapped lane's own merge is still refused (9.0.10)"
   else
     bad "stacked lane merge (9.0.10)" "$(printf '%s' "$out" | grep -o '"stackedMerge":"[^"]*"' | head -1)"
+  fi
+  if says "$out" '"syncBase":"pass:ran,pass:ran,pass:ran,deny:held"'; then
+    ok "fast-forwarding the base to its upstream is judged on no lane, though a gapped lane starts at that commit or carries it; that lane's own merge is still refused (9.0.11)"
+  else
+    bad "base sync (9.0.11)" "$(printf '%s' "$out" | grep -o '"syncBase":"[^"]*"' | head -1)"
   fi
   if says "$out" '"mergeByShaLiveGapped":"pass:ran:AB-6:-"' && says "$out" '"mergeByShaLiveFull":"pass:ran:AB-6:-"'; then
     ok "a merge by sha names the lane whose branch carries that commit: the live lane its message cites is neither noted as merged nor, with a gapped record, able to refuse the merge (5.0.9)"
@@ -3581,8 +3607,8 @@ EOS
     bad "shaper spec lens" "$out"
   fi
   out="$(mod_drive "$MOD" reviewpane)"
-  if says "$out" '"reviewWrongSha":"deny:held","reviewAfterWrong":null,"reviewPlain":"pass:ran","reviewNoNumber":"deny:held","reviewNotShown":null,"reviewApprove":"pass:ran","reviewRecorded":true,"reviewFourth":"pass:ran","reviewFifth":"deny:held"'; then
-    ok "a PR Reviewer pane records its verdict only when the PR shows it, bound to its HEAD, on its own entry and the ticket's; a verdict naming another SHA or no PR number is refused; a plain comment records nothing; a fourth recorded round (the read of round 3's fixes) posts, a fifth is refused (7.0.0, 9.0.11)"
+  if says "$out" '"reviewWrongSha":"deny:held","reviewAfterWrong":null,"reviewPlain":"pass:ran","reviewNoNumber":"deny:held","reviewNotShown":null,"reviewApprove":"pass:ran","reviewRecorded":true,"reviewFourth":"pass:ran"'; then
+    ok "a PR Reviewer pane records its verdict only when the PR shows it, bound to its HEAD, on its own entry and the ticket's; a verdict naming another SHA or no PR number is refused; a plain comment records nothing; a fourth recorded round posts (7.0.0, 9.0.11)"
   else
     bad "PR Reviewer verdict record" "$out"
   fi

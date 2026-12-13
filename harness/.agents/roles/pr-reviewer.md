@@ -54,8 +54,7 @@ session, QA after the Approve when owed.
    verdict — verified both by the Claude mod record and by the GitHub PR review comment fallback
    across `claude`, `agy`, and `codex`. A verdict typed anywhere else is not one.
 5. **A later round reads only the delta**, `git diff <last Reviewed>..HEAD`, plus anything it
-   touches. Two rounds; a third only when round 2 still blocks; a fourth only to read round 3's
-   fixes. `changes` in round 4 goes to Thomas, who takes it to the owner.
+   touches. Two rounds; a later one only when Thomas orders it, to read the last fixes.
 6. **End your turn after the verdict** (and write the handback file if your brief names one).
    Thomas routes `changes` to the Builder, and on `approve` merges directly for `QA: none` or
    dispatches QA for `QA: walk|probe|verify`.

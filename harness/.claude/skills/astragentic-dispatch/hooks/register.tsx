@@ -2342,12 +2342,9 @@ export const register: Register = on => {
         const ticketEntry = ticket ? ((await readRecord($, root)) ?? {})[ticket] ?? {} : {}
         const rounds = Number(ticketEntry.review_round_count ?? 0)
         if (!pr) return { deny: `astragentic-dispatch: name the PR: \`gh pr review <number> --comment --body-file <file>\`. This checkout is detached, and the verdict is checked on that PR after it posts.` }
-        // 9.0.11 — the fourth is the read of round 3's fixes, ordered by Thomas: at 3 the fix had no
-        // way to an approve at its own head (one project 2026-12-12: two PRs, 14 h each, on the owner).
-        if (rounds >= 4) {
-          await logRefusal($, root, me.key, 'review-rounds', `round ${rounds + 1} on PR ${pr}`)
-          return { deny: `astragentic-dispatch: ${rounds} review rounds are recorded on ${ticket} since its brief; a fifth is not yours. Post nothing; end your turn and tell Thomas, who takes it to the owner (pr-reviewer.md § How you work).` }
-        }
+        // No round limit here since 9.0.11: at 4 it fired 3 times on one project, twice on a third
+        // round (round 2 posted twice) and once on a fourth its dispatcher had ordered, holding a
+        // blocking finding off the PR. A round opens only on Thomas's dispatch; the count is kept.
         const head = (await run($, ['git', 'rev-parse', 'HEAD'])).out
         if (!sha || sha !== head) {
           await logRefusal($, root, me.key, 'review-verdict', `Reviewed: ${sha ?? '(none)'} vs HEAD ${head}`)
@@ -2699,13 +2696,18 @@ export const register: Register = on => {
     }
     const tip = ref && !/[$`]/.test(ref) ? await run($, ['git', '-C', root, 'rev-parse', '--verify', '-q', `${ref}^{commit}`]) : null
     const mergedSha = tip && tip.code === 0 && /^[0-9a-f]{40}$/.test(tip.out) ? tip.out : ''
+    // A COMMIT THE BASE ALREADY HOLDS, HERE OR ON ITS UPSTREAM, IS NO LANE'S MERGE (9.0.11). One
+    // downstream project 2026-12-13: `git merge --ff-only origin/main` was refused twice with the
+    // review gaps of a Builder that had not committed yet: its tip WAS origin/main. A lane the
+    // merge names by key or branch is still judged.
+    const inside = async (of: string) => (await run($, ['git', '-C', root, 'merge-base', '--is-ancestor', mergedSha, of])).code === 0
+    const landed = mergedSha !== '' && (await inside('HEAD') || await inside('@{upstream}'))
     const carriesTip = async (branch: string): Promise<'tip' | 'carries' | false> => {
-      if (!mergedSha || !branch) return false
+      if (!mergedSha || landed || !branch) return false
       const b = await run($, ['git', '-C', root, 'rev-parse', '--verify', '-q', `${branch}^{commit}`])
       if (b.code !== 0) return false
       if (b.out === mergedSha) return 'tip'
-      if ((await run($, ['git', '-C', root, 'merge-base', '--is-ancestor', mergedSha, b.out])).code !== 0) return false
-      return (await run($, ['git', '-C', root, 'merge-base', '--is-ancestor', mergedSha, 'HEAD'])).code !== 0 ? 'carries' : false
+      return await inside(b.out) ? 'carries' : false
     }
     // A LANE THAT MERELY CARRIES THE MERGED COMMIT IS NOT THE MERGED LANE WHEN ANOTHER IS NAMED
     // (9.0.10). One downstream project 2026-12-10: lane B's brief had it merge lane A's branch
