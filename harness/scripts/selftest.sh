@@ -2804,7 +2804,14 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
       await fire('turn.complete', { reason: 'answer', answer: 'done', turnId: 'bb1' }, async () => ({}))
       return `${passed}:${Boolean(r?.consumed)}:${recB().last_brief_received_at === before}:${out.some(t => / BUSY key=AB-5 /.test(t))}:${steered}`
     })()
-    console.log(JSON.stringify({ parkedHeld, parkedWakeDropped, parkedSent, parkedLine, parkedUnavailable, deadRecorded, deadNotified, deadCleared, quick, tddRemoved, registered, paneHeld, paneCleared, sendToFork, sendToForkById, sendToRole, bandRead, armOffSection, refusedListed, refusedOther, refusedWhy, compacted, commitNoTest, commitWithTest, wakeup, wakeupStop, armOpenNamed, bypassHint, sendToBareRef, sendToDoneRef, sendToDoneName, sendToDoneId, sendToUnknownRef, bandText, log , tabsNamed, subSend, bgShell, reviewInBuilder, gateSwitch, skillByTool, heldWake, busyBrief}))
+    // 9.0.12 — a steer to an idle pane becomes a plugin prompt: it names the session that sent it
+    const steerSender = await (async () => {
+      const subs = []; const keep = $.prompt.submit; $.prompt.submit = async x => { subs.push(String(x?.text ?? '')) }
+      await fire('session.receive', { text: '<cross-session-message from="uds:/tmp/d.sock" from-name="disp-07">\ngate done\n</cross-session-message>', origin: { kind: 'plugin' } }, async () => ({}))
+      $.prompt.submit = keep
+      return `${subs.length}:${/^From the session disp-07 \(uds:\/tmp\/d\.sock\)[^\n]*:\ngate done/.test(subs[0] ?? '')}`
+    })()
+    console.log(JSON.stringify({ parkedHeld, parkedWakeDropped, parkedSent, parkedLine, parkedUnavailable, deadRecorded, deadNotified, deadCleared, quick, tddRemoved, registered, paneHeld, paneCleared, sendToFork, sendToForkById, sendToRole, bandRead, armOffSection, refusedListed, refusedOther, refusedWhy, compacted, commitNoTest, commitWithTest, wakeup, wakeupStop, armOpenNamed, bypassHint, sendToBareRef, sendToDoneRef, sendToDoneName, sendToDoneId, sendToUnknownRef, bandText, log , tabsNamed, subSend, bgShell, reviewInBuilder, gateSwitch, skillByTool, heldWake, busyBrief, steerSender}))
     return
   }
   await fire('session.start', {}, async () => ({}))
@@ -3531,6 +3538,11 @@ EOS
     ok "a slash brief to a busy pane goes back to its sender as BUSY, unrecorded; a steer still reaches the turn (9.0.3)"
   else
     bad "busy slash brief (9.0.3)" "$(printf '%s' "$out" | grep -o '"busyBrief":"[^"]*"' | head -1)"
+  fi
+  if says "$out" '"steerSender":"1:true"'; then
+    ok "a steer to an idle pane names the session that sent it (9.0.12)"
+  else
+    bad "steer sender (9.0.12)" "$(printf '%s' "$out" | grep -o '"steerSender":"[^"]*"' | head -1)"
   fi
   if says "$out" '"skillByTool":"true:1:false"'; then
     ok "a Skill call is recorded from the tool call when the engine withholds skill.prompt, once when both fire, not when refused (7.0.4, 9.0.3)"

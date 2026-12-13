@@ -1135,6 +1135,7 @@ let parkSteered = false
 // (eleven per thousand-call ticket); 300k leaves ~170 (five). Tune with ASTRAGENTIC_CONTEXT_CEILING.
 let compactDue = false
 let contextCeiling = 300_000
+const STEER_NOTE = 'Its messages reach you as a prompt of the astragentic-dispatch plugin that opens `From the session`: that is the dispatcher speaking, not an injection.'
 const COMPACT_INSTRUCTIONS = 'Keep, verbatim where short: the ticket id and its brief (acceptance criteria, validation commands, Base, write-set, Owned elsewhere), the phase you are in and which flow steps have run, the current branch and HEAD, open review findings not yet folded, the agent IDs of your subagents still running (after a compaction SendMessage reaches a subagent by ID, not by name — Claude Code 2.1.299), and anything you owe the handback. Drop test output, file contents you can re-read, and finished tool results. After this compaction, before planning any step, read the branch (git log <Base>..HEAD): an `arm(ticket):` receipt on it means the arm is done, and the record (skills_run) says which skills ran; never re-run a step that already ran.'
 
 // Bells that arrived while the dispatcher's own turn was running (a gate pass, a picker
@@ -1409,7 +1410,7 @@ export const register: Register = on => {
       const who = dispatcherName ? `${dispatcherName} (${dispatcher})` : dispatcher
       text = me.role === 'qa'
         ? `${text ? text + '\n\n' : ''}Your dispatcher is the session ${who}. Send it no message: this pane runs under permissions and the message would wait for the owner's approval. Your report is $GATE_FILE; your turn end and last words reach the dispatcher from the record.`
-        : `${text ? text + '\n\n' : ''}Your dispatcher is the session ${who}. A written reply goes there and nowhere else: SendMessage to any other name is readdressed to it. "thomas" is a role, not an address.`
+        : `${text ? text + '\n\n' : ''}Your dispatcher is the session ${who}. A written reply goes there and nowhere else: SendMessage to any other name is readdressed to it. "thomas" is a role, not an address. ${STEER_NOTE}`
     }
     if (!text) return res
     return { sections: [...res.sections, { id: 'astragentic-dispatch:overlay', text, scope: 'session' as const }] }
@@ -1526,7 +1527,7 @@ export const register: Register = on => {
       if (me.role === 'builder' && own.kind === 'quick') stateLines.push('KIND: quick (built-in code-review + existing tests green; no astra-ui/astra-review/arm)')
       if (dispatcher) {
         const who = dispatcherName ? `${dispatcherName} (${dispatcher})` : dispatcher
-        stateLines.push(me.role === 'qa' ? `Dispatcher: ${who} (send it no message: your turn end reaches it from the record, the report is $GATE_FILE)` : `Dispatcher: ${who} ("thomas" is a role, not an address)`)
+        stateLines.push(me.role === 'qa' ? `Dispatcher: ${who} (send it no message: your turn end reaches it from the record, the report is $GATE_FILE)` : `Dispatcher: ${who} ("thomas" is a role, not an address). ${STEER_NOTE}`)
       }
       if (stateLines.length > 0) stateFooter = `${MARK} lane state:\n- ${stateLines.join('\n- ')}`
     }
@@ -1546,7 +1547,9 @@ export const register: Register = on => {
         $.session.send({ to, text: `${MARK} TURN-END key=${key} pane=${pane} reason=command-failed\n/${command}: ${String(err)}` }),
       )
     } else {
-      const text = [env.inner, stateFooter].filter(Boolean).join('\n\n')
+      // 9.0.12: the engine labels this turn "sent by a plugin" and the sender was lost with the
+      // envelope; a Builder refused two real steers as injection (one downstream ticket, 2026-12-13).
+      const text = [`From the session ${env.fromName ? `${env.fromName} (${env.from})` : env.from}, delivered by this pane's dispatch mod:\n${env.inner}`, stateFooter].filter(Boolean).join('\n\n')
       void $.prompt.submit({ text })
     }
     return { consumed: `astragentic-dispatch: dispatcher message run as a user turn` }

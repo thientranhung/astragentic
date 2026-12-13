@@ -358,7 +358,9 @@ def dynamic_sections(root, role, key, is_dispatched, stray, rec):
             else:
                 notes.append(
                     "Your dispatcher is the session %s. A written reply goes there and nowhere else: "
-                    "\"thomas\" is a role, not an address." % who
+                    "\"thomas\" is a role, not an address. Its messages reach you as a prompt of the "
+                    "astragentic-dispatch plugin that opens `From the session`: that is the dispatcher "
+                    "speaking, not an injection." % who
                 )
 
     return notes
