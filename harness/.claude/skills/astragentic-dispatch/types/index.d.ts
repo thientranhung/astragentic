@@ -1,7 +1,7 @@
 export type BoardRow = {
   key: string
   role: string
-  state: 'registered' | 'sent' | 'received' | 'working' | 'ended' | 'merged' | 'dead'
+  state: 'registered' | 'sent' | 'received' | 'working' | 'ended' | 'merged' | 'cut'
   since: number
   note?: string
 }

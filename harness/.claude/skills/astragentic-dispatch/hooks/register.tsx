@@ -563,10 +563,12 @@ function parseEnvelope(text: string): Envelope | null {
   return { from, fromName: attrs.match(/\bfrom-name="([^"]*)"/)?.[1] ?? '', inner: (m?.[2] ?? '').trim() }
 }
 
-// 5.0.9: a turn that ended on an API error or a refusal left a pane whose model cannot go on;
-// the bell says so on its first line, so the dispatcher redispatches instead of waiting.
-function deadNote(reason: string): string {
-  return reason === 'error' || reason === 'refusal' ? ' The pane is DEAD: its model call failed and it cannot continue — do not wait on it; its last words name the cause, fix that and redispatch.' : ''
+// 5.0.9 said "the pane is DEAD, redispatch". Measured on two projects, 2026-11-12 to 12-14: 83 of
+// 86 errored turns went on in the same session (68 of 68 network drops and sleeps), and 0 of 88
+// bells named the cause. The pane is open and keeps its context; only the turn was cut.
+function cutNote(reason: string): string {
+  if (reason === 'refusal') return ' The model refused the request; the pane is open and its session intact. Read its last words, then steer it.'
+  return reason === 'error' ? ' Its model call failed and the turn was cut; the pane is open, its session intact, and it may already have gone on by itself. Read the "Stopped on:" line: a lost connection or a sleeping computer → steer the same pane to continue; a usage limit → steer it after the reset; a login or billing error → tell the owner. Do not redispatch over it.' : ''
 }
 
 function parseMark(inner: string): { kind: string; key: string; pane: string; reason: string; body: string } | null {
@@ -1052,8 +1054,8 @@ async function refreshBoard($: any, root: string | null, sends: Map<string, numb
       const stale = w && now - (w.at ?? now) > HOLD_STALE_MS
       rows.push({ key, role, state: 'working', since: lastReceivedAt(entry), note: w ? `${w.n} agent(s) still running, turn end held${stale ? ` ${ago(now - w.at)} — stale, read that pane` : ''}` : undefined })
     } else if (entry.last_turn_end_at && entry.last_turn_error) {
-      // 5.0.9: the pane's last turn died on an API error or a refusal; its model cannot continue
-      rows.push({ key, role, state: 'dead', since: entry.last_turn_end_at, note: `${entry.last_turn_error.reason}: ${entry.last_turn_error.text || 'no text'} — redispatch, do not wait` })
+      // the pane's last turn was cut by an API error or a refusal; its session is intact
+      rows.push({ key, role, state: 'cut', since: entry.last_turn_end_at, note: `${entry.last_turn_error.reason}: ${entry.last_turn_error.text || 'no text'} — pane open, steer it to continue` })
     } else if (entry.last_turn_end_at) {
       rows.push({ key, role, state: 'ended', since: entry.last_turn_end_at, note: [entry.last_turn_reason, qaNote].filter(Boolean).join(' · ') || undefined })
     } else {
@@ -1139,7 +1141,7 @@ async function wakeFromRecord($: any, root: string, bell: (text: string) => void
     // bells on one night read as "not delivered" and arrived as news already collected).
     bell(role === 'qa'
       ? `${MARK} ${role} ${key} ended its turn (${mark?.reason ?? 'unknown'}) — by the record, a gate pane's path (within the 30 s poll). Collect $GATE_FILE as GATE.md § 3 says; a verdict is the file, not this bell.\n\nIts last words:\n${mark?.body ?? ''}`
-      : `${MARK} ${role} ${key} ended its turn (${mark?.reason ?? 'unknown'}).${deadNote(mark?.reason ?? '')} Read from the record: its TURN-END message was not delivered (${pending.reason}). A bell, not proof: verify by artifact before acting.\n\nIts last words:\n${mark?.body ?? ''}`)
+      : `${MARK} ${role} ${key} ended its turn (${mark?.reason ?? 'unknown'}).${cutNote(mark?.reason ?? '')} Read from the record: its TURN-END message was not delivered (${pending.reason}). A bell, not proof: verify by artifact before acting.\n\nIts last words:\n${mark?.body ?? ''}`)
   }
 }
 
@@ -1488,7 +1490,7 @@ export const register: Register = on => {
       await refreshBoard($, root, sends)
       if (rec[mark.key]?.turn_end_pending) await patchRecord($, root, mark.key, { turn_end_pending: null })
       const role = rec[mark.key]?.role ?? 'agent'
-      bell($, `${MARK} ${role} ${mark.key} ended its turn (${mark.reason}).${deadNote(mark.reason)} A bell, not proof: verify by artifact before acting.\n\nIts last words:\n${mark.body}`)
+      bell($, `${MARK} ${role} ${mark.key} ended its turn (${mark.reason}).${cutNote(mark.reason)} A bell, not proof: verify by artifact before acting.\n\nIts last words:\n${mark.body}`)
       return { consumed: `astragentic-dispatch: ${mark.key} turn end handed to the dispatcher` }
     }
 
@@ -1686,7 +1688,7 @@ export const register: Register = on => {
     }
     const grace = await turnEndGraceMs($)
     const finish = async () => {
-    // A DEAD PANE IS NEWS FOR A PERSON, NOT FOR A MODEL (5.0.9). Measured on one project,
+    // A CUT TURN IS NEWS FOR A PERSON, NOT ONLY FOR A MODEL (5.0.9). Measured on one project,
     // 2026-10-30 18:39Z: three panes lost auth within seven minutes (two Builders, then their
     // dispatcher). Each Builder's TURN-END reason=error reached the dispatcher inside 7 min,
     // and the dispatcher's own call died on the same error, so the bell rang into a dead session
@@ -1694,11 +1696,16 @@ export const register: Register = on => {
     // An errored or refused turn therefore also writes its first line on the record, which the
     // board reads red with no model, and shows a desktop notification from this pane itself.
     const dead = e.reason === 'error' || e.reason === 'refusal'
-    const deadLine = dead ? (e.answer.split('\n').find(l => l.trim()) ?? '').trim().slice(0, 200) : ''
+    // `e.answer` does not carry the API error: "" in both live probes (2.1.346), and empty or the
+    // words before the cut in all 88 bells. The session's last message does.
+    const last = e.reason === 'error' ? await $.session.messages({ last: 1 }).catch(() => []) : []
+    const errText = Array.isArray(last) && last.at(-1)?.role === 'assistant' ? last.at(-1)?.text : ''
+    const deadLine = dead ? ((errText || e.answer).split('\n').find(l => l.trim()) ?? '').trim().slice(0, 200) : ''
+    const stopped = dead ? `Stopped on: ${deadLine || 'no text'}\n` : ''
     const lastErr = dead ? { at: await $.clock.now(), reason: e.reason, text: deadLine } : null
     if (dead && me.role !== 'resident') {
       // Orca has no notification command (`orca --help`, 1.4.254): the record and the board carry it there.
-      if (me.host !== 'orca') await herdrJson($, ['notification', 'show', `${me.role} ${me.key} died (${e.reason})`, '--body', deadLine || 'the turn ended on an API error with no text', '--sound', 'request'])
+      if (me.host !== 'orca') await herdrJson($, ['notification', 'show', `${me.role} ${me.key} was cut off (${e.reason})`, '--body', deadLine || 'the turn ended on an API error with no text', '--sound', 'request'])
       $.ui.status(`turn ended on ${e.reason}: ${deadLine.slice(0, 80) || 'no text'} — on the record; the dispatcher's board reads it red`)
     }
     // The lane is retired when its entry has left the record (cleanup) or names another pane:
@@ -1729,7 +1736,7 @@ export const register: Register = on => {
       // address; the dispatcher's poll wakes from it.
       if (root && me.role !== 'resident') {
         await patchRecord($, root, me.key, { last_turn_end_at: await $.clock.now(), last_turn_reason: e.reason, last_turn_error: lastErr,
-          turn_end_pending: { at: await $.clock.now(), reason: me.role === 'qa' ? 'QA pane: the brief arrived by herdr agent prompt, and the record is a gate pane\'s turn-end path (GATE.md § 3)' : me.resumed ? 'the pane was resumed without its launch environment (a host restart); its dispatcher address went with the old process' : 'no dispatcher address (brief did not arrive through the mod)', text: `${MARK} TURN-END key=${me.key} pane=${me.pane} reason=${e.reason}\n${e.answer.slice(-1500)}` } })
+          turn_end_pending: { at: await $.clock.now(), reason: me.role === 'qa' ? 'QA pane: the brief arrived by herdr agent prompt, and the record is a gate pane\'s turn-end path (GATE.md § 3)' : me.resumed ? 'the pane was resumed without its launch environment (a host restart); its dispatcher address went with the old process' : 'no dispatcher address (brief did not arrive through the mod)', text: `${MARK} TURN-END key=${me.key} pane=${me.pane} reason=${e.reason}\n${stopped}${e.answer.slice(-1500)}` } })
         await refreshFlow($, root, me.key)
       }
       return
@@ -1747,7 +1754,7 @@ export const register: Register = on => {
       if (armJobOpen) flow += `Arm job open: a codex-companion review was launched --background and no \`result\` or \`cancel\` read it. No bell comes for a companion job; this pane is parked, not waiting. Steer it to \`status <job-id> --wait --timeout-ms 480000\` in the foreground, then \`result\` (codex-arm § Waiting).\n`
       if (tabsOpen > 0) flow += `Browser tabs open: ${tabsOpen} — this pane ran \`agent-browser … tab new\` and has not closed ${tabsOpen === 1 ? 'it' : 'them'}. The browser is shared: steer the pane to \`tab close\` its own tab(s) before its lane is cleaned up.\n`
     }
-    const text = `${MARK} TURN-END key=${me.key} pane=${me.pane} reason=${e.reason}\n${flow}${answer}`
+    const text = `${MARK} TURN-END key=${me.key} pane=${me.pane} reason=${e.reason}\n${stopped}${flow}${answer}`
     const sent = await $.session.send({ to: dispatcher, text })
     undelivered = sent.isDelivered ? '' : String(sent.reason ?? 'not delivered')
     if (!sent.isDelivered) {
@@ -2956,7 +2963,7 @@ export const register: Register = on => {
         <Text dimColor>{[b.version ? `astragentic ${b.version}` : '', b.branch ? `⎇ ${b.branch}` : ''].filter(Boolean).join(' · ')}</Text>
         {rows.length === 0 && <Text dimColor>No live dispatches.</Text>}
         {rows.map(r => (
-          <Text color={r.note === 'not confirmed received' || r.state === 'merged' || r.state === 'dead' || (r.note ?? '').includes('— stale') ? 'red' : undefined}>
+          <Text color={r.note === 'not confirmed received' || r.state === 'merged' || r.state === 'cut' || (r.note ?? '').includes('— stale') ? 'red' : undefined}>
             {r.key.padEnd(14)} {r.role.padEnd(8)} {r.state.padEnd(10)} {ago(now - r.since).padStart(4)} {r.note ?? ''}
           </Text>
         ))}

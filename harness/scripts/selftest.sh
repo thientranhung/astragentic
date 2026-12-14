@@ -2169,6 +2169,7 @@ const log = []
 const herdrCalls = []
 const orcaCalls = []
 let liveAgents = []
+let lastMessage = ''  // the session's newest message, as `$.session.messages({ last: 1 })` gives it
 let tick = 0
 let everyFn = async () => {}
 let ghShows = ''   // what `gh pr view --json reviews` prints in the stub
@@ -2182,7 +2183,7 @@ const $ = {
   env: { get: async k => k === 'HARNESS_HOOK_LOG' ? process.env.HARNESS_HOOK_LOG : k === 'CLAUDE_CODE_MESSAGING_SOCKET' ? selfSock : k === 'ASTRAGENTIC_REPO' ? root : k === 'HOME' ? homeDir : k === 'ASTRA_TURN_END_GRACE_MS' ? '120' : (k === 'ORCA_TERMINAL_HANDLE' && selfOrca !== undefined) ? selfOrca : (k === 'HERDR_TAB_ID' && selfTab !== undefined) ? selfTab : (k === 'HERDR_PANE_ID' && selfPane !== undefined) ? selfPane : (isOrcaHost && k === 'ORCA_PANE_KEY') ? 'tab5:leaf5' : (isOrcaHost && k === 'ORCA_TAB_ID') ? 'tab5' : (isOrcaHost && k === 'ORCA_TERMINAL_HANDLE') ? 'term_5' : (isOrca && k === 'ASTRA_DISPATCH') ? 'ticket:AB-5' : (isOrcaHost && k === 'ORCA_CLI_BIN_DIR') ? '/orca/bin' : isOrcaHost ? undefined : k === 'HERDR_ENV' ? '1' : (isPane && k === 'HERDR_TAB_ID') ? 't5' : (isPane && k === 'HERDR_PANE_ID') ? 'p5' : undefined },
   clock: { now: async () => { tick = Math.max(tick + 1, Date.now()); return tick }, every: (_ms, fn) => { everyFn = fn } },
   command: { register: () => {}, run: async () => ({}) },
-  session: { id: async () => 'disp', send: async () => ({ isDelivered: true }), usage: async () => ({ startedAt: 0, context: { tokens: 1000, window: 1_000_000, percent: 0 } }), compact: async () => ({}) },
+  session: { id: async () => 'disp', send: async () => ({ isDelivered: true }), usage: async () => ({ startedAt: 0, context: { tokens: 1000, window: 1_000_000, percent: 0 } }), compact: async () => ({}), messages: async () => [{ role: 'assistant', text: lastMessage, toolUses: [] }] },
   fs: { read: async p => fs.readFileSync(p, 'utf8'), write: async (p, t) => fs.writeFileSync(p, t), exists: async p => fs.existsSync(p) },
   process: { run: async (argv, o = {}) => { if (argv[0] === 'gh' && ghShows !== null) return { exitCode: 0, stdout: ghShows, stderr: '' }; if (argv[0] === 'herdr') { herdrCalls.push(argv) } if (String(argv[0]).endsWith('/orca') || argv[0] === 'orca') { orcaCalls.push(argv); const h = argv[1] === 'terminal' && argv[2] === 'show' ? argv[argv.indexOf('--terminal') + 1] : null; return { exitCode: 0, stdout: h ? `{"ok":true,"result":{"terminal":{"handle":"${h}","orphaned":${h !== 'term_5'},"connected":${h !== 'term_dead'}}}}` : '{"ok":true}', stderr: '' } } if (argv[0] === 'herdr') return { exitCode: 0, stdout: argv[1] === 'tab' ? ((mode === 'qapane' || mode === 'qagate') ? '{"result":{"tab":{"label":"qa:AB-5"}}}' : mode === 'reviewpane' ? '{"result":{"tab":{"label":"review:AB-5"}}}' : (mode === 'shaperpane' || mode === 'lensoff') ? '{"result":{"tab":{"label":"spec:AB-5"}}}' : '{"result":{"tab":{"label":"ticket:AB-5"}}}') : '{}', stderr: '' }; const r = require('child_process').spawnSync(argv[0], argv.slice(1), { cwd: o.cwd ?? root, encoding: 'utf8', env: { ...process.env, ...(o.env ?? {}) } }); return { exitCode: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' } } },
   ui: { status: t => log.push(t), toast: () => {}, open: () => {}, resolve: () => ({ Box: 'Box', Text: 'Text' }) },
@@ -2756,10 +2757,16 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
     // together, the bells rang into a dead dispatcher, the owner found out 36 h later)
     herdrCalls.length = 0
     await fire('turn.start', { text: '', turnId: 'td1' }, async () => ({}))
-    await fire('turn.complete', { reason: 'error', answer: 'Your organization has disabled Claude subscription access for Claude Code · Use an API key instead', turnId: 'td1' }, async () => ({}))
+    // 9.0.13 — the event's `answer` never holds the error (0 of 88 field bells named it; live probe,
+    // 2.1.346: ""), the session's last message does
+    const cutSent = []; const keepCut = $.session.send; $.session.send = async m => { cutSent.push(String(m?.text ?? '')); return { isDelivered: true } }
+    lastMessage = 'Your organization has disabled Claude subscription access for Claude Code · Use an API key instead'
+    await fire('turn.complete', { reason: 'error', answer: 'Now replace that whole test', turnId: 'td1' }, async () => ({}))
+    $.session.send = keepCut; lastMessage = ''
+    const cutNamed = [...cutSent, String(rec()['AB-5']?.turn_end_pending?.text ?? '')].some(x => /reason=error\nStopped on: Your organization has disabled/.test(x))
     const deadErr = rec()['AB-5']?.last_turn_error
     const deadRecorded = deadErr?.reason === 'error' && /disabled Claude subscription/.test(String(deadErr?.text ?? ''))
-    const deadNotified = herdrCalls.some(a => a[1] === 'notification' && a[2] === 'show' && /AB-5 died \(error\)/.test(String(a[3])) && /disabled Claude subscription/.test(String(a[5])))
+    const deadNotified = herdrCalls.some(a => a[1] === 'notification' && a[2] === 'show' && /AB-5 was cut off \(error\)/.test(String(a[3])) && /disabled Claude subscription/.test(String(a[5])))
     await fire('turn.start', { text: '', turnId: 'td2' }, async () => ({}))
     await fire('turn.complete', { reason: 'answer', answer: 'back', turnId: 'td2' }, async () => ({}))
     const deadCleared = rec()['AB-5']?.last_turn_error === null
@@ -2860,7 +2867,7 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
       $.prompt.submit = keep
       return `${subs.length}:${/^From the session disp-07 \(uds:\/tmp\/d\.sock\)[^\n]*:\ngate done/.test(subs[0] ?? '')}`
     })()
-    console.log(JSON.stringify({ parkedHeld, parkedWakeDropped, parkedSent, parkedLine, parkedUnavailable, deadRecorded, deadNotified, deadCleared, quick, tddRemoved, registered, paneHeld, paneCleared, sendToFork, sendToForkById, sendToRole, bandRead, armOffSection, refusedListed, refusedOther, refusedWhy, compacted, commitNoTest, commitWithTest, wakeup, wakeupStop, armOpenNamed, bypassHint, sendToBareRef, sendToDoneRef, sendToDoneName, sendToDoneId, sendToUnknownRef, bandText, log , tabsNamed, subSend, bgShell, reviewInBuilder, gateSwitch, skillByTool, heldWake, busyBrief, steerSender}))
+    console.log(JSON.stringify({ parkedHeld, parkedWakeDropped, parkedSent, parkedLine, parkedUnavailable, deadRecorded, deadNotified, deadCleared, cutNamed, quick, tddRemoved, registered, paneHeld, paneCleared, sendToFork, sendToForkById, sendToRole, bandRead, armOffSection, refusedListed, refusedOther, refusedWhy, compacted, commitNoTest, commitWithTest, wakeup, wakeupStop, armOpenNamed, bypassHint, sendToBareRef, sendToDoneRef, sendToDoneName, sendToDoneId, sendToUnknownRef, bandText, log , tabsNamed, subSend, bgShell, reviewInBuilder, gateSwitch, skillByTool, heldWake, busyBrief, steerSender}))
     return
   }
   await fire('session.start', {}, async () => ({}))
@@ -3181,14 +3188,14 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
     return out
   })()
   gitq('branch', '-q', '-D', 'builder/AB-6'); gitq('branch', '-q', '-D', 'builder/AB-7'); gitq('clean', '-fdq', '--', 'feat.js', 'feat.test.js', 'live.js')
-  // 5.0.9 — a lane whose last turn died reads `dead`, red, with the error's first line; its bell
-  // says redispatch on the first line; a launch whose argv repeats the executable is refused
+  // 5.0.9 — a lane whose last turn was cut reads `cut`, red, with the error's first line; its bell
+  // says the pane is open and to steer it, never to redispatch (9.0.13: 83 of 86 went on); a launch whose argv repeats the executable is refused
   fs.writeFileSync(path.join(root, '.astraler/state/dispatch-record.json'), JSON.stringify({ 'AB-9': { role: 'builder', pane_id: 'p9', tab_id: 't9', session_id: 's9', last_brief_received_at: 10, last_turn_end_at: 20, last_turn_reason: 'error', last_turn_error: { at: 20, reason: 'error', text: 'Your organization has disabled Claude subscription access' } } }))
   await fire('prompt.submit', { text: 'hello', origin: { kind: 'composer' } }, async () => ({}))
   const deadRow = await rows()
   bells.length = 0
   await fire('session.receive', { text: `<cross-session-message from="uds:/tmp/y.sock" from-name="builder-ab-9">\n[astragentic-dispatch] TURN-END key=AB-9 pane=p9 reason=error\nYour organization has disabled Claude subscription access</cross-session-message>`, origin: { kind: 'plugin' } }, async () => ({}))
-  const deadBell = bells.length === 1 && /ended its turn \(error\)\. The pane is DEAD/.test(bells[0])
+  const deadBell = bells.length === 1 && /ended its turn \(error\)\. Its model call failed and the turn was cut; the pane is open/.test(bells[0]) && /Do not redispatch over it/.test(bells[0]) && !/DEAD/.test(bells[0])
   const launchOf = async (command) => { let ran = false; const r = await fire('tool.call', { tool: 'Bash', command }, async () => { ran = true; return {} }); return `${r?.deny ? 'deny' : 'pass'}:${ran ? 'ran' : 'held'}` }
   const launchDoubled = await launchOf('herdr agent start "builder-ab-9" --kind claude --pane p9 --timeout 60000 -- claude --dangerously-skip-permissions --agent builder --model m')
   const launchPlain = await launchOf('herdr agent start "builder-ab-9" --kind claude --pane p9 --timeout 60000 -- --dangerously-skip-permissions --agent builder --model m')
@@ -3501,7 +3508,7 @@ DRVEOS
     bad "mod merge by sha" "$out"
   fi
   # 5.0.9 — a dead lane (one project, 2026-10-30: three panes lost auth together, the owner found
-  # out 36 h later) reads red on the board and its bell says redispatch; the launch guard refuses
+  # out 36 h later) reads red on the board; the launch guard refuses
   # an argv that repeats the executable --kind supplies (same project, 2026-11-01, one launch)
   if says "$out" '"owedWhen":{"localNote":false,"localBriefRefused":false,"mergeResult":false,"laterMerge":true,"pushedNote":true,"pushedBriefRefused":true}'; then
     ok "the tracker write-back is owed once the work is on origin's base (6.1.13): a local merge waiting on its gate puts no note on the prompt and refuses no brief, its own result does not name the ticket it brought in (7.0.5) while a later merge does, and on origin both refuse"
@@ -3518,8 +3525,8 @@ DRVEOS
   else
     bad "mod one host per session" "$(printf '%s' "$out" | grep -o '"orcaInHerdr":"[^"]*","orcaDocInHerdr":"[^"]*"')"
   fi
-  if says "$out" '"deadRow":"AB-9:dead:error: Your organization has disabled Claude subscription access — redispatch, do not wait"' && says "$out" '"deadBell":true,"launchDoubled":"deny:held","launchPlain":"pass:ran"'; then
-    ok "a lane whose last turn died reads dead with the error's first line; its turn-end bell says the pane is dead on its first line; a launch argv that repeats the --kind executable is refused and the plain one passes (5.0.9)"
+  if says "$out" '"deadRow":"AB-9:cut:error: Your organization has disabled Claude subscription access — pane open, steer it to continue"' && says "$out" '"deadBell":true,"launchDoubled":"deny:held","launchPlain":"pass:ran"'; then
+    ok "a lane whose last turn was cut reads cut with the error's first line; its bell says the pane is open and to steer it, not redispatch (9.0.13); a launch argv that repeats the --kind executable is refused and the plain one passes (5.0.9)"
   else
     bad "mod dead lane / launch argv" "$out"
   fi
@@ -3625,8 +3632,8 @@ EOS
   else
     bad "subagent send to the dispatcher (6.1.24)" "$(printf '%s' "$out" | grep -o '"subSend":"[^"]*"' | head -1)"
   fi
-  if says "$out" '"deadRecorded":true,"deadNotified":true,"deadCleared":true'; then
-    ok "a turn that ends on an API error writes its first line on the record and shows a desktop notification from the pane itself; the next answered turn clears it (5.0.9)"
+  if says "$out" '"deadRecorded":true,"deadNotified":true,"deadCleared":true,"cutNamed":true'; then
+    ok "a turn that ends on an API error writes the session's last message on the record and in the turn end, not the event's answer, and shows a desktop notification; the next answered turn clears it (5.0.9, 9.0.13)"
   else
     bad "mod dead turn" "$out"
   fi
