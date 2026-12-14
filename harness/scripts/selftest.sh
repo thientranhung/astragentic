@@ -2144,7 +2144,7 @@ else
 // a brief sent to a "name [ref]" address followed by its RECEIVED ack from the bare name.
 const fs = require('fs'), path = require('path'), Module = require('module')
 const [,, modDir, root, tsPath, mode] = process.argv
-const isPane = mode === 'pane' || mode === 'qapane' || mode === 'qagate' || mode === 'reviewpane' || mode === 'orcapane' || mode === 'shaperpane' || mode === 'lensoff'
+const isPane = mode === 'pane' || mode === 'qapane' || mode === 'qagate' || mode === 'reviewpane' || mode === 'orcapane' || mode === 'shaperpane' || mode === 'lensoff' || mode === 'recordpane'
 const isOrca = mode === 'orcapane'
 const isOrcaResume = String(mode).startsWith('orcaresume')  // 6.1.9: a pane Orca restored with a bare `claude --resume`
 const isOrcaHost = isOrca || mode === 'orcadisp' || isOrcaResume  // 6.1.1: a dispatcher at the root of an Orca-hosted session
@@ -2344,6 +2344,55 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
     const composedR = await fire('prompt.compose', {}, async () => ({ sections: [] }))
     const strayTold = (composedR?.sections ?? []).some(x => /^STOP — This session is the builder of AB-7/.test(String(x.text)) && /cd \/wt\/AB-7 && claude --resume disp/.test(String(x.text)))
     console.log(JSON.stringify({ strayTold, resumeHost: e7.host ?? null, resumeBranchKept: e7.branch === (mode === 'orcaresume-stray' ? 'ticket/other' : here), resumeGate: `${r?.deny ? 'deny' : 'pass'}:${ran ? 'ran' : 'held'}`, resumeTerminal: e7.terminal ?? null, resumeTurnEnd: Boolean(e7.last_turn_end_at), resumePending: /TURN-END key=AB-7 pane=tab5:leaf5 reason=answer/.test(String(e7.turn_end_pending?.text ?? '')), resumeWhy: /host restart/.test(String(e7.turn_end_pending?.reason ?? '')) }))
+    return
+  }
+  if (mode === 'record' || mode === 'recordpane') {
+    // 9.0.12 — the record is written by many panes at once and read by all of them. Real child
+    // processes overlap here (the default stub is spawnSync, where no race can happen).
+    const recPath = path.join(root, '.astraler/state/dispatch-record.json')
+    $.process.run = (argv, o = {}) => new Promise(res => { if (argv[0] === 'herdr') return res({ exitCode: 0, stdout: argv[1] === 'tab' ? '{"result":{"tab":{"label":"ticket:AB-5"}}}' : '{}', stderr: '' }); if (argv[0] === 'gh') return res({ exitCode: 1, stdout: '', stderr: '' }); require('child_process').execFile(argv[0], argv.slice(1), { cwd: o.cwd ?? root, encoding: 'utf8' }, (err, stdout, stderr) => res({ exitCode: err ? (typeof err.code === 'number' ? err.code : 1) : 0, stdout, stderr })) })
+    const msg = (from, inner) => ({ text: `<cross-session-message from="uds:/tmp/${from}.sock" from-name="${from}">\n${inner}\n</cross-session-message>`, origin: { kind: 'plugin' } })
+    const garbage = '{"AB-5": {"role": '
+    const sentOut = []; $.session.send = async x => { sentOut.push(String(x?.text ?? '')); return { isDelivered: true } }
+    if (mode === 'recordpane') {
+      await fire('session.start', { cwd: root }, async () => ({}))
+      await fire('session.receive', msg('d', '/astra-implement-with-tdd AB-5'), async () => ({}))
+      fs.writeFileSync(recPath, garbage)
+      await fire('turn.start', { text: 'x', turnId: 'r1' }, async () => ({}))
+      await fire('turn.complete', { reason: 'answer', answer: 'handback at abc', turnId: 'r1' }, async () => ({}))
+      await new Promise(r => setTimeout(r, 400))
+      console.log(JSON.stringify({ paneUnreadable: sentOut.filter(t => / TURN-END key=AB-5 /.test(t)).length }))
+      return
+    }
+    const keys = Array.from({ length: 12 }, (_, i) => `AB-${i + 1}`)
+    const full = Object.fromEntries(keys.map((k, i) => [k, { role: 'builder', pane_id: `p${i}`, tab_id: `t${i}`, worktree: root, note: 'x'.repeat(i) }]))
+    // weight, so that the read-to-write window is wide enough for 12 processes to meet in it
+    const heavy = Object.fromEntries(Object.entries(full).map(([k, e]) => [k, { ...e, pad: Array(20000).fill('0123456789') }]))
+    const bells = []; $.prompt.submit = async p => { bells.push(String(p.text)) }
+    fs.writeFileSync(recPath, JSON.stringify(heavy, null, 2) + '\n')
+    await fire('session.start', { cwd: root }, async () => ({}))
+    let badReads = 0, looking = true
+    const look = (async () => { while (looking) { try { JSON.parse(fs.readFileSync(recPath, 'utf8')) } catch { badReads++ } await new Promise(r => setTimeout(r, 1)) } })()
+    await Promise.all(keys.map((k, i) => fire('session.receive', msg(`b${i}`, `[astragentic-dispatch] RECEIVED key=${k} pane=p${i}`), async () => ({}))))
+    looking = false; await look
+    let acked = -1; try { acked = Object.values(JSON.parse(fs.readFileSync(recPath, 'utf8'))).filter(e => e.acked_at).length } catch {}
+    const leftover = fs.readdirSync(path.dirname(recPath)).filter(f => /\.tmp$/.test(f)).length
+    const recordRace = `${acked}:${badReads}:${leftover}`
+    // the shape found downstream: a whole object, then the tail of the longer one before it
+    const whole = JSON.stringify(full, null, 2) + '\n'
+    fs.writeFileSync(recPath, whole + whole.slice(-120))
+    await fire('session.receive', msg('b1', '[astragentic-dispatch] TURN-END key=AB-2 pane=p1 reason=answer\ndone'), async () => ({}))
+    await fire('session.receive', msg('b1', '[astragentic-dispatch] RECEIVED key=AB-2 pane=p1'), async () => ({}))
+    let healed = false; try { healed = Object.keys(JSON.parse(fs.readFileSync(recPath, 'utf8'))).length === 12 } catch {}
+    const recordTorn = `${bells.filter(t => /AB-2 ended its turn/.test(t)).length}:${healed}`
+    // beyond repair: the turn end still reaches the model, merges wait, one bell says why
+    fs.writeFileSync(recPath, garbage); bells.length = 0
+    let passed = false
+    await fire('session.receive', msg('b1', '[astragentic-dispatch] TURN-END key=AB-2 pane=p1 reason=answer\ndone'), async () => { passed = true; return {} })
+    const m = await fire('tool.call', { tool: 'Bash', command: 'git merge --no-ff feat/x' }, async () => ({}))
+    for (let i = 0; i < 4; i++) await every()
+    const recordGarbage = `${passed}:${/not valid JSON/.test(String(m?.deny ?? ''))}:${bells.filter(t => /is not valid JSON/.test(t)).length}:${fs.readFileSync(recPath, 'utf8') === garbage}`
+    console.log(JSON.stringify({ recordRace, recordTorn, recordGarbage }))
     return
   }
   if (mode === 'orcadisp') {
@@ -3480,6 +3529,13 @@ DRVEOS
     ok "kind (4.6.0): a quick label sets kind before the brief goes; an unlabelled ticket is refused where the plug exists and keeps the last kind; the jira reader informs only; a quick record merges on the built-in review alone and not without it; an unkinded record is refused; the merge note and the dispatcher's prompt name the quick lane; the band is a header and one row per lane"
   else
     bad "kind (4.6.0)" "$(printf '%s' "$out" | grep -o '"kind":{[^}]*}' | head -1)"
+  fi
+  # 9.0.12 — the dispatch record under many writers, torn, and unreadable
+  out="$(mod_drive "$MOD" record; mod_drive "$MOD" recordpane)"
+  if says "$out" '"recordRace":"12:0:0","recordTorn":"1:true","recordGarbage":"true:true:1:true"' && says "$out" '"paneUnreadable":1'; then
+    ok "12 overlapping record writes all land and no read sees a torn file; a torn record still rings and is repaired by the next write; an unreadable one drops no turn end, refuses merges and rings once (9.0.12)"
+  else
+    bad "dispatch record (9.0.12)" "$out"
   fi
   # 4.4.0 — the tracker on events only. The band ticks every 30 s; a Jira count through twg took
   # 5.4 s (measured 2026-10-24), and on the clock that is ≈2,880 calls a day per dispatcher.

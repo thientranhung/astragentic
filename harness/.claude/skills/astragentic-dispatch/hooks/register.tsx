@@ -698,30 +698,61 @@ async function readRecord($: any, root: string): Promise<Record<string, Entry> |
   } catch {
     return {}
   }
-  try {
-    const parsed = JSON.parse(text)
-    return parsed && typeof parsed === 'object' ? parsed : null
-  } catch {
-    return null
+  // A shorter write over a longer one left a whole object and the tail of the old one (9.0.12,
+  // below). The first object is the newer write, so it is the record.
+  for (const t of [text, text.slice(0, text.indexOf('\n}\n') + 2)]) {
+    try {
+      const parsed = JSON.parse(t)
+      if (parsed && typeof parsed === 'object') return parsed
+    } catch {}
   }
+  return null
+}
+
+// ONE WRITER AT A TIME, AND NEVER IN PLACE (9.0.12). Every pane read the record, changed it and
+// wrote the whole file back with `$.fs.write`. One downstream project, 2026-12-14: two panes wrote
+// together, the file held 12,691 characters of JSON and 194 of the older text, every reader took
+// it for an empty record, and four finished Builders waited up to 3 h 28 min with no bell. So the
+// read, the change and the rename run in one process under a lock on the state directory: `flock`
+// goes with the process that holds it, so a killed pane leaves no lock behind.
+const RECORD_WRITER = `
+import fcntl, json, os, sys
+path, key, patch, drop = sys.argv[1], sys.argv[2], json.loads(sys.argv[3]), json.loads(sys.argv[4])
+d = os.path.dirname(path)
+os.makedirs(d, exist_ok=True)
+fcntl.flock(os.open(d, os.O_RDONLY), fcntl.LOCK_EX)
+try:
+    with open(path, encoding="utf-8") as f: text = f.read()
+except FileNotFoundError:
+    text = "{}"
+try: rec = json.JSONDecoder().raw_decode(text.lstrip())[0]
+except ValueError: sys.exit(3)
+if not isinstance(rec, dict): sys.exit(3)
+if patch is None:
+    if key not in rec: sys.exit(0)
+    del rec[key]
+else:
+    rec[key] = {**(rec.get(key) or {}), **patch}
+    for k in drop: rec[key].pop(k, None)
+tmp = "%s.%d.tmp" % (path, os.getpid())
+with open(tmp, "w", encoding="utf-8", errors="replace") as f:
+    f.write(json.dumps(rec, indent=2, ensure_ascii=False) + chr(10))
+os.replace(tmp, path)
+`
+
+async function writeRecord($: any, root: string, key: string, patch: Entry | null): Promise<boolean> {
+  const drop = Object.entries(patch ?? {}).filter(([, v]) => v === undefined).map(([k]) => k)
+  const r = await run($, ['python3', '-I', '-c', RECORD_WRITER, `${root}/${RECORD}`, key, JSON.stringify(patch), JSON.stringify(drop)], 20_000)
+  if (r.code !== 0) $.ui.status(r.code === 3 ? `${RECORD} is not valid JSON; not written` : `${RECORD} not written: ${r.out.slice(-160)}`)
+  return r.code === 0
 }
 
 async function patchRecord($: any, root: string, key: string, patch: Entry): Promise<boolean> {
-  const rec = await readRecord($, root)
-  if (rec === null) {
-    $.ui.status(`${RECORD} is not valid JSON; not written`)
-    return false
-  }
-  rec[key] = { ...(rec[key] ?? {}), ...patch }
-  await $.fs.write(`${root}/${RECORD}`, JSON.stringify(rec, null, 2) + '\n')
-  return true
+  return await writeRecord($, root, key, patch)
 }
 
 async function deleteRecordKey($: any, root: string, key: string): Promise<void> {
-  const rec = await readRecord($, root)
-  if (rec === null || !(key in rec)) return
-  delete rec[key]
-  await $.fs.write(`${root}/${RECORD}`, JSON.stringify(rec, null, 2) + '\n')
+  await writeRecord($, root, key, null)
 }
 
 async function run($: any, argv: string[], timeoutMs = 10_000, cwd?: string, env?: Record<string, string>): Promise<{ code: number; out: string }> {
@@ -1061,8 +1092,15 @@ async function refreshBoard($: any, root: string | null, sends: Map<string, numb
 // The second delivery path for a turn end (see turn.complete on the dispatched side): an entry
 // whose pane could not send its TURN-END has it in the record, and the dispatcher's own mod
 // submits the same prompt from there, once. Measured latency bound: the 30 s poll.
+let recordBadTicks = 0
 async function wakeFromRecord($: any, root: string, bell: (text: string) => void): Promise<void> {
-  const rec = (await readRecord($, root)) ?? {}
+  const rec = await readRecord($, root)
+  if (rec === null) {
+    // Once per break, on the second tick, so a file caught mid-repair rings nobody.
+    if (++recordBadTicks === 2) bell(`${MARK} ${RECORD} is not valid JSON. The board is blind, merges are refused, and a turn end reaches you only as a plain message. Keep a copy, repair it to one JSON object, then read each live pane once.`)
+    return
+  }
+  recordBadTicks = 0
   const now = await $.clock.now()
   // EVERY session at the project root without a dispatched tab runs this poll, not only
   // Thomas's: a BA or Quick pane does too, and the first poll to see a bell stamps it rung for
@@ -1426,7 +1464,10 @@ export const register: Register = on => {
       // dispatcher side: consume only MARK messages that match the record
       const mark = parseMark(env.inner)
       if (!mark || !root) return next(e)
-      const rec = (await readRecord($, root)) ?? {}
+      const rec = await readRecord($, root)
+      // Unreadable is not "retired": nothing to match against, so the message goes to the model as
+      // the peer message it is (9.0.12; four turn ends were dropped here or never sent).
+      if (rec === null) return next(e)
       if (rec[mark.key]?.pane_id !== mark.pane) {
         // A TURN-END from a lane the record no longer holds — its worktree removed, its entry
         // reaped — read as live work when it fell through here as a plain message (measured
@@ -1664,8 +1705,8 @@ export const register: Register = on => {
     // writing here would recreate a stub entry, and the turn end would reach the dispatcher as
     // a recap of finished work (measured downstream, 2026-10-13).
     if (root && me.role !== 'resident') {
-      const own = ((await readRecord($, root)) ?? {})[me.key]
-      if (own?.pane_id !== me.pane) {
+      const recNow = await readRecord($, root)
+      if (recNow !== null && recNow[me.key]?.pane_id !== me.pane) {
         $.ui.status(`${me.key} is no longer in the record (lane retired) — turn end not reported`)
         return
       }
@@ -2379,7 +2420,8 @@ export const register: Register = on => {
 
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     if (me || !root) return next(e)
-    const rec = (await readRecord($, root)) ?? {}
+    const recRead = await readRecord($, root)
+    const rec = recRead ?? {}
     const cmd = runnable(e.command)
 
     // -- an Orca pane is opened from the base checkout's workspace (6.1.12) ------------------
@@ -2664,6 +2706,7 @@ export const register: Register = on => {
     // -- a merge: the tracker write-back is owed from this moment, so say so in the result -----
     const merge = new RegExp(AT_COMMAND + String.raw`(?:git\s+(?:-C\s+\S+\s+)?merge(?![-\w])|gh\s+pr\s+merge\b)`).test(cmd)
     if (!merge) return next(e)
+    if (recRead === null) return { deny: `astragentic-dispatch: ${RECORD} is not valid JSON, so no lane's review can be read. Keep a copy, repair it to one JSON object, then merge.` }
     const isPr = /\bgh\s+pr\s+merge\b/.test(e.command)
     // A PR merged on the remote never reaches the local base, so ancestry cannot see it.
     // Mark the entries the command names, by ticket id or by the PR's head branch.

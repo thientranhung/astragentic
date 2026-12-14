@@ -1,3 +1,23 @@
+# Astragentic 9.0.12
+
+**Two panes writing the dispatch record together no longer tear it, and an unreadable record no longer
+swallows a Builder's handback; a relayed steer names its sender.** From nizzy (cross-session reports,
+2026-12-13 and 2026-12-14).
+
+| change | số đo | nguồn |
+|---|---|---|
+| **The dispatch record is changed by one writer at a time and replaced by rename.** A file torn by an older mod is read as its first whole object and repaired by the next write | a torn record hid four finished Builders for up to 3 h 28 min. 12 overlapping writes: the old mod kept 1, this one keeps 12 | four Builder transcripts, `selftest.sh` (`recordRace`, `recordTorn`) |
+| **Unreadable is not "lane retired".** The Builder still sends its turn end, the dispatcher still receives it, merges are refused with the reason, and one bell says the record needs repair | both sides dropped the turn end without a word; 0 merges happened while the gate was blind | hook code, git log, `selftest.sh` (`recordGarbage`, `paneUnreadable`) |
+| **A steer to an idle pane opens `From the session <name> (<address>)`**, and the pane is told its dispatcher's messages arrive that way | 2 refusals on 1 ticket in 1,013 relayed turns: the Builder took its dispatcher for an injected prompt | transcripts, `selftest.sh` (`steerSender`) |
+
+Claude lane only: the record and the relay belong to the Claude dispatch mod. Codex and Agy panes never
+write the record. The writer needs `python3`, which the harness's hooks already require.
+
+By hand downstream: upgrade; restart Claude Thomas; let running panes finish or reopen them. A pane
+opened before the upgrade still writes the record the old way until it closes.
+
+---
+
 # Astragentic 9.0.11
 
 **Thomas orders every review round after the second himself; syncing the base is judged on no lane; a
