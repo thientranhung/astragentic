@@ -1,3 +1,20 @@
+# Astragentic 9.0.13
+
+**A turn cut by an API error no longer rings "The pane is DEAD … redispatch": the bell says the pane is
+open and names the error.** From nizzy (cross-session report, 2026-12-14).
+
+| change | số đo | nguồn |
+|---|---|---|
+| **The bell for a turn that ended on `error` says the turn was cut and the pane is open, and says what to do for each cause**: a lost connection or a sleeping computer → steer the same pane to continue; a usage limit → steer it after the reset; a login or billing error → tell the owner. The board reads `cut`, still red | 88 DEAD bells on nizzy and inception since 2026-11-12; of 86 turns cut by an API error, 83 went on in the same session (68 of 68 network drops and sleeps) | dispatcher and pane transcripts |
+| **The turn end carries `Stopped on: <error>`**, read from the session's last message; the record and the desktop notification carry the same line | 0 of 88 bells named the cause: `turn.complete` gives `answer: ""` on an API error (live probe, Claude Code 2.1.346, 2 of 2) | probe, `selftest.sh` (`cutNamed`, `deadRow`, `deadBell`) |
+
+Claude lane only: the bell is the Claude dispatch mod's. Live pane to dispatcher: chưa đo.
+
+By hand downstream: upgrade; restart Claude Thomas. A pane opened before the upgrade still sends the old
+bell until it closes.
+
+---
+
 # Astragentic 9.0.12
 
 **Two panes writing the dispatch record together no longer tear it, and an unreadable record no longer
