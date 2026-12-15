@@ -558,6 +558,10 @@ PY
           for _hs in "$RELEASE_DIR"/harness/scripts/hook-*.py; do
             [ -f "$_hs" ] || continue
             _hb="$(basename "$_hs")"
+            # Only a script the shipped settings.json names belongs in it: hook-agy.py is wired
+            # from .agents/agents/<role>/hooks.json, and --plan named it as a possible removal
+            # on every upgrade (one downstream project, 9.0.12).
+            grep -q "$_hb" "$SRC" 2>/dev/null || continue
             grep -q "$_hb" "$DST" 2>/dev/null || MISSING_SCRIPTS="$MISSING_SCRIPTS $_hb"
           done
           # MERGE WHAT CANNOT BE A DELIBERATE REMOVAL. A hook event, or a hook script under an

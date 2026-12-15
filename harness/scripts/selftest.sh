@@ -980,6 +980,27 @@ if bash "$ROOT/install.sh" "$T1" >/dev/null 2>&1 && [ -d "$T1/.astraler/releases
   else
     bad "staged install.sh under an ignored .astraler/" "exit non-zero, or the release was not staged at $T9/.astraler/releases/$V"
   fi
+  # 9.0.13: --plan names a hook script missing from an owner-kept settings.json only when the shipped
+  # settings.json names it; hook-agy.py is wired from .agents/agents/<role>/hooks.json and was named
+  # as a possible removal on every plan (one downstream project, 9.0.12)
+  T11="$TMP/t11"; rm -rf "$T11"; mkdir -p "$T11"
+  ( cd "$T11" && git init -q && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m init ) >/dev/null 2>&1
+  ASTRALER_IN_SELFTEST=1 bash "$ROOT/install.sh" "$T11" --apply >/dev/null 2>&1
+  python3 - "$T11/.claude/settings.json" <<'PY'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p))
+for ev, entries in d.get("hooks", {}).items():
+    for e in entries:
+        e["hooks"] = [h for h in e.get("hooks", []) if "hook-git-guard.py" not in h.get("command", "")]
+json.dump(d, open(p, "w"), indent=2)
+PY
+  _p11="$(ASTRALER_IN_SELFTEST=1 bash "$T11/.astraler/releases/$V/install.sh" "$T11" --plan 2>&1)"
+  _a11="$(printf '%s\n' "$_p11" | grep -A3 'ships hook script(s) your copy never names' | tr '\n' ' ')"
+  if says "$_a11" "hook-git-guard.py" && ! says "$_a11" "hook-agy.py"; then
+    ok "--plan names a removed settings.json hook script and never hook-agy.py, which Agy's hooks.json wires (9.0.13)"
+  else
+    bad "plan missing hook scripts" "ACTION lines: $_a11"
+  fi
   # 7.0.1: an owner-launched role the package adds is launched by the applied release's README, so a
   # fresh project without its own launcher line is not failed on it (one project, 2026-11-27: `dev`)
   T10="$TMP/t10"; rm -rf "$T10"; mkdir -p "$T10"
