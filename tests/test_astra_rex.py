@@ -1,6 +1,7 @@
 """Real linked worktrees; substitute only the host and model CLIs."""
 import json
 import os
+import pty
 from pathlib import Path
 import shutil
 import subprocess
@@ -42,7 +43,11 @@ class RexTests(unittest.TestCase):
                  '-c', 'commit.gpgsign=false', 'commit', '-qm', 'fixture')
         self.git('worktree', 'add', '-q', '--detach', str(self.ws))
         for name, body in {
-            'rex': '''test "$1" = run && test "$3" = parent || exit 2
+            'rex': '''case "$1" in
+run) test "$3" = parent || exit 2;;
+window) test "$2" = new && test "$4" = parent || exit 2;;
+*) exit 3;;
+esac
 while [ "$1" != -- ]; do shift; done
 shift
 printf '%s\\n' "$@" > "$HOME/argv"
@@ -71,13 +76,51 @@ exit "${FAIL:-0}"''',
         return json.loads(result.stdout) if result.stdout else result.stderr
 
     def dispatch(self, role='qa', key='qa:A-1', code=0):
-        return self.cli('dispatch', role, key, '--workspace', self.ws, '--brief', self.brief, code=code)
+        return self.cli('dispatch', role, key, '--workspace', self.ws, '--brief', self.brief, '--headless', code=code)
 
     def work(self, block='child', code=0, **env):
         cmd = (self.base.parent / 'argv').read_text().splitlines()
         done = subprocess.run(cmd, cwd=self.ws, env={**self.env, 'REX_BLOCK': block, **env},
                               capture_output=True, text=True)
         self.assertEqual(done.returncode, code, done.stderr + done.stdout)
+
+    def test_interactive_turns_are_delivered_before_exit(self):
+        job = self.cli('dispatch', 'qa', 'qa:A-1', '--workspace', self.ws, '--brief', self.brief)
+        exe = self.base.parent / 'omp'
+        exe.write_text('''#!/usr/bin/env python3
+import json, os, subprocess, sys
+assert os.isatty(0) and os.isatty(1) and '--print' not in sys.argv
+cmd = json.loads(os.environ['ASTRA_REX_EVENTS'])
+for i in [1, 2]:
+    subprocess.run([*cmd, 'start'], check=True)
+    assert subprocess.run([*cmd, 'end'], input='{}', text=True, stderr=subprocess.DEVNULL,
+                          env=dict(os.environ, REX_BLOCK='foreign')).returncode != 0
+    subprocess.run([*cmd, 'end'], input=json.dumps({'stop':'stop', 'answer':str(i)}), text=True, check=True)
+    assert os.read(0, 1) == b'x'
+''')
+        cmd = (self.base.parent / 'argv').read_text().splitlines()
+        master, slave = pty.openpty()
+        import tty
+        tty.setraw(slave)
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        proc = subprocess.Popen(cmd, cwd=self.ws, env={**self.env, 'REX_BLOCK': 'child'}, stdin=slave, stdout=slave)
+        try:
+            for n in [1, 2]:
+                row = self.cli('result', job['id'], '--wait', '5', '--after', str(n-1))
+                self.assertEqual(row['state'], 'answered', row)
+                self.assertTrue(row['open'])
+                self.assertEqual((row['answer'], row['turn']), (str(n), n))
+                self.assertIn('active dispatch', self.dispatch(code=1))
+                self.assertNotIn('answer', self.cli('result', job['id'], '--after', str(n)))
+                self.assertIn('collected turn', self.cli('close', job['id'], '--turn', str(n-1), code=1))
+                os.write(master, b'x')
+            self.assertEqual(proc.wait(timeout=5), 0)
+            self.assertFalse(self.cli('result', job['id'])['open'])
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=5)
 
     def test_handback_requires_identity_and_single_delivery(self):
         job = self.dispatch()

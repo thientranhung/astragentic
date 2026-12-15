@@ -1,3 +1,19 @@
+# Astragentic 9.1.2
+
+**Interactive OMP workers on Rex.**
+
+| change | số đo | nguồn |
+|---|---|---|
+| OMP opens a named tab by default. Watch tools, type a follow-up and collect each answer without exiting. | 2 turns in one tab, 1 more after checkout reuse; both workers exited 0 | Rex 1.0.1 + OMP 19.6.1 scratch dispatches `fc5b3112649f4eba83b38a26b13f83e4`, `143ea198ad3249bfb323921a1773e72a` |
+| Reject stale close requests and duplicate dispatches while the tab is open. | 2 turns tested with a PTY and stub CLIs | `tests/test_astra_rex.py` |
+
+By hand: upgrade the payload and restart Thomas. Existing print workers do not switch modes.
+Use `--headless` for one-shot OMP jobs. Collect follow-ups with `result ID --after N --wait 60`.
+Exit OMP or use `close ID --turn N` after collecting the final turn, before checkout reuse.
+An answer is not gate approval. Claude on Rex stays in print mode; Orca and Herdr are unchanged.
+
+---
+
 # Astragentic 9.1.1
 
 **Session-scoped OMP approvals and one review path per ticket.**

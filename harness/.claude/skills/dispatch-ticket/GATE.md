@@ -23,9 +23,9 @@ A context-starved reviewer judges "clean", never "right". The prompt carries:
 **Pane mechanics.** QA gets its own tab `qa:<artifact-key>` and its own **detached** worktree at the reviewed SHA, in the same workspace. Sharing the Builder's worktree destroys independence.
 
 **Rex (`REX_BLOCK`):** keep all gate-file and detached checkout setup through the HEAD
-check below. Replace the interactive launch and delivery with [Rex print workers](SKILL.md#rex-print-workers)
+check below. Use [Rex workers](SKILL.md#rex-workers)
 using `qa`, `qa:<artifact-key>`, the detached path and a plain-text brief containing `Mode:`
-and the unique absolute `$GATE_FILE`. Only `omp` or `claude` print is supported on Rex.
+and the unique absolute `$GATE_FILE`. OMP is interactive by default; Claude uses print.
 For a ticket, use the exact ticket ID as artifact key. Require `Mode: walk|probe|verify`,
 `Reviewed: <full SHA>` and one `Verdict:` line in the report. Dispatch after approval.
 On `answered`, collect and verify the actual file per §3; `answer` cannot replace it.

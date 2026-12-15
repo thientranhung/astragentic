@@ -80,7 +80,7 @@ says `Arm: off (orchestrator)`. `yes` enables it where Codex is installed.
 **Runtime** is `claude`, `agy`, `codex` or `omp`. `scripts/astra-launch.py` reads only Active
 assignments. To opt in, set individual rows to `omp`, select an OMP model and leave Advisor
 blank. Start Thomas with `python3 scripts/astra-launch.py thomas`. In Rex (`REX_BLOCK`), use
-`dispatch-ticket` § Rex print workers (OMP or Claude); elsewhere keep interactive adapters.
+`dispatch-ticket` § Rex workers (interactive OMP by default, Claude print); elsewhere keep interactive adapters.
 
 For an owner-approved OMP session, run `python3 scripts/astra-launch.py thomas --yolo`
 directly in Rex. This selects `--approval-mode yolo` for Thomas and his OMP Rex workers

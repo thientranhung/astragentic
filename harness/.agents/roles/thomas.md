@@ -108,7 +108,7 @@ branch**; check the worktree.
 effort uncompacted. For user surfaces, run `astra-ux` with the owner first and cite journeys in the
 brief: `UX: <prd path> — UJ-n, …` or `UX: n/a — <why>` (required by mod, 5.0.9).
 
-**Dispatch** via `dispatch-ticket`. With `REX_BLOCK`, use its Rex print protocol; a result
+**Dispatch** via `dispatch-ticket`. With `REX_BLOCK`, use its Rex worker protocol; a result
 is not a gate receipt. Otherwise follow the interactive runtime adapter. One ticket, one
 Builder, one pane, one worktree. Builders run Build &
 Verify (`builder.md` + `builder-<runtime>.md`, no mandatory RED-first ceremony).

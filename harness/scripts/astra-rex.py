@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run one isolated print worker per Rex block. An answer is never a gate receipt."""
+"""Run isolated Rex workers. A completed turn is never a gate receipt."""
 import argparse
 from contextlib import ExitStack
 import fcntl
@@ -8,6 +8,8 @@ import os
 from pathlib import Path
 import re
 import runpy
+import signal
+import socket
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -100,6 +102,24 @@ def load(folder):
     return row
 
 
+def current(folder):
+    row = load(folder)
+    if not row.get('open'):
+        return row
+    with (folder / 'terminal.lock').open('a') as lease:
+        try:
+            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return row
+        row = load(folder)
+        if row.get('open'):
+            row['open'] = False
+            if row['state'] in ACTIVE:
+                row.update(state='failed', error='worker supervisor lost')
+            save(folder, row)
+    return row
+
+
 def launch(base, ws, row):
     build = runpy.run_path(str(SCRIPT.with_name('astra-launch.py')))['build_launch_plan']
     plan = build(row['role'], base, workspace=ws, kind=row['kind'], dispatch=row['key'])
@@ -145,7 +165,9 @@ def dispatch(base, lanes, args):
                workspace=str(ws), branch=branch, base_head=git(ws, 'rev-parse', 'HEAD'),
                dispatcher=parent, state='starting', qa_required=qa_required, dispatched_at=time.time())
     plan = launch(base, ws, row)
-    row.update(runtime=plan['runtime'], model=plan['model'], effort=plan['effort'])
+    interactive = plan['runtime'] == 'omp' and not args.headless
+    row.update(runtime=plan['runtime'], model=plan['model'], effort=plan['effort'],
+               interactive=interactive, turn=0)
     # Rex starts a separate process. Bind opt-in to this dispatch, not a host,
     # project setting, previous record or the worker's inherited environment.
     if (plan['runtime'] == 'omp' and
@@ -154,7 +176,8 @@ def dispatch(base, lanes, args):
     lanes.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (lanes / '.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        live = [r for p in lanes.glob('*/record.json') if (r := load(p.parent))['state'] in ACTIVE]
+        live = [r for p in lanes.glob('*/record.json')
+                if (r := current(p.parent))['state'] in ACTIVE or r.get('open')]
         for r in live:
             if r['key'] == args.key or r['workspace'] == str(ws):
                 raise ValueError('active dispatch: ' + r['id'])
@@ -168,7 +191,8 @@ def dispatch(base, lanes, args):
         (folder / 'brief.md').write_text(brief)
         save(folder, row)
         try:
-            raw = subprocess.check_output(['rex', 'run', '-s', parent, '--label', args.key,
+            command = ['window', 'new', '-s', parent] if interactive else ['run', '-s', parent, '--label']
+            raw = subprocess.check_output(['rex', *command, args.key,
                 '--focus=false', '--json', '-c', ws, '--', sys.executable, SCRIPT,
                 '_worker', row['id'], str(base)], text=True)
             block = json.loads(raw)['block_ids'][0]
@@ -181,6 +205,60 @@ def dispatch(base, lanes, args):
     return row
 
 
+def turn_event(base, folder, event):
+    with (folder.parent / '.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        row = load(folder)
+        if (not row.get('open') or row['block'] != os.environ.get('REX_BLOCK')
+                or row['id'] != os.environ.get('ASTRA_REX_WORKER') or str(Path.cwd()) != row['workspace']):
+            raise ValueError('foreign or retired worker')
+        if event == 'start':
+            for key in ('answer', 'head', 'error', 'exit_code'):
+                row.pop(key, None)
+            save(folder, row, state='running', turn=row['turn'] + 1)
+            print(row['turn'])
+            return 0
+        if not row['turn'] or row['state'] != 'running':
+            raise ValueError('no active turn')
+        data = json.load(sys.stdin)
+        text = data.get('answer', '').strip()
+        if data.get('stop') != 'stop' or not text:
+            save(folder, row, state='failed', error=data.get('stop') or 'no final answer')
+            return 0
+        ws = Path(row['workspace'])
+        head = git(ws, 'rev-parse', 'HEAD')
+        if checkout(base, ws) != row['branch'] or (not row['branch'] and head != row['base_head']):
+            save(folder, row, state='failed', error='worker checkout changed')
+            return 0
+        save(folder, row, state='answered', answer=text, head=head)
+    return 0
+
+
+def interactive_worker(base, folder, argv, env):
+    env['ASTRA_REX_EVENTS'] = json.dumps([sys.executable, str(SCRIPT), '_event', folder.name, str(base)])
+    env['ASTRA_REX_CONTROL'] = load(folder)['control']
+    code = None
+    try:
+        if not sys.stdin.isatty() or not sys.stdout.isatty():
+            raise ValueError('interactive OMP requires a Rex terminal')
+        # Keep the PTY connected. OMP remains available after the first answer.
+        # A closed terminal sends HUP to its foreground process group. Keep the
+        # supervisor alive to reap OMP and remove its temporary journal.
+        with subprocess.Popen(argv, env=env) as child:
+            signal.signal(signal.SIGINT, signal.SIG_IGN)  # Ctrl-C belongs to the TUI
+            signal.signal(signal.SIGHUP, lambda *_: child.terminate())
+            signal.signal(signal.SIGTERM, lambda *_: child.terminate())
+            code = child.wait()
+    finally:
+        with (folder.parent / '.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            row = load(folder)
+            if row['state'] in ACTIVE:
+                row.update(state='failed', error='terminal exited before handback')
+            save(folder, row, open=False, exit_code=code if code is not None else 1)
+    return code
+
+
 def worker(base, folder, resources):
     # Wait for the launcher to bind the new block before executing any brief.
     with (folder.parent / '.lock').open('a') as lock:
@@ -188,7 +266,13 @@ def worker(base, folder, resources):
         row = load(folder)
         if row['state'] != 'starting' or not row.get('block') or row['block'] != os.getenv('REX_BLOCK'):
             raise ValueError('foreign or already claimed Rex block')
-        save(folder, row, state='running')
+        if row.get('interactive'):
+            lease = resources.enter_context((folder / 'terminal.lock').open('a'))
+            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            signal.signal(signal.SIGHUP, signal.SIG_IGN)
+            control = resources.enter_context(TemporaryDirectory(prefix='astra-', dir='/tmp'))
+            row['control'] = str(Path(control) / 'exit.sock')
+        save(folder, row, state='running', open=bool(row.get('interactive')))
     try:
         ws = Path.cwd().resolve()
         if (str(ws) != row['workspace'] or checkout(base, ws) != row['branch']
@@ -197,22 +281,29 @@ def worker(base, folder, resources):
         plan = launch(base, ws, row)
         if any(plan[k] != row[k] for k in ('runtime', 'model', 'effort')):
             raise ValueError('assignment changed during launch')
-        argv = plan['argv'] + ['--print']
+        argv = plan['argv']
+        if not row.get('interactive'):
+            argv.append('--print')
         if row['runtime'] == 'omp':
             if row.get('omp_yolo') is True:
                 argv += ['--approval-mode', 'yolo']
             # OMP 19.6.1 needs a persisted session to attribute selective commits.
             # A fresh UUID per dispatch prevents accidental auto-resume across lanes.
-            if row['role'] == 'builder':
+            if row.get('interactive') or row['role'] == 'builder':
                 journal = resources.enter_context(TemporaryDirectory(prefix='astra-omp-'))
                 argv += ['--session-id', str(uuid.UUID(row['id'])), '--session-dir', journal]
             else:
                 argv.append('--no-session')
-            argv += ['--wait-async', '@' + str(folder / 'brief.md')]
+            if not row.get('interactive'):
+                argv.append('--wait-async')
+            argv.append('@' + str(folder / 'brief.md'))
         else:
             argv += ['--output-format', 'json', (folder / 'brief.md').read_text()]
         env = dict(os.environ, ASTRA_REX_WORKER=row['id'], ASTRA_DISPATCH=row['key'])
         env.pop('ASTRA_OMP_YOLO_SCOPE', None)
+        env.pop('ASTRA_REX_EVENTS', None)
+        if row.get('interactive'):
+            return interactive_worker(base, folder, argv, env)
         result = subprocess.run(argv, env=env, text=True, stdout=subprocess.PIPE, stdin=subprocess.DEVNULL)
         if result.returncode:
             save(folder, row, state='failed', exit_code=result.returncode)
@@ -230,7 +321,7 @@ def worker(base, folder, resources):
         print(answer)
         return 0
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
-        save(folder, row, state='failed', error=str(exc))
+        save(folder, load(folder), open=False, state='failed', error=str(exc))
         raise
 
 
@@ -243,12 +334,21 @@ def main():
     start.add_argument('--workspace', type=Path, required=True)
     start.add_argument('--brief', type=Path, required=True)
     start.add_argument('--kind', choices=('quick', 'full'))
+    start.add_argument('--headless', action='store_true', help='Run OMP in one-shot print mode')
+    event = commands.add_parser('_event')
+    event.add_argument('id')
+    event.add_argument('base', type=Path)
+    event.add_argument('event', choices=('start', 'end'))
+    close = commands.add_parser('close', help='Retire an idle worker after collecting its last turn')
+    close.add_argument('id')
+    close.add_argument('--turn', type=int, required=True)
     result = commands.add_parser('result')
     result.add_argument('--wait', type=int, default=0, metavar='SECONDS')
     internal = commands.add_parser('_worker')
     internal.add_argument('id')
     internal.add_argument('base', type=Path)
     result.add_argument('id')
+    result.add_argument('--after', type=int, default=0, help='Wait for an interactive turn newer than N')
     args = parser.parse_args()
     base = getattr(args, 'base', Path.cwd()).resolve()
     lanes = base / '.astraler/state/lanes/rex'
@@ -258,18 +358,59 @@ def main():
         if not re.fullmatch('[0-9a-f]{32}', args.id):
             raise ValueError('invalid dispatch id')
         folder = lanes / args.id
+        if args.command == '_event':
+            return turn_event(base, folder, args.event)
         if args.command == '_worker':
             with ExitStack() as resources:
                 return worker(base, folder, resources)
         row = load(folder)
         if row['dispatcher'] != os.getenv('REX_BLOCK'):
             raise ValueError('not this dispatcher')
-        if args.wait > 0 and row['state'] in ACTIVE:
+        if args.command == 'close':
+            with (lanes / '.lock').open('a') as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                row = current(folder)
+                if (not row.get('interactive') or not row.get('open') or row['state'] in ACTIVE
+                        or args.turn != row['turn'] or row['block'] == row['dispatcher']):
+                    raise ValueError('expected an open idle worker at the collected turn')
+                control = row['control']
+            # Never type into an owner's editor or close an entire Rex window.
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                client.settimeout(5)
+                client.connect(control)
+                client.sendall(f'{args.id}:{args.turn}'.encode())
+                client.shutdown(socket.SHUT_WR)
+                if client.recv(16) != b'ok':
+                    raise ValueError('worker busy, pending input or changed turn; leave tab open')
+            with (folder / 'terminal.lock').open('a') as lease:
+                deadline = time.monotonic() + 8
+                while True:
+                    try:
+                        fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if time.monotonic() >= deadline:
+                            raise ValueError('terminal has not exited; keep the checkout')
+                        time.sleep(0.1)
+            row = current(folder)
+        elif row.get('interactive'):
+            row = current(folder)
+            deadline = time.monotonic() + args.wait
+            while row['state'] in ACTIVE or (row.get('open') and row['turn'] <= args.after):
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    break
+                time.sleep(min(0.25, left))
+                row = current(folder)
+            if args.after and row['turn'] <= args.after and row['state'] == 'answered':
+                row.pop('answer', None)
+                row['state'] = 'waiting' if row.get('open') else 'closed'
+        elif args.wait > 0 and row['state'] in ACTIVE:
             subprocess.run(['rex', 'wait', '-s', row['dispatcher'], row['block'], '--for', f'{args.wait}s', '--json'],
                            stdout=subprocess.DEVNULL)
             row = load(folder)
     print(json.dumps(row, ensure_ascii=False))
-    return row.get('exit_code', 1) if row['state'] == 'failed' else 0
+    return (row.get('exit_code') or 1) if row['state'] == 'failed' else 0
 
 
 if __name__ == '__main__':

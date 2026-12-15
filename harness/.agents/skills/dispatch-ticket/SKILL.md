@@ -8,7 +8,7 @@ description: "Dispatch visible workers on Rex (OMP or Claude print), Herdr or Or
 Role contract: `.agents/roles/builder.md`. Runtime, model and effort per role:
 `.agents/orchestrator.md`, read at session start; an edit takes effect at the next dispatch.
 **Choose the host before the runtime.** In a Rex session identified by a nonempty `REX_BLOCK`,
-use **Rex print workers** below, including for Claude. An installed CLI or an `omp` role alone
+use **Rex workers** below, including for Claude. An installed CLI or an `omp` role alone
 does not select Rex. Stop on an unknown or ambiguous host; never cross hosts on failure.
 On Orca (`ORCA_PANE_KEY`) or Herdr (`HERDR_ENV=1`), keep the interactive sequence below.
 Route to `dispatch-ticket-claude`, `dispatch-ticket-agy`, or `dispatch-ticket-codex`
@@ -16,9 +16,10 @@ according to the role's `Runtime` column (`claude`, `agy`, or `codex`), resolvin
 argv with `scripts/astra-launch.py` while keeping host commands literal. Read both this
 skill and the matching runtime skill.
 
-## Rex print workers
+## Rex workers
 
-This replaces interactive launch, delivery, watching and pane cleanup throughout this skill.
+OMP opens an interactive tab named for the dispatch key. The owner can inspect tools and
+send follow-ups directly there. Append `--headless` only on request. Claude stays in print mode.
 No Herdr or Orca commands, Claude mod, `SendMessage`, watchdog or `TURN-END` on this path.
 
 1. Read the requested role's `Runtime` in `.agents/orchestrator.md`: `omp` is opt-in;
@@ -53,9 +54,12 @@ No Herdr or Orca commands, Claude mod, `SendMessage`, watchdog or `TURN-END` on 
    blockers and verify the named artifacts, current SHA, required independent reviews,
    receipts and normal merge gates. Missing evidence blocks progression. Never manufacture
    receipts, verdicts or Claude `.astraler/state/dispatch-record.json` entries from results.
-   A follow-up takes a new brief and dispatch ID after the previous worker stops. Retire
-   only the exact completed worker, never the caller's `$REX_BLOCK`; preserve evidence and
-   apply the normal resource and worktree checks before removal.
+5. For interactive OMP, `answered` ends one turn, not the session. To collect an owner's
+   follow-up use `result ID --after N --wait 60` with the previous `turn`; `waiting` is not
+   a new answer. Keep the tab available while in use. After collection and before reuse,
+   retire only the idle worker via `python3 scripts/astra-rex.py close ID --turn N` or let
+   the owner exit OMP. Require `open: false` before reusing the key or cleaning the checkout.
+   Preserve evidence, check resources, and dispatch a new brief for a new assignment.
 
 ## The sequence (Orca and Herdr)
 
