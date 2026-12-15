@@ -3201,7 +3201,7 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
     process.env.PATH = savedPathGh
     fs.rmSync(ghBin, { recursive: true, force: true })
     try { fs.unlinkSync(ghData); fs.unlinkSync(ghMode) } catch {}
-    console.log('TRA-1988 mismatches:', JSON.stringify(mismatches))
+    console.log('review routing mismatches:', JSON.stringify(mismatches))
     return { approveTip, approveQaBefore, approveQaAfter, qaFileBefore, qaFileAfter, approveShortReview, commentIgnored, approveThenChanges, localApproveOverridden, localApproveNewer, approveOlderSha, failClosed, listFallback }
   })()
   // 5.0.9 — the merged ticket is the merge's argument, not a word in its message (one project,
@@ -3526,7 +3526,7 @@ DRVEOS
   modlog_before="$(refused_in "$HARNESS_HOOK_LOG")"
   out="$(mod_drive "$MOD")"
   modlog_after="$(refused_in "$HARNESS_HOOK_LOG")"
-  if says "$out" 'TRA-1988 mismatches: []'; then ok 'TRA-1988: actual review path, waiver, SHA and QA order'; else bad 'double review' "$(printf '%s' "$out" | head -c 700)"; fi
+  if says "$out" 'review routing mismatches: []'; then ok 'actual review path, waiver, SHA and QA order'; else bad 'double review' "$(printf '%s' "$out" | head -c 700)"; fi
   rm -rf "$TMP/mod-nolog" "$TMP/home-mod"; cp -R "$MOD" "$TMP/mod-nolog"; mkdir -p "$TMP/home-mod"
   sed -i.bak "s/env.get('HARNESS_HOOK_LOG')/env.get('HARNESS_HOOK_LOG_UNREAD')/" "$TMP/mod-nolog/hooks/register.tsx" && rm -f "$TMP/mod-nolog/hooks/register.tsx.bak"
   HOME="$TMP/home-mod" mod_drive "$TMP/mod-nolog" >/dev/null

@@ -2802,7 +2802,7 @@ export const register: Register = on => {
     // downstream (one ticket, 2026-10-22): 5 content commits each carrying test files passed the commit
     // gate, then the merge was refused "no record of: tdd" after the whole build cycle. One
     // question, asked twice: a test file on the branch since the dispatch base, or `TDD: n/a`.
-    // TRA-1988: an independent review may have run after an unstamped brief.
+    // An independent review may have run after an unstamped brief.
     // Choose the review path once per merge. A lane selects the gate, never the verdict.
     const reviews = new Map<string, { required: boolean; gh: GhVerdict | null }>()
     const mergeGaps = async (entry: Entry, ref: string, key: string): Promise<string[]> => {
