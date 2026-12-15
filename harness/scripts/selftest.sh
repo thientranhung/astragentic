@@ -234,6 +234,12 @@ printf '{"AB-1":{"role":"builder","session_id":"sess-res-1","kind":"quick","revi
 ovr() { (cd "$OV" && printf '%s' "$1" | env -u ASTRA_DISPATCH CLAUDE_PROJECT_DIR="$OV" ${2:+ASTRA_DISPATCH="$2"} python3 "$S/hook-role-overlay.py" 2>/dev/null); }
 o1="$(ovr '{"source":"startup","session_id":"s1"}')"; o2="$(ovr '{"source":"startup","session_id":"s2"}' 'qa:AB-1')"
 o3="$(ovr '{"source":"compact","session_id":"sess-res-1"}')"; o4="$(ovr '{"source":"resume","session_id":"s1"}')"
+mv "$OV/.astraler/project/review-gate" "$OV/gate"
+printf '\n## Active assignments\n| pr-reviewer | codex | demo | high | |\n' >> "$OV/.agents/orchestrator.md"
+warnOff="$(ovr '{"source":"startup","session_id":"s1"}')"
+mv "$OV/gate" "$OV/.astraler/project/review-gate"
+warnOn="$(ovr '{"source":"startup","session_id":"s1"}')"
+if says "$warnOff" 'double review risk' && ! says "$warnOn" 'double review risk'; then ok 'reviewer assignment warns only with PR gate off'; else bad 'double review warning' "$warnOff $warnOn"; fi
 rm -f "$OV/.astraler/project/overlays/builder.md"
 o5="$(ovr '{"source":"startup","session_id":"sess-res-1"}' 'ticket:AB-1')"
 if says "$o1" CANARY-THOMAS && says "$o1" 'REVIEW GATE: pr' && says "$o1" 'QUICK LANES: AB-1' \
@@ -2227,6 +2233,7 @@ let liveAgents = []
 let lastMessage = ''  // the session's newest message, as `$.session.messages({ last: 1 })` gives it
 let tick = 0
 let everyFn = async () => {}
+const toasts = []
 let ghShows = ''   // what `gh pr view --json reviews` prints in the stub
 let selfSock
 let homeDir
@@ -2241,7 +2248,7 @@ const $ = {
   session: { id: async () => 'disp', send: async () => ({ isDelivered: true }), usage: async () => ({ startedAt: 0, context: { tokens: 1000, window: 1_000_000, percent: 0 } }), compact: async () => ({}), messages: async () => [{ role: 'assistant', text: lastMessage, toolUses: [] }] },
   fs: { read: async p => fs.readFileSync(p, 'utf8'), write: async (p, t) => fs.writeFileSync(p, t), exists: async p => fs.existsSync(p) },
   process: { run: async (argv, o = {}) => { if (argv[0] === 'gh' && ghShows !== null) return { exitCode: 0, stdout: ghShows, stderr: '' }; if (argv[0] === 'herdr') { herdrCalls.push(argv) } if (String(argv[0]).endsWith('/orca') || argv[0] === 'orca') { orcaCalls.push(argv); const h = argv[1] === 'terminal' && argv[2] === 'show' ? argv[argv.indexOf('--terminal') + 1] : null; return { exitCode: 0, stdout: h ? `{"ok":true,"result":{"terminal":{"handle":"${h}","orphaned":${h !== 'term_5'},"connected":${h !== 'term_dead'}}}}` : '{"ok":true}', stderr: '' } } if (argv[0] === 'herdr') return { exitCode: 0, stdout: argv[1] === 'tab' ? ((mode === 'qapane' || mode === 'qagate') ? '{"result":{"tab":{"label":"qa:AB-5"}}}' : mode === 'reviewpane' ? '{"result":{"tab":{"label":"review:AB-5"}}}' : (mode === 'shaperpane' || mode === 'lensoff') ? '{"result":{"tab":{"label":"spec:AB-5"}}}' : '{"result":{"tab":{"label":"ticket:AB-5"}}}') : '{}', stderr: '' }; const r = require('child_process').spawnSync(argv[0], argv.slice(1), { cwd: o.cwd ?? root, encoding: 'utf8', env: { ...process.env, ...(o.env ?? {}) } }); return { exitCode: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' } } },
-  ui: { status: t => log.push(t), toast: () => {}, open: () => {}, resolve: () => ({ Box: 'Box', Text: 'Text' }) },
+  ui: { status: t => log.push(t), toast: t => toasts.push(t), open: () => {}, resolve: () => ({ Box: 'Box', Text: 'Text' }) },
   prompt: { submit: async () => {} },
   agent: { list: async () => liveAgents },
 }
@@ -3126,6 +3133,17 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
     // (a) latest review approve at tip → passes; QA timestamp must be after submittedAt
     setGh({ reviews: [{ body: `Looks solid.\n\nVerdict: approve\nReviewed: ${prCurTip}`, submittedAt: tApprove }] })
     const approveTip = await mergeOf(prSkills, prBase)
+    const mismatches = []
+    const checkReview = async (expected, ...args) => {
+      const got = await mergeOf(...args)
+      if (got !== expected) mismatches.push({expected, got, args})
+    }
+    await checkReview('pass:ran', prSkills)
+    await checkReview('deny:held', full, { review_verdict: 'changes', review_at: msAfter })
+    await checkReview('pass:ran', prSkills, {}, undefined, { 'review:AB-6': { role: 'pr-reviewer' } })
+    await checkReview('deny:held', prSkills, { qa_required: 'walk', qa_verdict: 'PASS', qa_verdict_at: msBefore })
+    await checkReview('deny:held', { 'astra-implement-with-tdd': 1 })
+    await checkReview('pass:ran', { 'astra-implement-with-tdd': 1 }, { review_na: 'REVIEW: n/a — spec only' })
     const approveQaBefore = await mergeOf(prSkills, { ...prBase, qa_required: 'walk', qa_verdict: 'PASS', qa_verdict_at: msBefore })
     const approveQaAfter = await mergeOf(prSkills, { ...prBase, qa_required: 'walk', qa_verdict: 'PASS', qa_verdict_at: msAfter })
     // cross-runtime QA lane file fallback (`.astraler/state/lanes/qa-<key>.md`, case-insensitive)
@@ -3155,6 +3173,8 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
       ],
     })
     const approveThenChanges = await mergeOf(prSkills, prBase)
+    await checkReview('deny:held', full)
+    await checkReview('deny:held', prSkills, { review_na: 'REVIEW: n/a — spec only' })
     // cached local approve is overridden by a newer GitHub changes review, but not an older one
     const localApproveOverridden = await mergeOf(prSkills, { ...prBase, review_verdict: 'approve', review_sha: prCurTip, review_at: Date.parse(tApprove) })
     setGh({ reviews: [{ body: `Verdict: changes\nReviewed: ${prCurTip}`, submittedAt: tOlder }] })
@@ -3162,9 +3182,18 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
     // (c) approve for older SHA != tip (code committed after prTip) → refused
     setGh({ reviews: [{ body: `Verdict: approve\nReviewed: ${prTip}`, submittedAt: tApprove }] })
     const approveOlderSha = await mergeOf(prSkills, prBase)
+    await checkReview('deny:held', prSkills)
     // (d) gh non-zero exit → fail closed
     setGh({}, 'fail')
     const failClosed = await mergeOf(prSkills, prBase)
+    const waiver = { review_na: 'REVIEW: n/a — docs only' }
+    await checkReview('pass:ran', { 'astra-implement-with-tdd': 1 }, waiver)
+    await checkReview('deny:held', full, waiver, undefined, { 'review:AB-6': { role: 'pr-reviewer' } })
+    fs.mkdirSync(lanesDir, { recursive: true })
+    const reviewLane = path.join(lanesDir, 'review-AB-6.md')
+    fs.writeFileSync(reviewLane, 'role: pr-reviewer\nruntime: codex\n')
+    await checkReview('deny:held', full, waiver)
+    fs.unlinkSync(reviewLane)
     // (e) gh pr view fails, gh pr list --head <ref> --state open succeeds → passes
     setGh([{ reviews: [{ body: `Verdict: approve\nReviewed: ${prCurTip}`, submittedAt: tApprove }] }], 'list')
     const listFallback = await mergeOf(prSkills, prBase)
@@ -3172,6 +3201,7 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
     process.env.PATH = savedPathGh
     fs.rmSync(ghBin, { recursive: true, force: true })
     try { fs.unlinkSync(ghData); fs.unlinkSync(ghMode) } catch {}
+    console.log('TRA-1988 mismatches:', JSON.stringify(mismatches))
     return { approveTip, approveQaBefore, approveQaAfter, qaFileBefore, qaFileAfter, approveShortReview, commentIgnored, approveThenChanges, localApproveOverridden, localApproveNewer, approveOlderSha, failClosed, listFallback }
   })()
   // 5.0.9 — the merged ticket is the merge's argument, not a word in its message (one project,
@@ -3252,6 +3282,9 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
   await fire('session.receive', { text: `<cross-session-message from="uds:/tmp/y.sock" from-name="builder-ab-9">\n[astragentic-dispatch] TURN-END key=AB-9 pane=p9 reason=error\nYour organization has disabled Claude subscription access</cross-session-message>`, origin: { kind: 'plugin' } }, async () => ({}))
   const deadBell = bells.length === 1 && /ended its turn \(error\)\. Its model call failed and the turn was cut; the pane is open/.test(bells[0]) && /Do not redispatch over it/.test(bells[0]) && !/DEAD/.test(bells[0])
   const launchOf = async (command) => { let ran = false; const r = await fire('tool.call', { tool: 'Bash', command }, async () => { ran = true; return {} }); return `${r?.deny ? 'deny' : 'pass'}:${ran ? 'ran' : 'held'}` }
+  await launchOf('herdr tab create --label review:AB-99')
+  await launchOf('herdr tab create --label review:AB-99')
+  if (toasts.filter(t => t.includes('AB-99: PR gate off')).length !== 1) throw Error('expected one double review warning for AB-99')
   const launchDoubled = await launchOf('herdr agent start "builder-ab-9" --kind claude --pane p9 --timeout 60000 -- claude --dangerously-skip-permissions --agent builder --model m')
   const launchPlain = await launchOf('herdr agent start "builder-ab-9" --kind claude --pane p9 --timeout 60000 -- --dangerously-skip-permissions --agent builder --model m')
   // the dispatcher learns every off scope: it runs the marker check at merge
@@ -3493,6 +3526,7 @@ DRVEOS
   modlog_before="$(refused_in "$HARNESS_HOOK_LOG")"
   out="$(mod_drive "$MOD")"
   modlog_after="$(refused_in "$HARNESS_HOOK_LOG")"
+  if says "$out" 'TRA-1988 mismatches: []'; then ok 'TRA-1988: actual review path, waiver, SHA and QA order'; else bad 'double review' "$(printf '%s' "$out" | head -c 700)"; fi
   rm -rf "$TMP/mod-nolog" "$TMP/home-mod"; cp -R "$MOD" "$TMP/mod-nolog"; mkdir -p "$TMP/home-mod"
   sed -i.bak "s/env.get('HARNESS_HOOK_LOG')/env.get('HARNESS_HOOK_LOG_UNREAD')/" "$TMP/mod-nolog/hooks/register.tsx" && rm -f "$TMP/mod-nolog/hooks/register.tsx.bak"
   HOME="$TMP/home-mod" mod_drive "$TMP/mod-nolog" >/dev/null
@@ -3773,7 +3807,7 @@ s = s.replace(old4, "isBusy = true", 1)
 old5 = "if (own?.pane_id === me!.pane && own.waiting_on) {\n          await patchRecord($, root!, me!.key, { waiting_on: null })\n          $.ui.status(undefined)\n          await refreshFlow($, root!, me!.key)\n        }"
 assert old5 in s, "turn.start hold clear not found"
 s = s.replace(old5, "", 1)
-old6 = "if (entry?.role !== 'builder' || !entry.session_id || (entry.review_gate !== 'pr' && Object.keys(skillsRun(entry)).length === 0)) continue"
+old6 = "if (entry?.role !== 'builder' || !entry.session_id) continue"
 assert old6 in s, "merge gate guard not found"
 s = s.replace(old6, "continue", 1)
 old6c = "return id === to || a.name === to || a.teammateId === to"

@@ -47,13 +47,15 @@ while [ "$1" != -- ]; do shift; done
 shift
 printf '%s\\n' "$@" > "$HOME/argv"
 echo '{"block_ids":["child"]}' ''',
-            'omp': '''for arg do
+            'omp': '''printf '%s\\n' "$@" > "$HOME/omp-argv"
+test -z "$ASTRA_OMP_YOLO_SCOPE" || exit 9
+for arg do
     if [ "${last:-}" = --session-dir ]; then test -d "$arg" || exit 7; echo "$arg" > "$HOME/journal"; fi
     last=$arg
 done
 case "$last" in @*) cat "${last#@}";; *) exit 4;; esac
 exit "${FAIL:-0}"''',
-            'claude': "echo '{\"subtype\":\"success\",\"result\":\"BLOCKED\"}'",
+            'claude': "printf '%s\\n' \"$@\" > \"$HOME/claude-argv\"; echo '{\"subtype\":\"success\",\"result\":\"BLOCKED\"}'",
         }.items():
             exe = root / name
             exe.write_text('#!/bin/sh\n' + body + '\n')
@@ -112,10 +114,39 @@ exit "${FAIL:-0}"''',
         self.assertNotIn('answer', failure)
 
     def test_claude_does_not_promote_verdict(self):
+        self.env['ASTRA_OMP_YOLO_SCOPE'] = json.dumps(['parent', str(self.base)])
         self.orch.write_text('## Active assignments\n| qa | claude | sonnet | medium | |\n')
         job = self.dispatch()
         self.work()
         self.assertEqual(self.cli('result', job['id'])['answer'], 'BLOCKED')
+        args = (self.base.parent / 'claude-argv').read_text()
+        self.assertNotIn('--approval-mode', args)
+        self.assertNotIn('--dangerously-skip-permissions', args)
+
+    def test_thomas_exec_scopes_omp_to_one_dispatcher_and_checkout(self):
+        self.orch.write_text(self.orch.read_text() + '| thomas | omp | demo/model | low | |\n')
+        exe = self.base.parent / 'omp'
+        original = exe.read_text()
+        exe.write_text('#!/bin/sh\nprintf %s "$ASTRA_OMP_YOLO_SCOPE"\n')
+        def scope(*flags):
+            return subprocess.check_output([sys.executable, SCRIPT.with_name('astra-launch.py'), 'thomas', *flags],
+                                           cwd=self.base, env=self.env, text=True)
+        marker = scope('--yolo')
+        self.assertTrue(marker)
+        self.env['ASTRA_OMP_YOLO_SCOPE'] = marker
+        self.assertEqual(scope(), '')
+        exe.write_text(original)
+        for token, expected in [(marker, True), ('', False), (json.dumps(['other', str(self.base)]), False),
+                                (json.dumps(['parent', str(self.ws)]), False)]:
+            self.env['ASTRA_OMP_YOLO_SCOPE'] = token
+            job = self.dispatch()
+            self.work(ASTRA_OMP_YOLO_SCOPE=marker if not expected else '')
+            argv = (self.base.parent / 'omp-argv').read_text().splitlines()
+            self.assertIn('--trusted-extension', argv)
+            self.assertEqual('--approval-mode' in argv, expected)
+            if expected:
+                self.assertEqual(argv[argv.index('--approval-mode')+1], 'yolo')
+            self.assertEqual(self.cli('result', job['id'])['state'], 'answered')
 
     def test_isolation_and_final_brief(self):
         self.assertIn('expected qa:', self.dispatch(key='ticket:A-1', code=1))

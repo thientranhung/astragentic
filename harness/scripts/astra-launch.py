@@ -205,8 +205,6 @@ def build_argv(
 ) -> list[str]:
     """Construct native runtime argv without a host wrapper or a worker brief."""
     if runtime == 'omp':
-        if yolo:
-            raise ValueError('OMP does not allow --yolo; keep the owner’s approval policy')
         if project is None or role_agent not in SUPPORTED_ROLES:
             raise ValueError('OMP requires a project and an active role')
         # An ordinary --extension can fail to load without aborting OMP. The exact
@@ -214,6 +212,8 @@ def build_argv(
         extension = (SCRIPTS / 'hook-omp.mjs').resolve(strict=True)
         (SCRIPTS / 'hook-git-guard.py').resolve(strict=True)
         argv = ['omp', '--agent-name', role_agent, '--model', model]
+        if yolo:
+            argv += ['--approval-mode', 'yolo']
         if effort:
             argv += ['--thinking', effort]
         quick = kind == 'quick' or requested_role == 'builder-quick'
@@ -397,7 +397,7 @@ def make_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         '--yolo',
         action='store_true',
-        help='Explicit opt-in permission bypass (not supported on OMP); a read-only role keeps its contract, not a sandbox',
+        help='Explicit session opt-in; OMP uses --approval-mode yolo. Does not authorize deployment or waive gates.',
     )
     parser.add_argument(
         '--workspace',
@@ -451,6 +451,10 @@ def main(cli_args: list[str] | None = None) -> int:
             raise ValueError(f'Runtime executable not found on PATH: {argv[0]}')
         cwd = args.workspace if plan['runtime'] == 'omp' and args.workspace else args.project
         os.chdir(cwd.resolve(strict=True))
+        # Never propagate the parent's choice through a new launcher invocation.
+        os.environ.pop('ASTRA_OMP_YOLO_SCOPE', None)
+        if args.yolo and plan['runtime'] == 'omp' and args.role == 'thomas' and os.getenv('REX_BLOCK'):
+            os.environ['ASTRA_OMP_YOLO_SCOPE'] = json.dumps([os.environ['REX_BLOCK'], str(Path.cwd())])
         os.execv(binary, argv)
     except (OSError, ValueError) as exc:
         print(f'astra-launch: {exc}', file=sys.stderr)

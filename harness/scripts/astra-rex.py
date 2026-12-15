@@ -146,6 +146,11 @@ def dispatch(base, lanes, args):
                dispatcher=parent, state='starting', qa_required=qa_required, dispatched_at=time.time())
     plan = launch(base, ws, row)
     row.update(runtime=plan['runtime'], model=plan['model'], effort=plan['effort'])
+    # Rex starts a separate process. Bind opt-in to this dispatch, not a host,
+    # project setting, previous record or the worker's inherited environment.
+    if (plan['runtime'] == 'omp' and
+            os.getenv('ASTRA_OMP_YOLO_SCOPE') == json.dumps([parent, str(base)])):
+        row['omp_yolo'] = True
     lanes.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (lanes / '.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -194,6 +199,8 @@ def worker(base, folder, resources):
             raise ValueError('assignment changed during launch')
         argv = plan['argv'] + ['--print']
         if row['runtime'] == 'omp':
+            if row.get('omp_yolo') is True:
+                argv += ['--approval-mode', 'yolo']
             # OMP 19.6.1 needs a persisted session to attribute selective commits.
             # A fresh UUID per dispatch prevents accidental auto-resume across lanes.
             if row['role'] == 'builder':
@@ -205,6 +212,7 @@ def worker(base, folder, resources):
         else:
             argv += ['--output-format', 'json', (folder / 'brief.md').read_text()]
         env = dict(os.environ, ASTRA_REX_WORKER=row['id'], ASTRA_DISPATCH=row['key'])
+        env.pop('ASTRA_OMP_YOLO_SCOPE', None)
         result = subprocess.run(argv, env=env, text=True, stdout=subprocess.PIPE, stdin=subprocess.DEVNULL)
         if result.returncode:
             save(folder, row, state='failed', exit_code=result.returncode)

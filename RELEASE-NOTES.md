@@ -1,6 +1,24 @@
+# Astragentic 9.1.1
+
+**Session-scoped OMP approvals and one review path per ticket.**
+
+| change | số đo | nguồn |
+|---|---|---|
+| Inception: explicit `--yolo` selects `--approval-mode yolo` for OMP Thomas and his OMP Rex workers in this checkout. No global settings change. | 1/1 live QA handback, exit 0, unchanged HEAD; cross-block, cross-checkout and Claude isolation tested with stubs | OMP 19.6.1 Rex probe `7676fe091fc844859c6dff56ce35046e`, `tests/test_astra_rex.py` |
+| Nizzy: Claude dispatch recognizes independent review even without a PR stamp. A pane requires approval, never supplies it. A dispatcher `REVIEW: n/a` exempts both Builder review steps, not independent approval or QA. | 2 merge refusals after the seventh submitted verdict approved HEAD | TRA-1988, PR #2122, `docs/audit/2026-12-15-911-field-incidents.md` #1 |
+
+By hand: upgrade the payload and restart existing sessions. In Rex, check that Thomas is
+assigned to OMP before running `python3 scripts/astra-launch.py thomas --yolo` directly.
+This reduces approval prompts; it does not grant deployment permission. Restart without the
+flag to restore the default. If using independent PR review routinely, set the project plug
+`.astraler/project/review-gate` to `pr` before briefing new Builders. A reviewer assignment
+alone does not enable the plug. Claude's merge hook is not a Codex or OMP runtime gate.
+
+---
+
 # Astragentic 9.1.0
 
-**Unpublished candidate. Rex print workers and opt-in OMP role assignments.**
+**Rex print workers and opt-in OMP role assignments.**
 
 | change | số đo | nguồn |
 |---|---|---|

@@ -369,10 +369,23 @@ class AstraLaunchTests(unittest.TestCase):
             quick = launch('builder', project=base, kind='quick')
             self.assertIn('KIND: quick —', quick['argv'][quick['argv'].index('--append-system-prompt') + 1])
 
-    def test_omp_refuses_permission_bypass_invalid_thinking_and_missing_role(self):
+    def test_omp_yolo_preserves_role_guard_and_does_not_change_default(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.write_orchestrator(tmp, '## Active assignments\n| thomas | omp | vendor/model | high | |\n')
+            shutil.copytree(ROOT / 'harness/.agents/roles', Path(tmp) / '.agents/roles')
+            def argv(*flags):
+                result = self.run_cli('thomas', '--project', tmp, '--dry-run', *flags)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return json.loads(result.stdout)['argv']
+            opted = argv('--yolo')
+            i = opted.index('--approval-mode')
+            self.assertEqual(opted[i:i+2], ['--approval-mode', 'yolo'])
+            self.assertIn('--trusted-extension', opted)
+            self.assertEqual(opted[:i] + opted[i+2:], argv())
+
+    def test_omp_refuses_invalid_thinking_and_missing_role(self):
         with tempfile.TemporaryDirectory() as tmp:
             for model, effort, args, error in [
-                ('vendor/model', 'high', ['--yolo'], '--yolo'),
                 ('--auto-approve', 'high', [], 'Invalid or unset model'),
                 ('vendor/model', 'ultra', [], 'Invalid effort'),
                 ('vendor/model', 'off', [], 'qa.md'),

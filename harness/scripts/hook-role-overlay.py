@@ -344,6 +344,13 @@ def dynamic_sections(root, role, key, is_dispatched, stray, rec):
                 "built-in code-review and opens a PR; dispatch pr-reviewer at handback, then QA after approve when owed."
             )
 
+    if role == 'thomas' and not is_dispatched and not rg_on:
+        orch = _read_text(os.path.join(root, '.agents', 'orchestrator.md'))
+        active = re.search(r'^##[ \t]+Active assignments[ \t]*$([\s\S]*?)(?=^##[ \t]|\Z)', orch, re.M | re.I)
+        if active and re.search(r'^[ \t]*\|[ \t]*`?pr-reviewer`?[ \t]*\|[ \t]*`?(claude|agy|codex|omp)`?[ \t]*\|', active[1], re.M | re.I):
+            notes.append('PR gate off — double review risk: pr-reviewer is assigned. Set '
+                         '.astraler/project/review-gate to pr before briefing or omit the PR Reviewer.')
+
     if is_dispatched and role != "resident":
         disp = entry.get("dispatcher")
         disp_name = entry.get("dispatcher_name")

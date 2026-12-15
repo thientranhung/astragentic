@@ -82,6 +82,11 @@ assignments. To opt in, set individual rows to `omp`, select an OMP model and le
 blank. Start Thomas with `python3 scripts/astra-launch.py thomas`. In Rex (`REX_BLOCK`), use
 `dispatch-ticket` § Rex print workers (OMP or Claude); elsewhere keep interactive adapters.
 
+For an owner-approved OMP session, run `python3 scripts/astra-launch.py thomas --yolo`
+directly in Rex. This selects `--approval-mode yolo` for Thomas and his OMP Rex workers
+in this checkout only. Restart without the flag to revert. This is not permission to deploy,
+change role boundaries, or skip review, QA or merge gates. No global setting changes.
+
 **Model** is passed on the CLI by `scripts/astra-launch.py`; nothing mirrors it.
 
 **Effort** is `low|medium|high|xhigh|max` (`--effort <value>` on Claude/Agy, `-c

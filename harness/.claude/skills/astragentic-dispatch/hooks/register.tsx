@@ -1280,6 +1280,7 @@ export const register: Register = on => {
   // This pane's background shell jobs still out, by task id (6.1.24): a run_in_background Bash or a
   // Monitor with a deadline. A persistent Monitor is a watch, not a wait, and is not counted.
   const bgShells = new Map<string, string>()
+  const warnedReviewKeys = new Set<string>()
 
   on('session.start', async ($, e, next) => {
     root = await repoRoot($)
@@ -2504,6 +2505,13 @@ export const register: Register = on => {
       if (sock && role) await patchRecord($, root, key, { role, dispatcher: `uds:${sock}`, claimed_at: await $.clock.now() })
     }
 
+    const rexReview = cmd.match(/\bastra-rex\.py\s+dispatch\s+pr-reviewer\s+['"]?review:([\w.-]+)/)
+    const reviewKey = claim?.[1] === 'review' ? claim[2] : herdrClaim?.[1] === 'review' ? herdrClaim[2] : rexReview?.[1]
+    if (reviewKey && !warnedReviewKeys.has(reviewKey) && !(await reviewGateOn($, root))) {
+      warnedReviewKeys.add(reviewKey)
+      $.ui.toast(`${reviewKey}: PR gate off — double review risk. Set .astraler/project/review-gate to pr before briefing, or omit the PR Reviewer. A pane alone is not approval.`)
+    }
+
     // -- a launch whose argv repeats the executable that --kind supplies (5.0.9) ----------------
     // `herdr agent start --kind claude -- …` prepends `claude` itself. A launcher row pasted with
     // the executable produced ["claude","claude","--agent",…]: the pane's first prompt was the
@@ -2794,15 +2802,23 @@ export const register: Register = on => {
     // downstream (one ticket, 2026-10-22): 5 content commits each carrying test files passed the commit
     // gate, then the merge was refused "no record of: tdd" after the whole build cycle. One
     // question, asked twice: a test file on the branch since the dispatch base, or `TDD: n/a`.
+    // TRA-1988: an independent review may have run after an unstamped brief.
+    // Choose the review path once per merge. A lane selects the gate, never the verdict.
+    const reviews = new Map<string, { required: boolean; gh: GhVerdict | null }>()
     const mergeGaps = async (entry: Entry, ref: string, key: string): Promise<string[]> => {
       const out: string[] = []
-      // 7.0.0 — ONE REVIEW GATE. A lane briefed under 7.0.0 (`review_gate: 'pr'`, stamped at its
-      // brief) merges on the PR Reviewer's approve AT THE BRANCH'S CURRENT HEAD, and on a QA turn
-      // that ended after that approve when the brief declared QA. A commit after the approve moves
-      // the head, so it goes back to the Reviewer by construction (owner, 2026-11-27: every change
-      // after the approve, QA fixes included). Lanes briefed before carry no stamp and keep the
-      // in-Builder rule below.
-      if (entry.review_gate === 'pr') {
+      let review = reviews.get(key)
+      if (!review) {
+        const lane = entry.review_gate === 'pr' || Boolean(entry.review_verdict) ||
+          rec[`review:${key}`]?.role === 'pr-reviewer' ||
+          (/^[\w.-]+$/.test(key) && await exists($, `${root}/.astraler/state/lanes/review-${key}.md`))
+        const target = pr && !pr.startsWith('-') ? pr : (entry.review_pr ? String(entry.review_pr) : ref)
+        const gh = lane || isPr || ref
+          ? await ghLatestVerdict($, root, target, ref) : null
+        review = { required: lane || Boolean(gh), gh }
+        reviews.set(key, review)
+      }
+      if (review.required) {
         // the commit judged is the one this merge brings in (a merge by sha, or a stale
         // origin/<branch>), as GitHub's --match-head-commit does; the branch tip only when the
         // merge names no resolvable commit
@@ -2830,16 +2846,15 @@ export const register: Register = on => {
         const recordApproved = entry.review_verdict === 'approve' && Boolean(tip) && (entry.review_sha === tip || await onlyEvidenceSince($, root, String(entry.review_sha ?? ''), tip))
         // 8.0.0: query GitHub submitted reviews for cross-vendor PR Reviewer fallback AND to
         // reconcile a cached local approve against a newer GitHub `changes` verdict.
-        const prTarget = (pr && !pr.startsWith('-')) ? pr : (entry.review_pr ? String(entry.review_pr) : ref)
-        const ghV = await ghLatestVerdict($, root, prTarget, ref)
-        if (recordApproved) {
-          if (ghV && ghV.at > localReviewAt && ghV.verdict === 'changes') {
-            out.push(`the PR Reviewer's approve (GitHub has a newer verdict: changes; dispatch or re-dispatch the Reviewer)`)
-          }
-        } else if (ghV && ghV.verdict === 'approve' && await ghShaMatches(ghV.sha, tip)) {
+        const ghV = review.gh
+        if (recordApproved && (!ghV || localReviewAt > ghV.at)) {
+          reviewAt = localReviewAt
+        } else if (ghV && ghV.verdict === 'approve' &&
+                   !(entry.review_verdict === 'changes' && localReviewAt >= ghV.at) &&
+                   await ghShaMatches(ghV.sha, tip)) {
           reviewAt = ghV.at
         } else if (ghV) {
-          if (ghV.verdict !== 'approve') out.push(`the PR Reviewer's approve (GitHub latest verdict: ${ghV.verdict}; dispatch or re-dispatch the Reviewer)`)
+          if (ghV.verdict !== 'approve' || (entry.review_verdict === 'changes' && localReviewAt >= ghV.at)) out.push(`the PR Reviewer's approve (latest verdict: changes; dispatch or re-dispatch the Reviewer)`)
           else out.push(`the PR Reviewer's approve at the branch head (GitHub approved ${ghV.sha.slice(0, 9)}, head ${tip.slice(0, 9) || 'unresolved'}): a change after the approve goes back to the Reviewer, delta only`)
         } else {
           if (entry.review_verdict !== 'approve') out.push(`the PR Reviewer's approve (record: ${entry.review_verdict ?? 'no verdict yet'}; dispatch or re-dispatch the Reviewer)`)
@@ -2878,9 +2893,8 @@ export const register: Register = on => {
       for (const label of flowGaps(entry)) {
         // under the PR gate the three-lens review runs in the Reviewer's pane; the built-in is the
         // Builder's own check before the PR, and stays owed
-        if (label === 'astra-review' && entry.review_gate === 'pr') continue
-        if (label === 'built-in code-review' && entry.review_na) continue
-        if (label === 'astra-review' && quick) continue
+        if (label === 'astra-review' && (review.required || quick)) continue
+        if ((label === 'built-in code-review' || label === 'astra-review') && entry.review_na) continue
         out.push(label)
       }
       return out
@@ -2889,12 +2903,13 @@ export const register: Register = on => {
     for (const [key, entry] of named) {
       // a PR-gate lane is judged even with an empty record: the stamp proves the mod briefed it, and
       // the marker script that backed an empty record is no longer owed
-      if (entry?.role !== 'builder' || !entry.session_id || (entry.review_gate !== 'pr' && Object.keys(skillsRun(entry)).length === 0)) continue
+      if (entry?.role !== 'builder' || !entry.session_id) continue
       const gaps = await mergeGaps(entry, refOf(entry), key)
+      if (!reviews.get(key)?.required && Object.keys(skillsRun(entry)).length === 0) continue
       if (gaps.length > 0) {
         await logRefusal($, root, key, 'merge-gate', `no record of: ${gaps.join(', ')}`)
         return {
-          deny: `astragentic-dispatch: ${key} has no record of: ${gaps.join(', ')}. The Builder's pane records every Skill call; a marker or Pass: line claiming a step the record lacks is a step that did not run in that pane. Have the Builder run the missing step(s) and commit a fresh marker; for the built-in review, \`REVIEW: n/a — <why>\` on the brief. The record is .astraler/state/dispatch-record.json["${key}"].skills_run.`,
+          deny: `astragentic-dispatch: ${key} has no record of: ${gaps.join(', ')}. Resolve the named gaps; a marker is not evidence. The dispatcher's \`REVIEW: n/a — <why>\` exempts only the Builder's own reviews, never independent approval or QA. See .astraler/state/dispatch-record.json["${key}"].`,
         }
       }
     }
