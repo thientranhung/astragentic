@@ -5,7 +5,7 @@ differs when dispatching to Claude Code builders.
 
 ## Dispatch routing
 
-Before every dispatch, read the target role's `Runtime` row in `.agents/orchestrator.md` and invoke `dispatch-ticket` plus that runtime's adapter:
+Read the target role's `Runtime` row in `.agents/orchestrator.md`. In Rex use `dispatch-ticket` § Rex print workers instead of the interactive protocol below. Elsewhere invoke `dispatch-ticket` plus that runtime's adapter:
 
 ```
 Skill(skill: "dispatch-ticket")

@@ -1,7 +1,9 @@
 import json
 import os
 from pathlib import Path
+import runpy
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -324,6 +326,130 @@ class AstraLaunchTests(unittest.TestCase):
             self.assertIn('.agents/roles/pr-reviewer.md', pr_data['argv'][-1])
             self.assertNotIn('builder-codex.md', pr_data['argv'][-1])
             self.assertNotIn('--dangerously-bypass-approvals-and-sandbox', pr_data['argv'])
+
+    def test_omp_roles_use_base_contract_and_separate_quick_tickets(self):
+        launch = runpy.run_path(str(SCRIPT))['build_launch_plan']
+        roles = ('thomas', 'ba', 'shaper', 'builder', 'builder-quick', 'qa', 'pr-reviewer', 'dev')
+        with tempfile.TemporaryDirectory(prefix="owner's base ") as tmp:
+            base = Path(tmp).resolve()
+            worker = base / 'worker'
+            worker.mkdir()
+            self.write_orchestrator(tmp, '## Active assignments\n' + ''.join(
+                f'| {role} | omp | vendor/{role} | high | opus |\n' for role in roles
+            ) + '\n## Cross-vendor arm\n| ticket | no | no |\n')
+            contracts = base / '.agents/roles'
+            contracts.symlink_to(SCAFFOLD_ORCH.parent / 'roles', target_is_directory=True)
+            overlays = base / '.astraler/project/overlays'
+            overlays.mkdir(parents=True)
+            (overlays / 'builder.md').write_text('Only run the ticket’s tests.')
+            (overlays.parent / 'review-gate').write_text('pr\n')
+            for role in (*roles, 'quick-builder'):
+                with self.subTest(role=role):
+                    plan = launch(role, project=base, workspace=worker,
+                                  dispatch='ticket:ABC-1' if role.startswith('builder') else None)
+                    argv = plan['argv']
+                    agent = 'builder' if role == 'builder-quick' else role
+                    row = 'builder-quick' if role == 'quick-builder' else role
+                    self.assertEqual(argv[0], 'omp')
+                    self.assertEqual(argv[argv.index('--agent-name') + 1], agent)
+                    self.assertEqual(argv[argv.index('--model') + 1], f'vendor/{row}')
+                    self.assertEqual(argv[argv.index('--thinking') + 1], 'high')
+                    self.assertTrue({'--advisor', '--auto-approve', '--yolo', '--approval-mode'}.isdisjoint(argv))
+                    self.assertEqual(shlex.split(plan['host_args']['command']), argv)
+                    prompt = argv[argv.index('--append-system-prompt') + 1]
+                    self.assertIn((contracts / f'{agent}.md').read_text().strip(), prompt)
+                    self.assertIn(shlex.quote(str(base / 'scripts/astra-rex.py')), prompt)
+                    self.assertEqual('Only run the ticket’s tests.' in prompt, agent == 'builder')
+                    if agent == 'builder':
+                        self.assertIn('REVIEW: pr —', prompt)
+                        self.assertIn('ARM: off —', prompt)
+                        self.assertEqual('KIND: quick —' in prompt, role == 'builder-quick')
+                    if role == 'quick-builder':
+                        self.assertNotIn('builder-omp.md', prompt)
+            quick = launch('builder', project=base, kind='quick')
+            self.assertIn('KIND: quick —', quick['argv'][quick['argv'].index('--append-system-prompt') + 1])
+
+    def test_omp_refuses_permission_bypass_invalid_thinking_and_missing_role(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for model, effort, args, error in [
+                ('vendor/model', 'high', ['--yolo'], '--yolo'),
+                ('--auto-approve', 'high', [], 'Invalid or unset model'),
+                ('vendor/model', 'ultra', [], 'Invalid effort'),
+                ('vendor/model', 'off', [], 'qa.md'),
+            ]:
+                with self.subTest(error=error):
+                    self.write_orchestrator(tmp, f'## Active assignments\n| qa | omp | {model} | {effort} | |\n')
+                    result = self.run_cli('qa', '--project', tmp, '--argv-only', *args)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(error, result.stderr)
+                    self.assertEqual(result.stdout, '')
+
+    @unittest.skipUnless(shutil.which('node'), 'Node required to exercise OMP extension callbacks')
+    def test_omp_tool_call_enforces_launch_role_in_subagents_and_guard_failures_block(self):
+        # Feed the native tool_call boundary; the extension delegates to the real Python guard.
+        events = '''
+            import assert from 'node:assert/strict';
+            import {EventEmitter} from 'node:events';
+            import {pathToFileURL} from 'node:url';
+            const ext = await import(pathToFileURL(process.argv[process.argv.indexOf('--trusted-extension') + 1]));
+            const pi = new EventEmitter();
+            ext.default(pi);
+            const [check] = pi.listeners('tool_call');
+            const ctx = {cwd: process.cwd(), agent: {kind: 'sub', name: 'explore'}};
+            const results = [];
+            for (const [toolName, input] of JSON.parse(process.env.CALLS)) {
+                results.push(await check({toolName, input}, ctx));
+            }
+            await assert.rejects(check({toolName: 'bash', input: {command: 'git status'}},
+                                       {cwd: process.cwd() + '/missing-worktree'}));
+            console.log(JSON.stringify(results));
+        '''
+        with tempfile.TemporaryDirectory() as tmp:
+            orch = self.write_orchestrator(tmp, '## Active assignments\n| pr-reviewer | omp | vendor/model | | |\n')
+            result = self.run_cli('pr-reviewer', '--project', str(ROOT / 'harness'),
+                                  '--orchestrator', str(orch), '--dry-run')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            argv = json.loads(result.stdout)['argv']
+            calls = [('bash', {'command': cmd}) for cmd in ('git status', 'git add -A', 'git commit -m bad')]
+            calls.extend([('write', {'path': 'source.ts'}), ('edit', {}), ('eval', {'code': 'sh("git add -A")'})])
+            env = dict(os.environ, CALLS=json.dumps(calls), HARNESS_HOOK_LOG=str(Path(tmp) / 'guard.log'))
+            proc = subprocess.run(['node', '--input-type=module', '-e', events, '--', *argv, '--no-session',
+                                   '--print', '@brief.md'], cwd=tmp, text=True, capture_output=True, env=env)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            decisions = json.loads(proc.stdout)
+            self.assertIsNone(decisions[0])
+            for refusal in decisions[1:]:
+                self.assertTrue(refusal['block'])
+            self.assertIn('git add', decisions[1]['reason'])
+            self.assertIn('pr-reviewer', decisions[2]['reason'])
+
+    @unittest.skipUnless(shutil.which('node'), 'Node required to exercise OMP extension callbacks')
+    def test_omp_selective_commit_only_accepts_literal_arguments_for_builder(self):
+        script = '''
+            import {pathToFileURL} from 'node:url';
+            const ext = await import(pathToFileURL(process.argv[1]));
+            let hook;
+            ext.default({on: (name, fn) => { if (name === 'tool_call') hook = fn; }});
+            const results = [];
+            for (const [kind, language, code] of JSON.parse(process.env.CELLS)) {
+                const result = await hook({toolName:'eval', input:{language,code}}, {cwd:process.cwd(),agent:{kind}});
+                results.push(Boolean(result?.block));
+            }
+            console.log(JSON.stringify(results));
+        '''
+        valid = 'await (await commit.draft()).commit("fix","Pass: ok")'
+        cells = [('main', 'js', valid), ('sub', 'js', valid), ('main', 'py', valid)]
+        cells += [('main', 'js', code) for code in (
+            valid + ';await sh("git add -A")', valid.replace('"fix"', '`x${sh("id")}`'),
+            valid.replace('"fix"', 'await sh("id")'), valid.replace('draft()', 'draft({repo:".."})'),
+            valid.replace('"Pass: ok"', '{no_verify:true}'), valid[:-1] + ',true)',
+        )]
+        with tempfile.TemporaryDirectory() as tmp:
+            for role in ('builder', 'qa', 'pr-reviewer', 'ba'):
+                out = subprocess.check_output(['node', '--input-type=module', '-e', script, '--',
+                    SCRIPT.with_name('hook-omp.mjs'), '--agent-name', role], cwd=tmp, text=True,
+                    env=dict(os.environ, CELLS=json.dumps(cells), HARNESS_HOOK_LOG=str(Path(tmp)/'log')))
+                self.assertEqual(json.loads(out), [role != 'builder'] + [True] * (len(cells)-1))
 
     def test_distinguishes_builder_quick_config_from_quick_builder_role(self):
         with tempfile.TemporaryDirectory() as tmp:

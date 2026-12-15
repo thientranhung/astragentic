@@ -5,6 +5,9 @@ description: "Claude Code-specific dispatch protocol. Covers the astragentic-dis
 
 # Dispatch a ticket — Claude Code runtime
 
+On Rex (`REX_BLOCK`), use [Rex print workers](../dispatch-ticket/SKILL.md#rex-print-workers)
+instead. This interactive mod protocol applies to Orca and Herdr only.
+
 **Read `dispatch-ticket` for the shared protocol** (binding identity, worktree law, brief
 format, cleanup). This skill adds the Claude Code launcher and the mod that does the steps a
 dispatcher kept skipping. The mod `.claude/skills/astragentic-dispatch/` ships in the payload,

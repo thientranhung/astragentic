@@ -22,6 +22,17 @@ A context-starved reviewer judges "clean", never "right". The prompt carries:
 
 **Pane mechanics.** QA gets its own tab `qa:<artifact-key>` and its own **detached** worktree at the reviewed SHA, in the same workspace. Sharing the Builder's worktree destroys independence.
 
+**Rex (`REX_BLOCK`):** keep all gate-file and detached checkout setup through the HEAD
+check below. Replace the interactive launch and delivery with [Rex print workers](SKILL.md#rex-print-workers)
+using `qa`, `qa:<artifact-key>`, the detached path and a plain-text brief containing `Mode:`
+and the unique absolute `$GATE_FILE`. Only `omp` or `claude` print is supported on Rex.
+For a ticket, use the exact ticket ID as artifact key. Require `Mode: walk|probe|verify`,
+`Reviewed: <full SHA>` and one `Verdict:` line in the report. Dispatch after approval.
+On `answered`, collect and verify the actual file per §3; `answer` cannot replace it.
+Skip mod bells and interactive follow-ups. Re-dispatch corrections with a fresh token.
+After collection stop any app you started, confirm the Rex worker has exited instead of
+closing a Herdr tab, then apply §4's worktree checks.
+
 ```bash
 # --- gate-file setup: FAIL-CLOSED, and the path is unique to THIS dispatch ---
 set -euo pipefail            # pipefail is REQUIRED: without it a failed od leaves the token empty
@@ -42,6 +53,7 @@ git worktree add --detach \
   <repo-root>/.claude/worktrees/gate-<artifact-key> <reviewed-sha>
 git worktree list          # verify the exact path before anything uses it
 git -C <gate-worktree> rev-parse HEAD      # must equal <reviewed-sha>, a mismatch is STOP
+# Herdr only from here; Rex and Orca use their host adapters instead.
 herdr tab create --workspace <workspace-id> --label "qa:<artifact-key>" \
   --cwd <gate-worktree> --no-focus
 herdr pane rename <returned-root-pane-id> "qa:<artifact-key>"
@@ -50,7 +62,7 @@ herdr agent start "qa-<artifact-key, lowercased>" --pane <returned-root-pane-id>
   --kind <qa row: Runtime> -- <flags after executable from scripts/astra-launch.py qa --argv-only>
 ```
 
-**QA runs on `claude`, `agy`, or `codex` per the `qa` row in `.agents/orchestrator.md`.** Resolve the runtime argv with `python3 scripts/astra-launch.py qa --argv-only` and follow the matching adapter (`dispatch-ticket-claude`, `dispatch-ticket-agy`, or `dispatch-ticket-codex`); any runtime outside `claude`, `agy`, or `codex` (or a missing adapter) is a STOP. On Herdr, `--kind <claude|agy|codex>` supplies the executable, so the argv after `--` omits it — pasting the executable after `--` launches `claude claude …` and runs the first turn on the prompt "claude" with no brief (measured once, 2026-11-01); confirm `herdr agent wait` landed in `idle` or `ready` (not `blocked`) before briefing. On Orca (`ORCA.md`), launch with `orca terminal create --worktree "path:<base-checkout>" --title "qa:<artifact-key>" --json --command "cd <gate-worktree> && <runtime-argv>"` (adding `ASTRA_DISPATCH=qa:<artifact-key>` on Claude) and wait for `--for tui-idle` (STOP on `blockedReason: "agent-trust-workspace"`).
+**On Herdr and Orca, QA runs on `claude`, `agy`, or `codex` per the `qa` row in `.agents/orchestrator.md`.** Resolve the runtime argv with `python3 scripts/astra-launch.py qa --argv-only` and follow the matching adapter (`dispatch-ticket-claude`, `dispatch-ticket-agy`, or `dispatch-ticket-codex`); any runtime outside `claude`, `agy`, or `codex` (or a missing adapter) is a STOP. On Herdr, `--kind <claude|agy|codex>` supplies the executable, so the argv after `--` omits it — pasting the executable after `--` launches `claude claude …` and runs the first turn on the prompt "claude" with no brief (measured once, 2026-11-01); confirm `herdr agent wait` landed in `idle` or `ready` (not `blocked`) before briefing. On Orca (`ORCA.md`), launch with `orca terminal create --worktree "path:<base-checkout>" --title "qa:<artifact-key>" --json --command "cd <gate-worktree> && <runtime-argv>"` (adding `ASTRA_DISPATCH=qa:<artifact-key>` on Claude) and wait for `--for tui-idle` (STOP on `blockedReason: "agent-trust-workspace"`).
 
 Every check in that block is fail-closed:
 
@@ -93,7 +105,7 @@ DEST="$GATE_HISTORY/<artifact-key>-<mode>-<short-sha>.md"   # mode: walk | probe
 [ -e "$DEST" ] && { echo "STOP: $DEST exists, a concurrent gate on the same artifact, mode AND SHA; take it to the owner"; exit 1; }
 cp "$GATE_FILE" "$DEST"
 test -s "$DEST"                                               # MUST pass before cleanup
-# For Agy/Codex QA panes (no Claude mod), also publish the verdict file where Claude Thomas's merge gate reads it:
+# For Rex, Agy or Codex, also publish the report where the merge gate reads it:
 mkdir -p "$(git rev-parse --show-toplevel)/.astraler/state/lanes"
 cp "$GATE_FILE" "$(git rev-parse --show-toplevel)/.astraler/state/lanes/qa-<artifact-key>.md"
 rm -f "$GATE_FILE"                                            # only what THIS dispatch made

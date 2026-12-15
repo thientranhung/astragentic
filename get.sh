@@ -28,10 +28,15 @@ PASS=()
 while [ $# -gt 0 ]; do
   arg="$1"; shift
   case "$arg" in
-    --runtime) PASS+=("--runtime" "${1:?--runtime requires claude or codex}"); shift ;;
+    --runtime)
+      case "${1:-}" in
+        claude|omp|codex) PASS+=("--runtime" "$1"); shift ;;
+        *) echo "get.sh: --runtime requires claude, omp or codex" >&2; exit 2 ;;
+      esac ;;
     --apply|--plan) PASS+=("$arg") ;;
     --help|-h)
-      echo "Usage: get.sh [latest|VERSION] [--runtime claude|codex] [--plan|--apply]"
+      echo "Usage: get.sh [latest|VERSION] [--runtime claude|omp|codex] [--plan|--apply]"
+      echo "OMP uses the shared harness without changing role assignments."
       echo "Default: stage release and print agent adaptation prompt. Runtime defaults to claude."
       exit 0 ;;
     -*) echo "get.sh: unknown option $arg" >&2; exit 2 ;;

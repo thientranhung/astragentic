@@ -1,18 +1,63 @@
 ---
 name: dispatch-ticket
-description: "Dispatch one claimed ticket as a visible Herdr or Orca pane — one Builder, one worktree, one branch, one pane. Use when launching a Builder, a Shaper, a PR Reviewer, or QA into a pane, or a Quick Builder pane for an owner change that is not a ticket. Pair with dispatch-ticket-claude, dispatch-ticket-agy, or dispatch-ticket-codex per the role's Runtime column."
+description: "Dispatch visible workers on Rex (OMP or Claude print), Herdr or Orca. Use for a claimed ticket, shaping, PR review, QA, investigation or a Quick Builder owner change."
 ---
 
 # Dispatch a ticket — shared protocol
 
 Role contract: `.agents/roles/builder.md`. Runtime, model and effort per role:
 `.agents/orchestrator.md`, read at session start; an edit takes effect at the next dispatch.
+**Choose the host before the runtime.** In a Rex session identified by a nonempty `REX_BLOCK`,
+use **Rex print workers** below, including for Claude. An installed CLI or an `omp` role alone
+does not select Rex. Stop on an unknown or ambiguous host; never cross hosts on failure.
+On Orca (`ORCA_PANE_KEY`) or Herdr (`HERDR_ENV=1`), keep the interactive sequence below.
 Route to `dispatch-ticket-claude`, `dispatch-ticket-agy`, or `dispatch-ticket-codex`
 according to the role's `Runtime` column (`claude`, `agy`, or `codex`), resolving runtime
 argv with `scripts/astra-launch.py` while keeping host commands literal. Read both this
 skill and the matching runtime skill.
 
-## The sequence
+## Rex print workers
+
+This replaces interactive launch, delivery, watching and pane cleanup throughout this skill.
+No Herdr or Orca commands, Claude mod, `SendMessage`, watchdog or `TURN-END` on this path.
+
+1. Read the requested role's `Runtime` in `.agents/orchestrator.md`: `omp` is opt-in;
+   `claude` uses Claude print. Stop for any unsupported combination, including `omp` on
+   interactive hosts. Resolve the row before claiming; keep the committed payload, tracker
+   kind, claim, write-set and fresh-base checks below. A quick **ticket** is still `builder`,
+   not the owner's `quick-builder` exception.
+2. Dispatch from the base checkout with `REX_BLOCK` set. Every worker needs its own
+   linked git worktree, never the base or another worker's checkout. Verify the absolute
+   workspace path, branch and HEAD against the assignment. Use a detached reviewed SHA
+   for `qa` ([GATE.md](GATE.md)) or `pr-reviewer`. For `dev` and `quick-builder`, prepare
+   their worktree before launch instead of asking them to create it from the base.
+3. Write the full role brief to a private file outside the worker checkout. Keep the phase,
+   ownership, evidence and handback requirements below. Name the skill to read and execute;
+   print mode has no interactive slash-command handler. Print role, resolved runtime/model,
+   key, workspace and expected artifact. Dispatch once, keeping the returned `id` with the
+   assignment. Use the same base checkout for both commands:
+
+   ```bash
+   python3 "$base/scripts/astra-rex.py" dispatch "$role" "$key" --workspace "$workspace" --brief "$brief"
+   python3 "$base/scripts/astra-rex.py" result "$id"
+   ```
+
+   Use `ticket:<id>` for `builder` (append `--kind quick` to dispatch for a tracker-labelled
+   quick ticket), `spec:<id>` for `shaper`, `review:<id>` for `pr-reviewer`, and `<role>:<id>`
+   for `qa`, `dev`, `quick-builder`, `ba` or `thomas`. Optionally append `--wait SECONDS`
+   to `result`. Read JSON for that exact `id`. `state` of `starting` or
+   `running` is pending: leave the worker and checkout intact. On `failed`, missing or
+   mismatched result, inspect the worker and repository before retrying. Never launch a
+   duplicate to recover an unknown outcome.
+4. `answered` means read `answer`, **not** success, QA PASS or merge authority. Check for
+   blockers and verify the named artifacts, current SHA, required independent reviews,
+   receipts and normal merge gates. Missing evidence blocks progression. Never manufacture
+   receipts, verdicts or Claude `.astraler/state/dispatch-record.json` entries from results.
+   A follow-up takes a new brief and dispatch ID after the previous worker stops. Retire
+   only the exact completed worker, never the caller's `$REX_BLOCK`; preserve evidence and
+   apply the normal resource and worktree checks before removal.
+
+## The sequence (Orca and Herdr)
 
 1. **Preflight, first dispatch of the session** — watchdog running (`WATCHING.md` § watchdog),
    payload committed (below).

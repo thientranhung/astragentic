@@ -22,15 +22,17 @@ RUNTIME=claude
 RUNTIME_ARGS=()
 while [ $# -gt 0 ]; do
   case "$1" in
-    --runtime) RUNTIME="${2:?--runtime requires claude or codex}"; shift 2 ;;
+    --runtime) RUNTIME="${2:?--runtime requires claude, omp or codex}"; shift 2 ;;
     *) RUNTIME_ARGS+=("$1"); shift ;;
   esac
 done
 case "$RUNTIME" in
   codex) exec python3 "$HARNESS_ROOT/runtimes/codex/stage.py" "${RUNTIME_ARGS[@]}" ;;
-  claude) set -- "${RUNTIME_ARGS[@]}" ;;
-  *) echo "Unknown runtime: $RUNTIME (claude | codex)" >&2; exit 2 ;;
+  claude|omp) set -- "${RUNTIME_ARGS[@]+"${RUNTIME_ARGS[@]}"}" ;;
+  *) echo "Unknown runtime: $RUNTIME (claude | omp | codex)" >&2; exit 2 ;;
 esac
+RUNTIME_FLAG=""
+if [ "$RUNTIME" = omp ]; then RUNTIME_FLAG=" --runtime omp"; fi
 PAYLOAD="$HARNESS_ROOT/harness"
 # TWO LAYOUTS, because this script now ships INSIDE a release. The package keeps its prompts
 # under `prompts/`; staging flattens them to the release root, so the copy that lands in
@@ -189,25 +191,6 @@ if [ -f "$LEDGER" ]; then
   fi
 fi
 
-# README badges are hand-maintained numbers in a file every release copies wholesale — the same
-# class as the ledger header above, and it recurred exactly as that comment predicted: a project
-# taking 2.6.0 read a version badge saying 2.3.23 and a failure-mode count 9 entries stale. A
-# number a document states about itself is derived here or it drifts.
-# Both READMEs: the Vietnamese one was left out of this loop and its Quickstart sat at 2.13.0
-# while the English one tracked every release.
-for README in "$HARNESS_ROOT/README.md" "$HARNESS_ROOT/README.vn.md"; do
-  [ -f "$README" ] && [ -f "$LEDGER" ] || continue
-  LEDGER_COUNT=$(grep -c '^### AST-' "$LEDGER")
-  BEFORE=$(cat "$README")
-  sed -i '' -E "s|badge/version-[0-9]+\.[0-9]+\.[0-9]+-blue|badge/version-$VERSION-blue|g; \
-                s|badge/failure_modes-[0-9]+_measured-red|badge/failure_modes-${LEDGER_COUNT}_measured-red|g; \
-                s|releases/[0-9]+\.[0-9]+\.[0-9]+/ADAPT-HARNESS\.md|releases/$VERSION/ADAPT-HARNESS.md|g; \
-                s|releases/[0-9]+\.[0-9]+\.[0-9]+/ADAPT-RUNTIME\.md|releases/$VERSION/ADAPT-RUNTIME.md|g; \
-                s|releases/[0-9]+\.[0-9]+\.[0-9]+/check-requirements\.sh|releases/$VERSION/check-requirements.sh|g; \
-                s|bash -s -- [0-9]+\.[0-9]+\.[0-9]+|bash -s -- $VERSION|g" "$README"
-  [ "$BEFORE" = "$(cat "$README")" ] || echo "$(basename "$README") badges auto-updated: version $VERSION, $LEDGER_COUNT failure modes"
-done
-
 APPLY=0
 PLAN=0
 ARGS=()
@@ -222,7 +205,7 @@ set -- "${ARGS[@]+"${ARGS[@]}"}"
 
 TARGET="${1:-}"
 [ -n "$TARGET" ] || {
-  echo "Usage: $0 <target-repo-path> [--runtime claude|codex] [--project-name NAME] [--plan|--apply]" >&2
+  echo "Usage: $0 <target-repo-path> [--runtime claude|omp|codex] [--project-name NAME] [--plan|--apply]" >&2
   echo "  (default)  stage only — edits no project file" >&2
   echo "  --plan     show what --apply would write; writes nothing" >&2
   echo "  --apply    write the payload in; owner files kept, diverged paths reported" >&2
@@ -283,8 +266,13 @@ CANDIDATE_FILE="$STATE_ROOT/CANDIDATE"
 APPLIED_FILE="$STATE_ROOT/state/applied-version"
 PROJECT_NAME_FILE="$STATE_ROOT/PROJECT_NAME"
 
-mkdir -p "$RELEASES_DIR"
-STAGING_DIR="$(mktemp -d "$STATE_ROOT/staging.XXXXXX")"
+# A plan must not replace a different candidate or create project state.
+if [ "$PLAN" -eq 1 ]; then
+  STAGING_DIR="$(mktemp -d)"
+else
+  mkdir -p "$RELEASES_DIR"
+  STAGING_DIR="$(mktemp -d "$STATE_ROOT/staging.XXXXXX")"
+fi
 cleanup() { [ ! -d "$STAGING_DIR" ] || rm -rf "$STAGING_DIR"; }
 trap cleanup EXIT
 
@@ -337,7 +325,13 @@ cp "$ADAPT_PROMPT"                    "$STAGING_DIR/ADAPT-HARNESS.md"
 # is classified against THIS release's bytes, so the prompt that does the classifying has to be
 # the one that shipped with them.
 cp "$UNINSTALL_PROMPT"                "$STAGING_DIR/UNINSTALL-HARNESS.md"
-cp "$HARNESS_ROOT/README.md"          "$STAGING_DIR/README.md"
+# Derive badges and quickstart versions only in the shipped README. The source
+# may be an owner's checkout, a shared cache or a prior immutable release.
+sed -E "s|badge/version-[0-9]+\.[0-9]+\.[0-9]+-blue|badge/version-$VERSION-blue|g; \
+        s|badge/failure_modes-[0-9]+_measured-red|badge/failure_modes-${ACTUAL_COUNT:-0}_measured-red|g; \
+        s#releases/[0-9]+\.[0-9]+\.[0-9]+/(ADAPT-HARNESS\.md|ADAPT-RUNTIME\.md|check-requirements\.sh)#releases/$VERSION/\\1#g; \
+        s|bash -s -- [0-9]+\.[0-9]+\.[0-9]+|bash -s -- $VERSION|g" \
+  "$HARNESS_ROOT/README.md" > "$STAGING_DIR/README.md"
 cp "$RELEASE_NOTES"                   "$STAGING_DIR/RELEASE-NOTES.md"
 cp "$HARNESS_ROOT/check-requirements.sh" "$STAGING_DIR/check-requirements.sh"
 # ...and into the PAYLOAD, so adaptation lands it in the project's scripts/ beside
@@ -367,18 +361,23 @@ cp "$HARNESS_ROOT/install.sh"         "$STAGING_DIR/install.sh"
 # them, so this line needs no revisit then.
 [ -d "$HARNESS_ROOT/templates" ] && cp -R "$HARNESS_ROOT/templates" "$STAGING_DIR/templates"
 [ -f "$HARNESS_ROOT/astragentic.sh" ] && cp "$HARNESS_ROOT/astragentic.sh" "$STAGING_DIR/astragentic.sh"
-# Shared setup entrypoint; runtime contracts remain separate. Older staged packages
-# without Codex keep their existing Claude-only adaptation path.
-ROUTER="$HARNESS_ROOT/prompts/ADAPT-RUNTIME.md"
-[ -f "$ROUTER" ] || ROUTER="$HARNESS_ROOT/ADAPT-RUNTIME.md"
-if [ -f "$ROUTER" ] && [ -d "$HARNESS_ROOT/runtimes/codex" ]; then
+# The shared adapter is independent of the optional Codex distribution.
+ROUTER="$(dirname "$ADAPT_PROMPT")/ADAPT-RUNTIME.md"
+if [ -f "$ROUTER" ]; then
   cp "$ROUTER" "$STAGING_DIR/ADAPT-RUNTIME.md"
+elif [ "$RUNTIME" = omp ]; then
+  echo "ERROR: OMP setup requires ADAPT-RUNTIME.md in this release." >&2
+  exit 1
+fi
+if [ -f "$ROUTER" ] && [ -d "$HARNESS_ROOT/runtimes/codex" ]; then
   mkdir -p "$STAGING_DIR/runtimes"
   cp -R "$HARNESS_ROOT/runtimes/codex" "$STAGING_DIR/runtimes/codex"
-  find "$STAGING_DIR/runtimes/codex" -type d -name __pycache__ -prune -exec rm -rf {} +
   [ ! -f "$HARNESS_ROOT/get.sh" ] || cp "$HARNESS_ROOT/get.sh" "$STAGING_DIR/get.sh"
 fi
-find "$STAGING_DIR" -name '.DS_Store' -delete
+# Source snapshots have no Git ignore metadata. Clean only the staging copy.
+find "$STAGING_DIR" -type d \( -name __pycache__ -o \
+  -path '*/harness/.claude/skills/astragentic-dispatch/.claude-plugin/types' \) -prune -exec rm -rf {} +
+find "$STAGING_DIR" \( -name '.DS_Store' -o -name '*.py[co]' \) -delete
 
 # THE SELF-CHECKS RUN HERE, at staging. Commit 54c85c2 kept them out of role contracts on
 # purpose — a rule in a contract is read every time a role starts, and most projects never
@@ -409,7 +408,10 @@ run_selfcheck ledger-rules       python3 "$STAGING_DIR/harness/scripts/ledger-ru
 # recursion, which is what the first attempt did: install.sh -> selftest -> install.sh, until a
 # timeout. The comment warning about nesting was already written when I wrote the bug.
 if [ -z "${ASTRALER_IN_SELFTEST:-}" ]; then
-  ASTRALER_IN_SELFTEST=1 run_selfcheck selftest bash "$HARNESS_ROOT/harness/scripts/selftest.sh"
+  ASTRALER_IN_SELFTEST=1 ASTRALER_SELFTEST_RUNTIME="$RUNTIME" run_selfcheck selftest bash "$HARNESS_ROOT/harness/scripts/selftest.sh"
+  if [ "$RUNTIME" = omp ]; then
+    echo "OMP setup: Claude plugin validation not run. Shared release checks still apply."
+  fi
 fi
 [ "$SELFCHECK_FAIL" -eq 0 ] || {
   echo >&2
@@ -434,13 +436,17 @@ if [ -d "$RELEASE_DIR" ]; then
     diff -qr "$STAGING_DIR" "$RELEASE_DIR" 2>&1 | sed "s|$STAGING_DIR|<package>|g; s|$RELEASE_DIR|<staged>|g; s|^|  |" >&2
     exit 1
   fi
+elif [ "$PLAN" -eq 1 ]; then
+  RELEASE_DIR="$STAGING_DIR"
 else
   mv "$STAGING_DIR" "$RELEASE_DIR"
   echo "Staged Astraler release $VERSION at $RELEASE_DIR"
 fi
 
-printf '%s\n' "$VERSION"      > "$CANDIDATE_FILE"
-printf '%s\n' "$PROJECT_NAME" > "$PROJECT_NAME_FILE"
+if [ "$PLAN" -eq 0 ]; then
+  printf '%s\n' "$VERSION"      > "$CANDIDATE_FILE"
+  printf '%s\n' "$PROJECT_NAME" > "$PROJECT_NAME_FILE"
+fi
 
 
 # ---------------------------------------------------------------------------
@@ -535,7 +541,11 @@ if [ "$APPLY" -eq 1 ]; then
         # release carried a hook event the project lacked, this branch printed "kept — yours",
         # and the missing hook was invisible. Report the gap; merging is ADAPT-HARNESS §4's job,
         # because only a reader can tell an owner's deliberate removal from a stale copy.
-        if [ "$REL" = ".claude/settings.json" ]; then
+        if [ "$REL" = ".claude/settings.json" ] && [ "$RUNTIME" = omp ]; then
+          if ! cmp -s "$SRC" "$DST"; then
+            echo "          ACTION: review Claude hooks against the candidate; OMP leaves existing settings untouched."
+          fi
+        elif [ "$REL" = ".claude/settings.json" ]; then
           MISSING_HOOKS="$(python3 - "$SRC" "$DST" <<'PY' 2>/dev/null || true
 import json, sys
 def events(p):
@@ -726,15 +736,14 @@ PY
   CODEX_OWNED=""
   [ -f "$TARGET/.codex/astragentic/manifest.json" ] && \
     CODEX_OWNED="$(grep -oE '"[^"]+": *"[0-9a-f]{64}"' "$TARGET/.codex/astragentic/manifest.json" | sed -E 's/^"([^"]+)".*/\1/' || true)"
-  BASELINE_DIRS=""
+  BASELINE_DIRS=()
   for _d in "$RELEASES_DIR"/*/harness; do
     [ -d "$_d" ] || continue
     _v="$(basename "$(dirname "$_d")")"
     [ "$_v" = "$VERSION" ] && continue
-    BASELINE_DIRS="$BASELINE_DIRS $_d"
+    BASELINE_DIRS+=("$_d")
   done
-  [ -n "$BASELINE_DIRS" ] || BASELINE_DIRS="$PREV_DIR"
-  if [ -n "$BASELINE_DIRS" ]; then
+  if [ "${#BASELINE_DIRS[@]}" -gt 0 ]; then
     while IFS= read -r OLDREL; do
       [ -n "$OLDREL" ] || continue
       [ -e "$RELEASE_DIR/harness/$OLDREL" ] && continue      # still shipped
@@ -747,7 +756,7 @@ PY
       # hand every release.
       case "$OLDREL" in .agents/orchestrator.md|.claude/settings.json) continue ;; esac
       GONE="$GONE  $OLDREL"$'\n'; N_GONE=$((N_GONE+1))
-    done < <(for _d in $BASELINE_DIRS; do (cd "$_d" && find . -type f ! -name '.DS_Store' | sed 's|^\./||'); done | sort -u)
+    done < <(for _d in "${BASELINE_DIRS[@]}"; do (cd "$_d" && find . -type f ! -name '.DS_Store' | sed 's|^\./||'); done | sort -u)
   fi
   if [ "$N_GONE" -gt 0 ]; then
     echo
@@ -792,7 +801,7 @@ PY
     if [ -f "$RELEASE_DIR/astragentic.sh" ]; then
       mkdir -p "$STATE_ROOT"
       cp "$RELEASE_DIR/astragentic.sh" "$STATE_ROOT/astragentic.sh" && chmod +x "$STATE_ROOT/astragentic.sh"
-      echo "  .astraler/astragentic.sh written — \`.astraler/astragentic.sh update\` says when a newer release exists."
+      echo "  .astraler/astragentic.sh written — \`.astraler/astragentic.sh update$RUNTIME_FLAG\` says when a newer release exists."
     fi
     if [ "$N_CONFLICT" -gt 0 ]; then
       echo "  NOTE: applied-version NOT stamped — $N_CONFLICT conflict(s) outstanding."
@@ -815,7 +824,7 @@ PY
 
   echo
   if [ "$PLAN" -eq 1 ]; then
-    echo "Nothing written. Rerun with --apply to write it."
+    echo "Nothing written. Rerun with$RUNTIME_FLAG --apply to write it."
     exit 0
   fi
   PENDING_FILE="$TARGET/.astraler/state/apply-incomplete"
@@ -848,6 +857,11 @@ PY
     exit 3
   fi
   rm -f "$PENDING_FILE"
+  if [ "$RUNTIME" = omp ]; then
+    echo "Shared payload applied; role assignments unchanged. OMP adaptation and validation still pending."
+    echo "Read .astraler/releases/$VERSION/ADAPT-RUNTIME.md completely and execute its OMP route."
+    exit 0
+  fi
   echo "Payload applied. ADAPT-HARNESS.md still owns the semantic half — the project entry doc,"
   echo "the ledger namespace, and anything above listed as CONFLICT."
   exit 0
@@ -857,7 +871,8 @@ NEXT_PROMPT=ADAPT-HARNESS.md
 SETUP_AGENT="root Claude Code agent"
 if [ -f "$RELEASE_DIR/ADAPT-RUNTIME.md" ]; then
   NEXT_PROMPT=ADAPT-RUNTIME.md
-  SETUP_AGENT="current agent (Claude Code, Codex, or a supported runtime)"
+  SETUP_AGENT="current agent (Claude Code, OMP, Codex, or a supported runtime)"
+  if [ "$RUNTIME" = omp ]; then SETUP_AGENT="current OMP agent"; fi
 fi
 cat <<EOF
 

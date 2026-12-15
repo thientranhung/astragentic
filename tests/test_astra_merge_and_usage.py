@@ -203,6 +203,36 @@ class AstraMergeTests(unittest.TestCase):
         self.assertTrue(MERGE_SCRIPT.is_file())
         self.assertTrue(os.access(MERGE_SCRIPT, os.X_OK))
 
+    def test_rex_answer_cannot_replace_review_or_qa(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = _MergeFixture(tmp)
+            lanes = fx.repo / '.astraler/state/lanes'
+            def record(prefix, when):
+                folder = lanes / 'rex' / prefix
+                folder.mkdir(parents=True, exist_ok=True)
+                (folder / 'record.json').write_text(json.dumps(dict(
+                    key=prefix + ':TRA-42', branch='feat/tra-42', state='answered',
+                    head=fx.head_sha, dispatched_at=when, qa_required='walk', answer='PASS')))
+            def merge(*flags):
+                return fx.run_merge('TRA-42', '--pr', '17', '--dry-run', *flags)
+            fx.set_pr_payload(reviews=[dict(body='Verdict: approve\nReviewed: ' + fx.head_sha,
+                                            submittedAt='2020-01-01T00:00:00Z')])
+            record('ticket', 1)
+            self.assertIn('submitted review', merge('--skip-review-check').stderr)
+            record('qa', 2)
+            self.assertIn('after approval', merge().stderr)
+            record('qa', 1600000000)
+            self.assertIn('missing or stale', merge().stderr)
+            report = lanes / 'qa-TRA-42.md'
+            for verdict, mode, sha in [('FAIL', 'walk', fx.head_sha), ('PASS', 'probe', fx.head_sha),
+                                      ('PASS', 'walk', 'bad')]:
+                report.write_text(f'Mode: {mode}\nVerdict: {verdict}\nReviewed: {sha}')
+                self.assertEqual(merge().returncode, 1)
+            report.write_text(f'Mode: walk\nVerdict: PASS\nReviewed: {"0"*40}\nPrevious: {fx.head_sha}')
+            self.assertEqual(merge().returncode, 1)
+            report.write_text(f'Mode: walk\nVerdict: PASS\nReviewed: {fx.head_sha}')
+            self.assertEqual(merge().returncode, 0)
+
     def test_self_close_refusal_orca_terminal(self):
         with tempfile.TemporaryDirectory() as tmp:
             fx = _MergeFixture(tmp)

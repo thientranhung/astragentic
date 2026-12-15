@@ -9,7 +9,9 @@ description: "Builder-only recipe to hand a ticket's implementation to a junior 
 dispatches a junior; a junior never reports to Thomas.
 
 **When:** `.agents/orchestrator.md` → `## Junior` → the `builder` row names a runtime. `none`
-or no row means you implement alone and this skill does not fire. The runtime names the
+or no row means you implement alone and this skill does not fire. On Rex (`REX_BLOCK`),
+a configured junior is unsupported: STOP and tell Thomas rather than switching hosts.
+The runtime names the
 supplement the junior reads: `.agents/roles/junior-<runtime>.md`. A runtime with no supplement
 file in the worktree is a misconfigured row: STOP and tell Thomas.
 

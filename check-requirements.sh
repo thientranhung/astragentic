@@ -5,11 +5,12 @@
 #   MACHINE  what this machine needs before the harness can run anywhere.
 #   TARGET   what one repo needs before the harness can be installed into it.
 #
-# Usage: ./check-requirements.sh [target-repo-path] [--optional-too]
+# Usage: ./check-requirements.sh [target-repo-path] [--runtime claude|omp] [--optional-too] [--adapted]
 # Exit:  0 = all REQUIRED checks pass · 1 = at least one REQUIRED check failed · 2 = usage
 set -uo pipefail
 
 TARGET=""
+RUNTIME=claude
 CHECK_OPTIONAL=0
 # Two questions, two strictness levels. Before adaptation the two docs/agents files are
 # EXPECTED to be absent, so their absence is a warning. After adaptation their absence is a
@@ -19,10 +20,16 @@ ADAPTED=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
+    --runtime)
+      case "${2:-}" in
+        claude|omp) RUNTIME="$2"; shift 2 ;;
+        *) echo "--runtime requires claude or omp" >&2; exit 2 ;;
+      esac ;;
     --optional-too) CHECK_OPTIONAL=1; shift ;;
     --adapted) ADAPTED=1; shift ;;
     -h|--help)
-      echo "Usage: $0 [target-repo-path] [--optional-too] [--adapted]"
+      echo "Usage: $0 [target-repo-path] [--runtime claude|omp] [--optional-too] [--adapted]"
+      echo "  --runtime omp   check OMP instead of the Claude CLI; does not certify Claude gates"
       echo "  --adapted   the target has finished adapting: the docs/agents files are"
       echo "              REQUIRED, not expected-absent. ADAPT-HARNESS runs this form."
       exit 0 ;;
@@ -60,12 +67,16 @@ echo "Astraler harness $PKG_VERSION — requirements check"
 echo
 echo "MACHINE (required):"
 
-HAVE_CLAUDE=0; command -v claude >/dev/null 2>&1 && HAVE_CLAUDE=1
-
-# 1. Claude Code CLI. Claude is the only role runtime and the dispatch mod loads only there,
-# so a missing Claude means the machine cannot gate at all — a MISS rather than a warning.
-# Codex remains the cross-vendor arm (checked below, WARN when absent).
-if [ "$HAVE_CLAUDE" -eq 1 ]; then
+# 1. Check the selected setup runtime, not the runtime of every owner-assigned role.
+if [ "$RUNTIME" = omp ]; then
+  if OMP_VER="$(omp --version 2>/dev/null)" && [ -n "$OMP_VER" ]; then
+    ok "omp CLI ($OMP_VER)"
+  else
+    miss "omp CLI unavailable" "install OMP and verify omp --version"
+  fi
+  warn "OMP setup checks do not certify Claude roles or Claude-only gates" \
+    "validate those separately in Claude before use; required gates without evidence remain blocked"
+elif command -v claude >/dev/null 2>&1; then
   ok "claude CLI ($(command -v claude))"
   # The dispatch mod is what records, briefs and watches every Claude pane; there is no watcher
   # left behind it on a Claude root. Below the version it was measured on it does not load, and
@@ -95,25 +106,27 @@ fi
 # the same silent way: the Builder cannot invoke, so it rolls its own pass and reports a
 # success that is real but weaker, leaving no marker (AST-051). Nothing errors, which is why
 # this belongs in the doctor rather than being left to be discovered per project.
-SETTINGS="$HOME/.claude/settings.json"
-BUNDLED_OFF=""
-[ -n "${CLAUDE_CODE_DISABLE_BUNDLED_SKILLS:-}" ] && BUNDLED_OFF="env CLAUDE_CODE_DISABLE_BUNDLED_SKILLS"
-if [ -z "$BUNDLED_OFF" ] && [ -f "$SETTINGS" ]; then
-  grep -q '"disableBundledSkills"[[:space:]]*:[[:space:]]*true' "$SETTINGS" \
-    && BUNDLED_OFF="settings.json disableBundledSkills"
-fi
-SIMPLIFY_OVERRIDE=""
-if [ -f "$SETTINGS" ]; then
-  SIMPLIFY_OVERRIDE="$( { grep -o '"simplify"[[:space:]]*:[[:space:]]*"[a-z-]*"' "$SETTINGS" || true; } | head -1 )"
-fi
-if [ -n "$BUNDLED_OFF" ]; then
-  warn "bundled skills are disabled ($BUNDLED_OFF)" \
-    "the Builder's simplify pass cannot be invoked and will be silently hand-rolled; clear it, or accept that the simplify(increment): marker will be absent and Thomas's merge check will block"
-elif [ -n "$SIMPLIFY_OVERRIDE" ] && ! printf '%s' "$SIMPLIFY_OVERRIDE" | grep -q '"on"'; then
-  warn "skillOverrides restricts 'simplify' ($SIMPLIFY_OVERRIDE)" \
-    "the Builder invokes this skill itself; anything but \"on\" puts it out of reach"
-else
-  ok "bundled skills reachable by the model (simplify is the Builder's own pass)"
+if [ "$RUNTIME" = claude ]; then
+  SETTINGS="$HOME/.claude/settings.json"
+  BUNDLED_OFF=""
+  [ -n "${CLAUDE_CODE_DISABLE_BUNDLED_SKILLS:-}" ] && BUNDLED_OFF="env CLAUDE_CODE_DISABLE_BUNDLED_SKILLS"
+  if [ -z "$BUNDLED_OFF" ] && [ -f "$SETTINGS" ]; then
+    grep -q '"disableBundledSkills"[[:space:]]*:[[:space:]]*true' "$SETTINGS" \
+      && BUNDLED_OFF="settings.json disableBundledSkills"
+  fi
+  SIMPLIFY_OVERRIDE=""
+  if [ -f "$SETTINGS" ]; then
+    SIMPLIFY_OVERRIDE="$( { grep -o '"simplify"[[:space:]]*:[[:space:]]*"[a-z-]*"' "$SETTINGS" || true; } | head -1 )"
+  fi
+  if [ -n "$BUNDLED_OFF" ]; then
+    warn "bundled skills are disabled ($BUNDLED_OFF)" \
+      "the Builder's simplify pass cannot be invoked and will be silently hand-rolled; clear it, or accept that the simplify(increment): marker will be absent and Thomas's merge check will block"
+  elif [ -n "$SIMPLIFY_OVERRIDE" ] && ! printf '%s' "$SIMPLIFY_OVERRIDE" | grep -q '"on"'; then
+    warn "skillOverrides restricts 'simplify' ($SIMPLIFY_OVERRIDE)" \
+      "the Builder invokes this skill itself; anything but \"on\" puts it out of reach"
+  else
+    ok "bundled skills reachable by the model (simplify is the Builder's own pass)"
+  fi
 fi
 
 # 3. git with worktree support (>= 2.5) — the isolation boundary for concurrent Builders.
@@ -129,7 +142,15 @@ fi
 # a check that cannot fail is not a check). The floor exists for the 0.8.0
 # prompt-submission fix, a BEHAVIOUR change no --help probe can observe.
 HERDR_FLOOR="0.8.0"
-if command -v herdr >/dev/null 2>&1; then
+REX_HOST=0
+if [ -n "${REX_BLOCK:-}" ] || { ! command -v herdr >/dev/null 2>&1 && ! command -v orca >/dev/null 2>&1 && command -v rex >/dev/null 2>&1; }; then
+  REX_HOST=1
+  if rex window new --help >/dev/null 2>&1; then
+    ok "rex as the terminal host (window new available)"
+  else
+    miss "Rex window API unavailable" "install Rex with window new support"
+  fi
+elif command -v herdr >/dev/null 2>&1; then
   HERDR_VERSION="$(herdr --version 2>/dev/null | awk '{print $NF}')"
   HERDR_VERSION_OK=0
   version_ge "$HERDR_VERSION" "$HERDR_FLOOR" && HERDR_VERSION_OK=1
@@ -155,12 +176,12 @@ elif command -v orca >/dev/null 2>&1; then
   # has a host; it used to read [MISS] herdr and exit 1.
   ok "orca $(orca --version 2>/dev/null | head -1) as the terminal host (herdr not installed; one host per session)"
 else
-  miss "no terminal host: neither herdr nor orca on PATH" \
-    "install herdr (terminal multiplexer for coding agents, e.g. brew install herdr) or Orca"
+  miss "no terminal host: herdr, orca and rex absent from PATH" \
+    "install Herdr, Orca or Rex"
 fi
 
 # 5. herdr skill — agents drive herdr through this skill. Asked only where herdr is the host.
-if ! command -v herdr >/dev/null 2>&1 && command -v orca >/dev/null 2>&1; then
+if [ "$REX_HOST" = 1 ] || { ! command -v herdr >/dev/null 2>&1 && command -v orca >/dev/null 2>&1; }; then
   :
 elif [ -d "$HOME/.agents/skills/herdr" ]; then
   ok "herdr skill (~/.agents/skills/herdr)"
@@ -169,7 +190,7 @@ else
 fi
 
 # 6–8. Codex surfaces — the cross-vendor arm (codex-arm: a Claude builder fires `codex exec
-# review` through the codex plugin). Claude is the only role runtime, so neither surface gates
+# review` directly). Neither optional surface gates
 # the flow: absent, the arm cannot run and is recorded `NOT RUN — <reason>` for the OWNER to
 # accept. A same-vendor lens never completes it.
 # 4.0.2: the owner can turn the arm off per scope in `.agents/orchestrator.md` § Cross-vendor
@@ -699,7 +720,11 @@ fi
 
 echo
 if [ "$fail" -eq 0 ]; then
-  echo "All required checks passed."
+  if [ "$RUNTIME" = omp ]; then
+    echo "All required checks passed for OMP setup only."
+  else
+    echo "All required checks passed."
+  fi
 else
   echo "REQUIRED checks failed — fix the [MISS] items above before installing the harness."
 fi

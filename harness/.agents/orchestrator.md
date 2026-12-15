@@ -77,15 +77,15 @@ says `Arm: off (orchestrator)`. `yes` enables it where Codex is installed.
 
 ## How the columns are read
 
-**Runtime** is `claude`, `agy`, or `codex`. It selects the launcher command in
-`scripts/astra-launch.py` (which parses `## Active assignments` only, never `## Junior`) and the
-dispatch skill (`dispatch-ticket-claude`, `dispatch-ticket-agy`, or `dispatch-ticket-codex`). Any
-other value is misconfigured — take it to the owner.
+**Runtime** is `claude`, `agy`, `codex` or `omp`. `scripts/astra-launch.py` reads only Active
+assignments. To opt in, set individual rows to `omp`, select an OMP model and leave Advisor
+blank. Start Thomas with `python3 scripts/astra-launch.py thomas`. In Rex (`REX_BLOCK`), use
+`dispatch-ticket` § Rex print workers (OMP or Claude); elsewhere keep interactive adapters.
 
 **Model** is passed on the CLI by `scripts/astra-launch.py`; nothing mirrors it.
 
 **Effort** is `low|medium|high|xhigh|max` (`--effort <value>` on Claude/Agy, `-c
-model_reasoning_effort=<value>` on Codex). An Agy model id that names its effort
+model_reasoning_effort=<value>` on Codex, `--thinking <value>` on OMP). An Agy model id that names its effort
 (`gemini-4-neon-high`) or takes none (`gemini-pro-orchestrator`) gets no `--effort`: Agy refuses
 the pair (`agy models` lists the ids). Junior rows use their runtime's values
 (`dispatch-junior`).

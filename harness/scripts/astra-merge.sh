@@ -187,6 +187,7 @@ fi
 
 VERIFY_PY='
 import datetime
+from pathlib import Path
 import json
 import re
 import subprocess
@@ -310,12 +311,45 @@ if not skip_review:
         )
         sys.exit(1)
 
+# A print worker cannot provide a Claude mod receipt. Bind evidence to the
+# most recent dispatch and the PR SHA, never to text in a terminal answer.
+lanes = Path(repo_root) / ".astraler/state/lanes"
+ticket = sys.argv[4]
+latest = {}
+for path in (lanes / "rex").glob("*/record.json"):
+    row = json.loads(path.read_text())
+    key = row["key"]
+    if key not in latest or latest[key]["dispatched_at"] < row["dispatched_at"]:
+        latest[key] = row
+builder = latest.get("ticket:" + ticket)
+if builder:
+    if skip_review:
+        sys.exit("astra-merge: Rex requires a submitted review")
+    if builder["state"] != "answered" or builder["branch"] != head_ref or builder["head"] != head_oid:
+        sys.exit("astra-merge: Rex Builder has not handed back this PR head")
+    mode = builder["qa_required"]
+    if mode != "none":
+        qa = latest.get("qa:" + ticket)
+        if (not qa or qa["state"] != "answered" or qa["head"] != head_oid
+                or qa["dispatched_at"] <= events[-1][0]):
+            sys.exit("astra-merge: Rex requires independent QA at this SHA after approval")
+        report = lanes / f"qa-{ticket}.md"
+        if not report.is_file() or report.stat().st_mtime < qa["dispatched_at"]:
+            sys.exit("astra-merge: missing or stale Rex QA report")
+        text = report.read_text()
+        verdicts = re.findall(r"^[ \t>*]*Verdict:[ \t*]*(PASS|CONCERNS|FAIL)\b", text, re.I | re.M)
+        reviewed = re.findall(r"^[ \t>*]*Reviewed:[ \t*`]*([0-9a-f]{40})\b", text, re.I | re.M)
+        modes = re.findall(r"^[ \t>*]*Mode:[ \t*]*(walk|probe|verify)\b", text, re.I | re.M)
+        if (len(verdicts) != 1 or verdicts[0].upper() == "FAIL" or reviewed != [head_oid]
+                or [m.lower() for m in modes] != [mode]):
+            sys.exit("astra-merge: expected Rex QA mode, full SHA and PASS or CONCERNS")
+
 print(head_oid)
 print(head_ref)
 print(base_ref)
 '
 
-if ! PR_META="$(printf '%s' "$PR_JSON" | "$PYTHON_BIN" -c "$VERIFY_PY" "$PR" "$ROOT" "$SKIP_REVIEW_CHECK")"; then
+if ! PR_META="$(printf '%s' "$PR_JSON" | "$PYTHON_BIN" -c "$VERIFY_PY" "$PR" "$ROOT" "$SKIP_REVIEW_CHECK" "$TICKET_ID")"; then
   exit 1
 fi
 

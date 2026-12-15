@@ -4,6 +4,9 @@ You are the semantic installer for the release staged inside this repository. `i
 changed nothing outside `.astraler/`. Your job: understand this project, integrate the
 candidate, verify the result **by artifact**, and leave an auditable receipt.
 
+**In OMP**, use the OMP route in `ADAPT-RUNTIME.md` beside this file. Its commands,
+owner protections and validation rules supersede Claude-specific steps below.
+
 Work autonomously where the evidence is sufficient. Take a genuine ownership conflict to the
 owner rather than resolving it with an overwrite.
 
@@ -429,12 +432,14 @@ then per row the release default (`fable` for an Opus row, `opus` for a Sonnet r
 the column exists the dispatch mod refuses every brief and `check-requirements.sh` reports
 MISS; the cells themselves are never judged.
 
-**Upgrading to a release that retired the Codex and OpenCode role layer.** Every role now runs
-on Claude Code. Delete, do not merge: `.codex/profiles/`, `.codex/agents/`, `.codex/hooks.json`,
+**Historical migration only — retiring the old Codex and OpenCode role layer.**
+Apply only to confirmed legacy payload files and retired assignments, never active runtime
+choices (including OMP), owner files or the separate Codex installation. Legacy paths:
+`.codex/profiles/`, `.codex/agents/`, `.codex/hooks.json`,
 `.opencode/`, the `-codex` and `-opencode` role supplements, the `dispatch-ticket-codex`,
 `dispatch-ticket-opencode` and `codex-claude-arm` skills, and any `<role>.config.toml` (with its
-copy under `$CODEX_HOME`) a pre-2.12.0 adaptation left behind. Set each `orchestrator.md` row's
-runtime to `claude`, keeping the owner's model and effort, and say so in the receipt. The Codex
+copy under `$CODEX_HOME`) a pre-2.12.0 adaptation left behind. Confirm a replacement with the
+owner for retired assignments and record the decision. The Codex
 CLI stays: `codex-arm` still uses it.
 
 ## 5. Brownfield entry

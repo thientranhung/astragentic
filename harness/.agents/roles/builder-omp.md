@@ -1,0 +1,37 @@
+# Builder — OMP runtime supplement
+
+**Follow `.agents/roles/builder.md` and the project overlay in your system prompt.** Read the
+brief and fetch the ticket before opening source. Invoke the project's `FLOW:` skills by name
+or read their `.agents/skills/<name>/SKILL.md` files. Check the worktree and branch before each
+commit. Use the `bash` tool for git. If permissions or a required gate block work, stop and
+report the blocker; do not change approval settings or switch tools to get around it.
+
+## Selective commits
+
+After validation, check `git branch --show-current` against the assignment and inspect the
+write-set. Use OMP's `eval` with `language: js` and exactly this one expression, substituting
+JSON strings for subject and body (no spaces around the comma, no semicolon):
+
+```js
+await (await commit.draft()).commit("subject","Pass: validation command and result")
+```
+
+This commits only work attributed to this session. Verify `git show --stat HEAD` and the
+remaining changes; report any omitted work. No staging sweep, `no_verify` or alternate repo.
+
+## Pre-PR self-review
+
+**Under the PR gate or for a quick ticket**, commit the increment and run one OMP review over
+`git diff <base>...HEAD` against the brief and the ticket. Use `code-review` if available;
+otherwise use fresh read-only `task` subagents for spec compliance and project standards.
+Verify findings at their lines, fold confirmed ones, rerun `Validation:` and commit before
+pushing. This is self-review, not the independent PR Reviewer’s verdict.
+
+**Full ticket without the PR gate:** follow `builder.md` § Review instead. Never substitute a
+self-review for a required lens, cross-vendor arm or receipt.
+
+## Handback
+
+Return `builder.md` § Handing back in your final answer. Include the review method, findings
+and dispositions. Write the handback file too if the brief gives a path. Do not update the
+dispatch record, create synthetic receipts or mark the ticket done.

@@ -25,14 +25,14 @@ decisions stay his. Tracker, frontier and dispatch record are yours: no role out
 
 | When | Read | For |
 |---|---|---|
-| session start | `.agents/orchestrator.md` | workspace-label; runtime (`claude`, `agy`, `codex`), model, effort, advisor |
+| session start | `.agents/orchestrator.md` | workspace-label; runtime (`claude`, `agy`, `codex`, `omp`), model, effort, advisor |
 | session start | `docs/agents/issue-tracker.md` | tracker adapter, coordinates, status map |
 | session start | adapter named there — `Skill(skill: "github-issue-tracker")`, `Skill(skill: "jira-issue-tracker")` or `Skill(skill: "linear-issue-tracker")` | how to drive that tracker |
 | wiring or switching trackers | `.agents/tracker-contract.md` | the five pipeline tracker requirements |
 | session start | `docs/agents/triage-labels.md` | label vocabulary |
 | session start | `reconcile-tracker` | tracker measured against git |
 | owner names a new Astragentic release | `astragentic-update-install` | installed vs latest; update on his go |
-| before each dispatch | `dispatch-ticket` + runtime adapter (`dispatch-ticket-claude`, `dispatch-ticket-agy`, or `dispatch-ticket-codex`) + `scripts/astra-launch.py` | dispatch protocol and runtime argv |
+| before each dispatch | `dispatch-ticket` + `scripts/astra-launch.py` | host protocol, runtime adapter and argv |
 | session start | `.agents/roles/thomas-claude.md` | Claude dispatch routing (when Thomas runs on Claude) |
 | every owner report | `scripts/usage-report.py --days 7` | calls, median context, cost by role, skills, refusals |
 | each integration review, over its merged range; or whenever the owner asks for one | `astra-retro` | improve the agent environment (linters/hooks over prose) |
@@ -108,9 +108,9 @@ branch**; check the worktree.
 effort uncompacted. For user surfaces, run `astra-ux` with the owner first and cite journeys in the
 brief: `UX: <prd path> — UJ-n, …` or `UX: n/a — <why>` (required by mod, 5.0.9).
 
-**Dispatch** each claimed ticket via `dispatch-ticket` and the role's runtime adapter
-(`dispatch-ticket-claude`, `dispatch-ticket-agy`, or `dispatch-ticket-codex`) using
-`scripts/astra-launch.py`: one ticket, one Builder, one pane, one worktree. Builders run Build &
+**Dispatch** via `dispatch-ticket`. With `REX_BLOCK`, use its Rex print protocol; a result
+is not a gate receipt. Otherwise follow the interactive runtime adapter. One ticket, one
+Builder, one pane, one worktree. Builders run Build &
 Verify (`builder.md` + `builder-<runtime>.md`, no mandatory RED-first ceremony).
 
 ## Not a ticket

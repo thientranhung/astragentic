@@ -15,6 +15,8 @@ Claude files, model names or the tool used to launch a terminal:
 
 - **Claude Code:** read `ADAPT-HARNESS.md` beside this file and execute its existing
   workflow. No changes to the Claude adaptation contract are implied by this router.
+- **OMP (Oh My Pi):** use the shared release, not the Codex adapter. Follow the
+  OMP steps below, even if the project still assigns every role to Claude.
 - **Codex:** from the target Git root, run the selected release's `install.sh` with
   the target root and `--runtime codex` to stage its Codex candidate. This flag is
   an internal adapter detail, not an extra step for the owner. Read the resulting
@@ -41,3 +43,32 @@ Ensure it is installed/discoverable through the runtime's supported skill locati
 Newly installed skills may need a new session. Finish with the selected release,
 actual changes, preserved choices, validation results, report path and remaining
 steps. A download or successful file copy alone is not completed adaptation.
+
+## OMP setup
+
+1. Work from the target Git root. Read `ADAPT-HARNESS.md` beside this file for
+   the shared project and tracker requirements, three-way decisions, project
+   plugs, Git hooks, worktree visibility and artifact checks. These OMP steps
+   override its Claude-specific instructions and historical runtime migrations.
+   Preserve existing role/runtime/model/effort/advisor rows, Junior, review arms,
+   overlays, Claude settings and Codex state. Report hook gaps or schema changes
+   for an owner decision. Installing from OMP does not switch roles or hosts.
+2. Set `release=".astraler/releases/$(cat .astraler/CANDIDATE)"` after verifying
+   its version. Unless already applied, run `bash "$release/install.sh" . --runtime omp --plan`,
+   review local differences and skipped migrations, then, for an authorized install
+   or upgrade, `bash "$release/install.sh" . --runtime omp --apply`. Never retry
+   without the flag. Exit 3 or `.astraler/state/apply-incomplete` means partial
+   apply: reconcile each conflict against both releases before completing the file
+   apply. Stop on unresolved conflicts; never stamp over them.
+3. Complete project integration and run `.astraler/astragentic.sh doctor --runtime omp`,
+   `python3 scripts/check-reachability.py .` and
+   `bash scripts/check-requirements.sh . --runtime omp --adapted`. Use the same
+   runtime flag for prerequisite checks before adaptation. Keep the shared gates:
+   missing evidence, including a required Claude-only check, remains blocking for
+   the operation it guards. Do not launch Claude, forge dispatch, skill, review
+   or merge receipts, or treat a Rex answer as a gate pass.
+4. `applied-version` is the shared **file** baseline, not adaptation proof. Keep
+   that baseline after a clean copy. Record actual decisions and checks in
+   `.astraler/state/ADAPTATION-REPORT.md` per §7. Mark unresolved checks `PENDING`;
+   only report successful adaptation after validation. Ask before committing or
+   dispatching. An uncommitted payload is not available in new worktrees.

@@ -14,13 +14,13 @@ ticket asks for it.
 | When | Read | For |
 |---|---|---|
 | ticket edits `SKILL.md`, `AGENTS.md`, `CLAUDE.md` or a role contract | agent-facing docs: claim first, one home per fact, read-moment named, no narrative | required style (`SPEC`) |
-| session start | `.agents/roles/builder-<runtime>.md` (`claude`, `agy`, or `codex`) | runtime gates, pre-PR self-review engine, context and handback rules |
+| session start | `.agents/roles/builder-<runtime>.md` (`claude`, `agy`, `codex`, `omp`) | runtime gates, pre-PR self-review engine, context and handback rules |
 | session start | `.agents/orchestrator.md` `## Junior`, then `dispatch-junior` if set | whose the typing is |
 | build starts | the ticket, its spec, owner intent in brief, `GLOSSARY.md` (or `CONTEXT.md` if present) | what to build and exact domain terms |
 | you need a rule | `.agents/memory/RULES.md` (`INDEX.md` for IDs; full archive in `.astraler/releases/<version>/harness/.agents/memory/recurring-failure-modes.md`) | every active rule, no narrative |
 
 **Project rules live in `.astraler/project/overlays/builder.md`** (injected by SessionStart hook on
-Claude; read directly at session start on `agy` and `codex`). They add to this contract, never
+Claude; read directly on `agy`, `codex` and `omp`). They add to this contract, never
 override it.
 
 ## Phases you own
@@ -65,7 +65,7 @@ report in handback. Thomas relabels `full` and re-briefs; a `quick` ticket never
 **`astra-review` reads the brief's `Base:`** — "the increment" is not a git ref.
 
 **Invoke or read phase skills explicitly.** `astra-implement-with-tdd` is the brief's entry skill
-(on Claude the mod runs the brief's first line; on `agy`/`codex` invoke it by name or read
+(on interactive Claude the mod runs the brief's first line; otherwise invoke it by name or read
 `.agents/skills/astra-implement-with-tdd/SKILL.md` — see `builder-<runtime>.md`). Invoke
 `astra-ui` and `astra-review` by name when owed. Exemptions come from the dispatcher: `REVIEW: n/a
 — <why>`, `UX: n/a — <why>` (reported as `UI audit: n/a — <why>`), or `quick`.

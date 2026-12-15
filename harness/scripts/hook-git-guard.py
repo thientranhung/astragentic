@@ -148,7 +148,9 @@ GIT_PRE = r"\bgit\s+(?:(?:-C|-c)\s+\S+\s+|-[^\s]+\s+)*"
 # `orca terminal create` and `orca worktree create` (planted 2026-11-26) while herdr was refused.
 # Messaging stays open: across 46 BA and Quick sessions in two projects (measured 2026-11-26),
 # one BA sent and checked messages with `orca orchestration send|check`, the Orca SendMessage.
-DISPATCH = (r"\bherdr\s+(?:agent\s+start|pane\s+run|command\s+run)\b"
+REX_DISPATCH = (r"\bastra-rex\.py\s+dispatch\b|\brex\s+(?:-\S+\s+\S+\s+)*"
+                r"(?:window\s+new|new|run|split|send(?:-key)?)\b")
+DISPATCH = (REX_DISPATCH + r"|\bherdr\s+(?:agent\s+start|pane\s+run|command\s+run)\b"
             r"|\borca\s+(?:terminal\s+(?:create|split|send)|worktree\s+create"
             r"|orchestration\s+(?:dispatch|worker-start|run-create|task-create))\b(?!\s+(?:--help|-h)\b)")
 # 7.0.0: the PR Reviewer judges a Builder's PR and never writes the repository; `gh pr review`
@@ -860,14 +862,26 @@ def check_self_close(cmds, cmd):
     my_orca = os.environ.get("ORCA_TERMINAL_HANDLE", "").strip()
     my_herdr_tab = os.environ.get("HERDR_TAB_ID", "").strip()
     my_herdr_pane = os.environ.get("HERDR_PANE_ID", "").strip()
-    if not (my_orca or my_herdr_tab or my_herdr_pane):
+    my_rex = os.environ.get("REX_BLOCK", "").strip()
+    if not (my_orca or my_herdr_tab or my_herdr_pane or my_rex):
         return
     for argv in cmds:
         if not argv:
             continue
         exe = posixpath.basename(argv[0])
         words = argv[1:]
-        if exe == "orca" and my_orca:
+        if exe == "rex" and my_rex:
+            for i, word in enumerate(words):
+                if word == "kill" or words[i:i+2] == ["window", "close"]:
+                    deny("a Rex session or window can contain the dispatcher; close only a verified worker block", cmd)
+                if words[i:i+2] == ["block", "close"]:
+                    targets = words[i+2:]
+                    if len(targets) != 1 or targets[0].startswith("-") or my_rex.endswith(targets[0]):
+                        deny("never close your own Rex block; name the worker block explicitly", cmd)
+                    break
+                if word == "--":
+                    break
+        elif exe == "orca" and my_orca:
             if any(words[i] == "terminal" and words[i + 1] == "close" for i in range(len(words) - 1)):
                 handles = []
                 i = 0
@@ -943,6 +957,8 @@ def main():
     if any(r in QUICK_ROLES for r in roles):
         quick_gate(cmd)
     if any(r in DEV_ROLES for r in roles):
+        if re.search(REX_DISPATCH, cmd):
+            deny("a dev pane never dispatches a Rex worker", cmd)
         dev_gate(cmd)
     role = next((r for r in roles if r in READ_ONLY_ROLES), None)
     if role in READ_ONLY_ROLES:

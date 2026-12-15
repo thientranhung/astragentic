@@ -496,7 +496,7 @@ fi
 # 9.0.8 — the launcher's own unittest ran in no suite (9.0.7 changed --effort and --yolo with it
 # run by hand). Package layout only: tests/ is not shipped.
 if [ "$LAYOUT" = package ] && [ -f "$ROOT/tests/test_astra_launch.py" ]; then
-  lt="$(cd "$ROOT" && python3 -m unittest tests.test_astra_launch 2>&1 | tail -3)"
+  lt="$(cd "$ROOT" && python3 -m unittest tests.test_astra_launch tests.test_astra_rex 2>&1 | tail -3)"
   if says "$lt" OK && ! says "$lt" FAILED; then ok "astra-launch.py unittest (argv per runtime, Agy effort, --yolo on read-only roles) passes (9.0.8: wired)"
   else bad "astra-launch unittest" "$lt"; fi
 fi
@@ -1496,14 +1496,33 @@ echo "worktree residency — by real cwd, fails closed without lsof (2.8)"
 if have lsof; then
   RW="$TMP/resident-wt"; mkdir -p "$RW"; R2="$TMP/rwr"
   ( cd "$R2" && bash "$S/release-worktree-resources.sh" "$RW" ) >/dev/null 2>&1   # stamp it, so residency is the only question
-  ( cd "$RW" && exec -a app-server-broker sleep 60 ) & BK=$!                          # cwd inside, argv silent about the path
-  sleep 0.3
-  guard deny  "git worktree remove $RW"
-  kill "$BK" >/dev/null 2>&1; wait "$BK" 2>/dev/null; sleep 0.3
-  ( cd "$TMP" && exec sh -c "sleep 60 # $RW" ) & NB=$!                               # cwd elsewhere, argv names the path
-  sleep 0.3
-  guard allow "git worktree remove $RW"
-  kill "$NB" >/dev/null 2>&1; wait "$NB" 2>/dev/null
+  # A virtual shell job id ($!) may finish while its exec child still holds RW.
+  # Own the actual child and reap it before starting the opposite case.
+  for residency in inside outside; do
+    if out="$(python3 - "$S/hook-git-guard.py" "$RW" "$residency" <<'PY' 2>&1
+import json, os, shlex, subprocess, sys
+hook, wt, case = sys.argv[1:]
+inside = case == 'inside'
+argv0 = 'app-server-broker' if inside else wt
+payload = dict(hook_event_name='PreToolUse', tool_name='Bash',
+               tool_input=dict(command='git worktree remove ' + shlex.quote(wt)))
+with subprocess.Popen([argv0, '60'], executable='sleep', cwd=wt if inside else os.path.dirname(wt)) as child:
+    try:
+        out = subprocess.check_output([sys.executable, hook], input=json.dumps(payload), text=True)
+        if child.poll() is not None:
+            sys.exit('fixture exited before residency check')
+        if inside:
+            decision = json.loads(out)['hookSpecificOutput']
+            if decision['permissionDecision'] != 'deny' or str(child.pid) not in decision['permissionDecisionReason']:
+                sys.exit('expected denial naming resident pid %s: %s' % (child.pid, out))
+        elif out.strip():
+            sys.exit('expected allow for nonresident pid %s: %s' % (child.pid, out))
+    finally:
+        child.terminate()
+PY
+    )"; then ok "guard worktree residency: cwd $residency, argv opposite"
+    else bad "guard worktree residency: cwd $residency" "$out"; fi
+  done
   # lsof unreachable → fail closed
   PY3="$(command -v python3)"; NOPATH="$TMP/nopath"; mkdir -p "$NOPATH"; ln -sf "$PY3" "$NOPATH/python3"
   out="$(printf '%s' "git worktree remove $RW" | python3 -c '
@@ -1951,7 +1970,7 @@ echo "watchdog — one alert per episode, not one per poll"
 # `rm -rf` of the state dir erased the first run's fired_ stamp, and that watchdog alerted
 # again (nizzy + inception, 2026-11-02, `update --apply` started 19 s apart: 218/1 on one, the
 # other clean; the re-run passed). The load on the box was a bystander.
-WDL="wdedge$$"
+WDL="wdedge${TMP##*/}"
 E="$TMP/wd-edge"; mkdir -p "$E/bin" "$E/repo/.agents"
 ( cd "$E/repo" && git init -q . && printf '| workspace-label | `%s` |\n' "$WDL" > .agents/orchestrator.md )
 cat > "$E/bin/herdr" <<'EOS'
@@ -1972,10 +1991,23 @@ export E_LOG="$E/prompts.log" WD_LABEL="$WDL"; : > "$E_LOG"
 # this case stopped the selftest). TERM lands on its `trap 'exit 0'`. Its helpers (lock holder,
 # reaper) watch the parent and exit on their own; a `pkill -f` by argv would also kill another
 # selftest's watchdog on the same machine.
-( cd "$E/repo" && PATH="$E/bin:$PATH" exec bash "$WD" 1 0 50 ) >/dev/null 2>&1 &
-wdpid=$!
-sleep 9
-kill -TERM "$wdpid" 2>/dev/null; sleep 1; kill -KILL "$wdpid" 2>/dev/null; wait "$wdpid" 2>/dev/null || true
+PATH="$E/bin:$PATH" python3 - "$WD" "$E/repo" <<'PY' || bad "watchdog lifecycle" "fixture exited early or could not be reaped"
+import subprocess, sys
+with subprocess.Popen(['/bin/bash', sys.argv[1], '1', '0', '50'], cwd=sys.argv[2],
+                      stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT) as watchdog:
+    try:
+        watchdog.wait(timeout=9)
+        sys.exit('watchdog stopped before the end of the observation window')
+    except subprocess.TimeoutExpired:
+        pass
+    finally:
+        watchdog.terminate()
+        try:
+            watchdog.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            watchdog.kill()
+            watchdog.wait()
+PY
 n="$(grep -c '^PROMPTED' "$E_LOG" 2>/dev/null || true)"
 # seen on first poll, idle on the second → STUCK or NEVER_STARTED fires on poll 2; polls 3..8 must not repeat it
 if [ "${n:-0}" -eq 1 ]; then ok "a condition that holds across eight polls alerts once"
@@ -2119,6 +2151,8 @@ echo "dispatch mod — the engine's reader loads it, and refuses a broken copy"
 MOD="$(dirname "$S")/.claude/skills/astragentic-dispatch"
 if [ ! -d "$MOD" ]; then
   bad "dispatch mod" "missing at $MOD — Claude panes would run unrecorded and unwatched"
+elif [ "${ASTRALER_SELFTEST_RUNTIME:-}" = omp ]; then
+  SKIPPED=$((SKIPPED+1)); echo "  skip Claude plugin validation — OMP installer does not invoke Claude"
 elif ! have claude; then
   SKIPPED=$((SKIPPED+1)); echo "  skip dispatch mod — no claude CLI to validate it with"
 else
@@ -3883,8 +3917,8 @@ echo "check-requirements — Orca alone is a host (6.1.21)"
 if [ -f "$ROOT/check-requirements.sh" ]; then
   CRB="$TMP/cr-bin"; CRH="$TMP/cr-home"; mkdir -p "$CRB" "$CRH"
   printf '#!/bin/sh\necho 1.4.269\n' > "$CRB/orca"; chmod +x "$CRB/orca"
-  orcaOnly="$(cd "$TMP" && HOME="$CRH" PATH="$CRB:/usr/bin:/bin" bash "$ROOT/check-requirements.sh" 2>&1 || true)"
-  noHost="$(cd "$TMP" && HOME="$CRH" PATH="/usr/bin:/bin" bash "$ROOT/check-requirements.sh" 2>&1 || true)"
+  orcaOnly="$(cd "$TMP" && REX_BLOCK= HOME="$CRH" PATH="$CRB:/usr/bin:/bin" bash "$ROOT/check-requirements.sh" --runtime "${ASTRALER_SELFTEST_RUNTIME:-claude}" 2>&1 || true)"
+  noHost="$(cd "$TMP" && REX_BLOCK= HOME="$CRH" PATH="/usr/bin:/bin" bash "$ROOT/check-requirements.sh" --runtime "${ASTRALER_SELFTEST_RUNTIME:-claude}" 2>&1 || true)"
   if says "$orcaOnly" "as the terminal host" && ! says "$orcaOnly" "[MISS] herdr" && says "$noHost" "[MISS] no terminal host"; then
     ok "an Orca-only machine passes the host check with no herdr MISS; a machine with neither host is a MISS"
   else

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Multi-runtime launcher for Astragentic roles (claude, agy, codex).
+"""Multi-runtime launcher for Astragentic roles (claude, agy, codex, omp).
 
 Reads ONLY the `## Active assignments` table from `.agents/orchestrator.md`
 (ignoring `## Junior` and all other sections) and produces or executes the
@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shlex
 import shutil
 import subprocess
@@ -30,8 +31,10 @@ SUPPORTED_ROLES = (
     'dev',
 )
 READONLY_ROLES = frozenset({'ba', 'pr-reviewer'})
-SUPPORTED_RUNTIMES = frozenset({'claude', 'agy', 'codex'})
+SUPPORTED_RUNTIMES = frozenset({'claude', 'agy', 'codex', 'omp'})
 VALID_EFFORTS = frozenset({'low', 'medium', 'high', 'xhigh', 'max', 'ultra'})
+OMP_THINKING = frozenset({'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'persistent', 'auto'})
+SCRIPTS = Path(__file__).resolve().parent
 HEADING_RE = re.compile(r'^[ \t]*##[ \t]+(.+?)[ \t#]*$')
 
 
@@ -75,11 +78,11 @@ def parse_active_assignments(path: Path) -> dict[str, dict[str, str]]:
             raise ValueError(f'Duplicate role assignment in Active assignments: {role}')
         if runtime not in SUPPORTED_RUNTIMES:
             raise ValueError(
-                f'Unsupported runtime {runtime!r} for role {role!r}; expected one of: claude, agy, codex'
+                f'Unsupported runtime {runtime!r} for role {role!r}; expected one of: claude, agy, codex, omp'
             )
-        if not model or '<' in model or '>' in model:
+        if not model or '<' in model or '>' in model or (runtime == 'omp' and model.startswith('-')):
             raise ValueError(f'Invalid or unset model {model!r} for role {role!r}')
-        if effort and effort not in VALID_EFFORTS:
+        if effort and effort not in (OMP_THINKING if runtime == 'omp' else VALID_EFFORTS):
             raise ValueError(f'Invalid effort {effort!r} for role {role!r}')
 
         rows[role] = {
@@ -141,6 +144,44 @@ def build_codex_bootstrap(role_agent: str, kind: str | None, requested_role: str
     return f'Read .agents/roles/{role_agent}.md before acting. Stay in role {role_agent}.'
 
 
+def build_omp_prompt(project: Path, agent: str, quick: bool, dispatch: str | None) -> str:
+    """Use the dispatcher's contracts and project rules, never a worker branch's copies."""
+    parts = [f'You are Astragentic role {agent} on OMP. Stay in this role.']
+    roles = [agent, 'builder-omp'] if agent == 'builder' else [agent]
+    for name in roles:
+        contract = Path('.agents/roles') / f'{name}.md'
+        body = (project / contract).read_text(encoding='utf-8').strip()
+        if not body:
+            raise ValueError(f'Empty OMP role contract: {contract}')
+        parts.append(f'Role contract ({contract}):\n{body}')
+
+    # Reuse the project's gate notices without inferring a role from an inherited host
+    # environment or attributing a stale Claude dispatch record to a fresh Rex worker.
+    hook = runpy.run_path(str(SCRIPTS / 'hook-role-overlay.py'))
+    overlay = Path(hook['OVERLAYS']) / f'{agent}.md'
+    if (project / overlay).is_file():
+        body = (project / overlay).read_text(encoding='utf-8').strip()
+        if body:
+            parts.append(f'Additional project rules ({overlay}):\n{body}')
+    if quick:
+        parts.append('KIND: quick — follow builder.md § A quick ticket.')
+    parts.extend(hook['dynamic_sections'](project, agent, dispatch, bool(dispatch), None, {}))
+    rex = shlex.join(['python3', str(project / 'scripts/astra-rex.py')])
+    parts.append(
+        'Use the project skills under .agents/skills/ and the OMP runtime instructions. '
+        'If a required gate or permission is unavailable, report the blocker; never bypass it or invent evidence. '
+        'Use bash for shell commands so the git guard runs. General eval is blocked; '
+        'use the agent-browser CLI through bash when browser evidence is required.\n'
+        'On Rex, only when authorized by your role and the dispatch protocol, use:\n'
+        f'{rex} dispatch ROLE KEY --workspace PATH --brief FILE\n'
+        f'{rex} result ID\n'
+        'ROLE: shaper, builder, qa, pr-reviewer, dev, quick-builder, ba, thomas. KEY example: ticket:ABC-1. '
+        'Use the returned id for result. An answered run is not a gate verdict or permission to merge. '
+        'As a Rex worker, return the required handback in your final answer and write any required report file.'
+    )
+    return '\n\n'.join(parts)
+
+
 AGY_EFFORT_SUFFIX = re.compile(r'-(none|low|medium|high|xhigh|max)$')
 
 
@@ -159,8 +200,27 @@ def build_argv(
     yolo: bool,
     kind: str | None = None,
     requested_role: str = '',
+    project: Path | None = None,
+    dispatch: str | None = None,
 ) -> list[str]:
-    """Construct native runtime argv for claude, agy, or codex."""
+    """Construct native runtime argv without a host wrapper or a worker brief."""
+    if runtime == 'omp':
+        if yolo:
+            raise ValueError('OMP does not allow --yolo; keep the owner’s approval policy')
+        if project is None or role_agent not in SUPPORTED_ROLES:
+            raise ValueError('OMP requires a project and an active role')
+        # An ordinary --extension can fail to load without aborting OMP. The exact
+        # allowlist fails closed and also keeps a worktree from replacing the guard.
+        extension = (SCRIPTS / 'hook-omp.mjs').resolve(strict=True)
+        (SCRIPTS / 'hook-git-guard.py').resolve(strict=True)
+        argv = ['omp', '--agent-name', role_agent, '--model', model]
+        if effort:
+            argv += ['--thinking', effort]
+        quick = kind == 'quick' or requested_role == 'builder-quick'
+        argv += ['--trusted-extension', str(extension), '--append-system-prompt',
+                 build_omp_prompt(project, role_agent, quick, dispatch)]
+        return argv
+
     if runtime == 'claude':
         argv = ['claude', '--agent', role_agent, '--model', model]
         if effort:
@@ -240,6 +300,7 @@ def build_launch_plan(
     kind: str | None = None,
     yolo: bool = False,
     workspace: Path | None = None,
+    dispatch: str | None = None,
 ) -> dict[str, object]:
     """Resolve orchestrator row and construct the full launch plan dict."""
     resolved_project = project.resolve(strict=True)
@@ -272,6 +333,8 @@ def build_launch_plan(
         yolo=yolo,
         kind=kind,
         requested_role=role,
+        project=resolved_project,
+        dispatch=dispatch,
     )
     inherited = agy_inherited_trust(workspace) if runtime == 'agy' and workspace is not None else None
     trusted_ws = inherited[0] if inherited else None
@@ -309,7 +372,7 @@ def make_parser() -> argparse.ArgumentParser:
         prog='astra-launch.py',
         description=(
             'Resolve a role from .agents/orchestrator.md (## Active assignments only) '
-            'and launch or print its native claude/agy/codex argv.'
+            'and launch or print its native claude/agy/codex/omp argv.'
         ),
     )
     parser.add_argument('role', choices=SUPPORTED_ROLES, help='Astragentic role to launch')
@@ -334,13 +397,13 @@ def make_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         '--yolo',
         action='store_true',
-        help='Explicit opt-in permission bypass (never inferred silently); a read-only role keeps its contract, not a sandbox',
+        help='Explicit opt-in permission bypass (not supported on OMP); a read-only role keeps its contract, not a sandbox',
     )
     parser.add_argument(
         '--workspace',
         type=Path,
         default=None,
-        help='Agy: the worktree the pane starts in; trusted for that session when its main checkout is already trusted',
+        help='Worker directory for OMP; Agy trusts it for one session if its main checkout is already trusted',
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
@@ -386,7 +449,8 @@ def main(cli_args: list[str] | None = None) -> int:
         binary = shutil.which(argv[0])
         if not binary:
             raise ValueError(f'Runtime executable not found on PATH: {argv[0]}')
-        os.chdir(args.project.resolve(strict=True))
+        cwd = args.workspace if plan['runtime'] == 'omp' and args.workspace else args.project
+        os.chdir(cwd.resolve(strict=True))
         os.execv(binary, argv)
     except (OSError, ValueError) as exc:
         print(f'astra-launch: {exc}', file=sys.stderr)

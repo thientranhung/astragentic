@@ -36,16 +36,18 @@ ask only for a missing consequential owner decision or an expansion of scope.
 ## Stage, then adapt in this session
 
 From the project root, use the package's `get.sh` with `latest` or the requested version,
-without `--apply` and without asking the owner for runtime flags. The default stage-only
-operation fetches a tagged release and stages it under `.astraler/releases/<version>/`.
+without `--apply` and without asking the owner for runtime flags. **In OMP, pass
+`--runtime omp` yourself**, even when all role rows say Claude. If an old wrapper or
+release lacks OMP support, use an OMP-capable bootstrap and release; never retry as
+Claude. Staging fetches a tagged release under `.astraler/releases/<version>/`.
 Use the chosen source's bootstrap script; the canonical bootstrap is
 `https://raw.githubusercontent.com/thientranhung/astragentic/main/get.sh`. Keep the same
 source setting for tag discovery and bootstrap execution. Inspect the script and its
 result; do not silently switch source or claim a failed fetch succeeded.
 
 After staging, read `.astraler/releases/<version>/ADAPT-RUNTIME.md` completely and
-execute its route for the actual session. This shared entrypoint selects a separate
-Codex-owned contract for Codex, or the existing Claude adaptation contract for Claude.
+execute its route for the actual session. OMP uses the shared payload and version
+state without changing the owner's role selections. Codex has a separate contract.
 Do not stop merely because staging printed an adaptation instruction. Let the selected
 contract govern integration, conflict resolution, receipt and version state; never stamp
 completion to bypass unfinished work. Preserve owner files and existing runtime state.

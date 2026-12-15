@@ -27,9 +27,9 @@ CACHE="${ASTRAGENTIC_CACHE:-$HOME/.cache/astragentic}"
 GET_URL="https://raw.githubusercontent.com/thientranhung/astragentic/main/get.sh"
 
 if [ "${1:-}" = --help ] || [ "${1:-}" = -h ] || [ "${1:-}" = help ]; then
-  echo "Usage: astragentic.sh {version|doctor|update} [--runtime claude|codex] [--apply]"
-  echo "Runtime defaults to claude. Codex update stages and prints an agent setup prompt."
-  echo "--apply installs files; the Codex adaptation prompt must still be completed."
+  echo "Usage: astragentic.sh {version|doctor|update} [--runtime claude|omp|codex] [--apply]"
+  echo "Default claude and opt-in omp share release state; update only reports unless --apply."
+  echo "Codex update stages a separate candidate. --apply installs files, not semantic adaptation."
   exit 0
 fi
 CMD="${1:-update}"
@@ -39,11 +39,24 @@ RUNTIME=claude
 while [ $# -gt 0 ]; do
   case "$1" in
     --apply) APPLY=1; shift ;;
-    --runtime) RUNTIME="${2:?--runtime requires claude or codex}"; shift 2 ;;
+    --runtime) RUNTIME="${2:?--runtime requires claude, omp or codex}"; shift 2 ;;
     *) echo "astragentic.sh: unknown argument $1" >&2; exit 2 ;;
   esac
 done
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+# A non-Claude adapter must reach the chosen tag's installer with its runtime intact.
+# Do not feed a partially downloaded bootstrap to Bash or issue a semantic receipt.
+run_adapter() {
+  cd "$ROOT"
+  if [ -d "$REPO" ]; then
+    exec bash "$REPO/get.sh" "$@"
+  fi
+  fetch="$(mktemp)"
+  trap 'rm -f "$fetch"' EXIT
+  curl -fsSL "$GET_URL" -o "$fetch"
+  bash "$fetch" "$@"
+  exit $?
+}
 if [ "$RUNTIME" = codex ]; then
   case "$CMD" in
     version)
@@ -57,19 +70,15 @@ if [ "$RUNTIME" = codex ]; then
     update)
       flags=(--runtime codex)
       [ "$APPLY" = 0 ] || flags+=(--apply)
-      cd "$ROOT"
-      if [ -d "$REPO" ]; then
-        exec bash "$REPO/get.sh" latest "${flags[@]}"
-      fi
-      fetch="$(mktemp)"
-      trap 'rm -f "$fetch"' EXIT
-      curl -fsSL "$GET_URL" -o "$fetch"
-      bash "$fetch" latest "${flags[@]}"
-      exit $? ;;
+      run_adapter latest "${flags[@]}" ;;
     *) echo "Unknown command: $CMD (version | doctor | update)" >&2; exit 2 ;;
   esac
 fi
-[ "$RUNTIME" = claude ] || { echo "Unknown runtime: $RUNTIME" >&2; exit 2; }
+case "$RUNTIME" in
+  claude) runtime_flag="" ;;
+  omp) runtime_flag=" --runtime omp" ;;
+  *) echo "Unknown runtime: $RUNTIME" >&2; exit 2 ;;
+esac
 APPLIED_FILE="$ROOT/.astraler/state/applied-version"
 installed="$(cat "$APPLIED_FILE" 2>/dev/null | tr -d '[:space:]' || true)"
 
@@ -92,15 +101,24 @@ case "$CMD" in
     bad_() { findings=$((findings+1)); printf '  FAIL %s\n' "$1"; }
     echo "astragentic doctor · $ROOT · installed ${installed:-none}"
     # 1. retired names
-    scope=""
-    for d in .agents .claude .astraler/project; do [ -d "$ROOT/$d" ] && scope="$scope $ROOT/$d"; done
-    # shellcheck disable=SC2086
+    if [ "$RUNTIME" = omp ]; then
+      say "OMP: shared scaffold only; not a live dispatch or Claude gate check."
+      [ ! -f "$ROOT/.astraler/state/apply-incomplete" ] || bad_ "incomplete apply: reconcile .astraler/state/apply-incomplete"
+      for script in astra-launch.py astra-rex.py; do
+        [ -f "$ROOT/scripts/$script" ] || bad_ "missing scripts/$script"
+      done
+    fi
+    scope=()
+    for d in .agents .claude .astraler/project; do [ -d "$ROOT/$d" ] && scope+=("$ROOT/$d"); done
     # `.claude/settings*.json` is configuration, not a reference: the per-project way to turn the
     # old plugin OFF is the key `"mattpocock-skills@mattpocock": false` in it (nizzy, 2026-10-29,
     # the day 5.0.0 landed), and a scan that flags the off switch asks for a machine-wide uninstall.
     # `.claude/worktrees/` holds whole checkouts of live Builder panes (5.0.5: nizzy, 5 930 hits
     # from two worktrees, 0 in the checkout itself); node_modules is never ours.
-    hits="$(grep -rIl --exclude-dir=memory --exclude-dir=worktrees --exclude-dir=node_modules --exclude=recurring-failure-modes.md --exclude='settings*.json' -e 'mattpocock-skills' -e 'bmad-' $scope 2>/dev/null | sed "s#^$ROOT/##" || true)"
+    hits=""
+    if [ "${#scope[@]}" -gt 0 ]; then
+      hits="$(grep -rIl --exclude-dir=memory --exclude-dir=worktrees --exclude-dir=node_modules --exclude=recurring-failure-modes.md --exclude='settings*.json' -e 'mattpocock-skills' -e 'bmad-' "${scope[@]}" 2>/dev/null | sed "s#^$ROOT/##" || true)"
+    fi
     n="$(printf '%s' "$hits" | grep -c . || true)"
     if [ "$n" -eq 0 ]; then say "ok   0 files name a retired skill or persona in .agents, .claude, .astraler/project"
     else bad_ "$n file(s) still name mattpocock-skills or bmad-* (5.0.0 ships astra-* only):"; printf '%s\n' "$hits" | sed 's/^/         /'; fi
@@ -230,12 +248,19 @@ if [ -z "$installed" ]; then
   echo "astragentic: not applied in $ROOT (no .astraler/state/applied-version) · latest release $latest"
   echo
   echo "To stage it, in the project root:"
-  echo "  curl -fsSL $GET_URL | bash -s -- $latest"
+  echo "  curl -fsSL $GET_URL | bash -s -- $latest$runtime_flag"
+  if [ "$RUNTIME" = omp ] && [ "$APPLY" -eq 1 ]; then
+    run_adapter "$latest" --runtime omp --apply
+  fi
   exit 0
 fi
 
 if ! vgt "$latest" "$installed"; then
   echo "astragentic: installed $installed — this is the latest release."
+  if [ "$RUNTIME" = omp ] && [ -f "$ROOT/.astraler/state/apply-incomplete" ]; then
+    echo "Incomplete apply; resolve .astraler/state/apply-incomplete before proceeding." >&2
+    exit 3
+  fi
   exit 0
 fi
 
@@ -269,9 +294,16 @@ else
 fi
 
 echo "To upgrade, in the project root:"
-echo "  curl -fsSL $GET_URL | bash -s -- $latest --apply"
+echo "  curl -fsSL $GET_URL | bash -s -- $latest$runtime_flag --apply"
 echo "or:"
-echo "  .astraler/astragentic.sh update --apply"
+echo "  .astraler/astragentic.sh update$runtime_flag --apply"
+if [ "$RUNTIME" = omp ]; then
+  echo "Then follow the OMP route in .astraler/releases/$latest/ADAPT-RUNTIME.md."
+  if [ "$APPLY" -eq 1 ]; then
+    run_adapter "$latest" --runtime omp --apply
+  fi
+  exit 0
+fi
 echo "Then read .astraler/releases/$latest/ADAPT-HARNESS.md for what the release asks of this"
 echo "project, and restart the dispatcher pane: the dispatch mod loads at a session's start."
 

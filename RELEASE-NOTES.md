@@ -1,3 +1,23 @@
+# Astragentic 9.1.0
+
+**Unpublished candidate. Rex print workers and opt-in OMP role assignments.**
+
+| change | số đo | nguồn |
+|---|---|---|
+| Dispatch from a resident Rex block and collect an answer by ID, not terminal text. | 2/2 detached QA transport probes returned the requested nonce, exit 0 and unchanged HEAD. No product QA verdict measured. | Rex 1.0.1 + OMP 19.6.1, upstream scratch `ASTRA_REX_LIVE_OK` and Inception temporary clone `INCEPTION_REX_ACK`, 2026-12-15 |
+| A worker needs its own worktree. | 2/2 invalid checkouts refused (QA in base, Builder detached), exit 1 | Inception scratch probe, 2026-12-15 |
+| The residency selftest owns the OS child instead of killing a shell job ID. The production guard stays fail-closed. | 2 failed Inception install plans; upstream saw the same broker PID in both denials. | Inception `report2` and upstream `lsof` reproduction, 2026-12-15 |
+| Reap the test watchdog; exclude Python bytecode even from Gitless snapshots. | 0 new scratch processes after the fix; 4 ignored `.pyc` files in the prior plan. | Inception 9.0.6 scratch retest, 2026-12-15, incidents 2–3 |
+| OMP loads the shared git guard. General eval is denied; only Builder's literal selective commit call is admitted. | 1 direct `eval` shell route bypassed the Bash hook; blocking all eval left 1 Builder correction uncommitted. | OMP 19.6.1 local-provider probe, LAB-1 scratch round 2; `tests/test_astra_launch.py` |
+
+By hand: stage with `--runtime omp`, follow `ADAPT-RUNTIME.md`, reconcile conflicts and
+commit the shared payload before creating worker checkouts. Existing assignments and Junior
+stay owner-controlled. To opt in, change only the desired Active assignments to `omp`, choose
+an OMP model and effort, clear Advisor, then restart Thomas with `python3 scripts/astra-launch.py thomas`.
+In Rex follow `dispatch-ticket` § Rex print workers. Keep interactive Claude on Orca/Herdr
+for workflows requiring Claude mod receipts. A Rex answer cannot satisfy those gates.
+
+---
 # Astragentic 9.0.13
 
 **A turn cut by an API error no longer rings "The pane is DEAD … redispatch": the bell says the pane is
