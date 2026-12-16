@@ -1,0 +1,6 @@
+# 9.1.3 field incidents
+
+| # | incident | số đo | nguồn | layer | status |
+|---|---|---|---|---|---|
+| 1 | Inception: Thomas cannot complete an owner-approved OMP upgrade with selective commits | 15 tracked paths differ from HEAD (12 payload + 3 metadata), applied 9.1.2; 1 blocked draft reported; guard accepted 15/15 paths on isolated copy; OMP 19.6.1 committed 5/5 synthetic files on master (`9942f05670`) | Inception `fa8f2edeb` `git diff --name-only HEAD`, `.astraler/state/applied-version`, 2026-12-16 IRC; `scripts/hook-omp.mjs` at base and v9.1.2; `astragentic-update-install` post-apply instructions | upstream OMP role contract | Fixed upstream, pending release and downstream measurement. Owner approval remains procedural. |
+| 2 | Role permissions diverge by tool | 96 OMP hook decisions: 8 roles × 6 calls × 2 checkouts. QA, Shaper and Builder had no denial for source write, Bash commit, Rex dispatch, push main or merge. Selective commit refused for Shaper, Quick Builder and Dev even on linked dev branch. | 2026-12-16 Node tool_call probes of hook-omp.mjs + hook-git-guard.py, empty main and linked dev/demo; no Git mutation executed by probes. Role contracts in harness/.agents/roles. | OMP + shared guard | Open. No denial is not authorization or proof the operation succeeds. |

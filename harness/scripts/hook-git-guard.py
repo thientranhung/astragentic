@@ -155,19 +155,19 @@ DISPATCH = (REX_DISPATCH + r"|\bherdr\s+(?:agent\s+start|pane\s+run|command\s+ru
             r"|orchestration\s+(?:dispatch|worker-start|run-create|task-create))\b(?!\s+(?:--help|-h)\b)")
 # 7.0.0: the PR Reviewer judges a Builder's PR and never writes the repository; `gh pr review`
 # and `gh pr comment` (its verdict and its findings) are not in the forbidden list below.
-READ_ONLY_ROLES = {"ba", "pr-reviewer"}
+READ_ONLY_ROLES = {"ba", "pr-reviewer", "qa"}
 # 7.0.6: the words are matched as subcommands, not as text. A nizzy BA pane was refused
 # `git merge-base --is-ancestor` (3 times, 2026-11-29) and `git worktree list` (3 times,
 # 11-12..28), each refusal killing the whole script it sat in; the dev gate already read them
 # as queries (5.x). `merge-tree`, `stash list|show`, `worktree list` and `tag -l|--contains`
 # write nothing.
 READ_ONLY_FORBIDDEN = re.compile(
-    GIT_PRE + r"(?:commit|push|merge(?![\w-])|rebase|cherry-pick|revert|am|apply|"
+    GIT_PRE + r"(?:add|rm|mv|restore|clean|switch|checkout|commit|push|merge(?![\w-])|rebase|cherry-pick|revert|am|apply|"
     r"stash(?!\s+(?:list|show)\b)|worktree(?!\s+list\b)|"
-    r"reset|checkout\s+-b|switch\s+-c|branch\s+-[dDm]|"
+    r"reset|branch\s+-[dDm]|"
     r"tag(?!\s+(?:-l|--list|--contains|--no-contains|--points-at|--merged|--no-merged)\b))\b"
     r"|\bgh\s+pr\s+(?:create|merge|close|edit|ready)\b"
-    r"|\bticket-done\.sh\b"
+    r"|\b(?:ticket-done|astra-merge)\.sh\b"
     r"|" + DISPATCH)
 ROLE_MARKER_DIR = os.environ.get("ASTRAGENTIC_ROLE_MARKER_DIR", "/tmp")
 
@@ -232,7 +232,7 @@ def quick_gate(cmd):
             # dispatcher pushed by hand). Same resolution as the ticket-done block below.
             rc, head = run(["git", "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"])
             base = head.split("/", 1)[1] if rc == 0 and "/" in head else "main"
-            ok_ref = lambda r: r == base or r == "HEAD" or QUICK_BRANCH.match(r.split(":")[0]) is not None
+            ok_ref = lambda r: r == base or QUICK_BRANCH.fullmatch(r) is not None
             if remote != "origin" or not refs or not all(ok_ref(r) for r in refs):
                 deny("a quick pane pushes `git push origin ops/<slug>` or `git push origin %s` "
                      "(the fast-forward it just made; the base is origin's HEAD), nothing else." % base, cmd)
@@ -928,6 +928,105 @@ def check_self_close(cmds, cmd):
                     break
 
 
+def worker_git_gate(roles, cmd, omp):
+    """Judge the target checkout, not just the shell's starting branch."""
+    workers = set(roles) & {"builder", "shaper", "junior", "quick-builder", "quick"}
+    if not workers:
+        return
+    text = _without_heredoc_bodies(cmd)
+    if re.search(r"\b(?:astra-merge|ticket-done)\.sh\b|\bgh\s+pr\s+merge\b|" + REX_DISPATCH, text):
+        deny("Only the dispatcher integrates tickets or launches Rex workers.", cmd)
+    if 'junior' in workers and re.search(DISPATCH, text):
+        deny('Junior cannot dispatch.', cmd)
+    if omp and re.search(r'\bastra-launch\.py\s+(?:ba|thomas|qa|builder|quick-builder|shaper|dev|pr-reviewer)\b', text):
+        deny('Do not switch roles from a worker.', cmd)
+    if workers & QUICK_ROLES and not omp:
+        return  # Claude quick panes start at base; quick_gate owns their protocol.
+    commands = simple_commands(cmd)
+    if OUT_OF_SCOPE and re.search(GIT_PRE + r"(?:commit|push|merge|add|rebase|cherry-pick)\b", text):
+        deny("Use a plain git command so the worker checkout can be verified.", cmd)
+    here = os.getcwd()
+    for argv in commands:
+        if argv[:1] == ['cd']:
+            here = os.path.realpath(os.path.join(here, argv[1] if len(argv) == 2 else '~'))
+            continue
+        args = git_args(argv)
+        if not args or args[0] not in {'add', 'commit', 'push', 'merge', 'rebase', 'cherry-pick', 'am', 'revert'}:
+            continue
+        sub, rest = args[0], args[1:]
+        target = here
+        opts = iter(argv[1:-len(args)])
+        for opt in opts:
+            if opt == '-C':
+                target = os.path.realpath(os.path.join(target, next(opts, '')))
+            elif opt not in ('--literal-pathspecs', '--no-pager', '--no-optional-locks'):
+                deny('Worker git writes cannot override repository or configuration.', cmd)
+        if '--no-verify' in rest or sub in {'rebase', 'cherry-pick', 'am', 'revert'}:
+            deny('Worker cannot skip hooks or rewrite the integration history.', cmd)
+        if omp and sub in {'push', 'merge'} and 'builder' in workers and target != os.getcwd():
+            deny('Builder cannot publish another checkout.', cmd)
+        if workers & {'shaper', 'junior'} and sub in {'push', 'merge'}:
+            deny('Shaper and Junior hand back locally; they never integrate or push.', cmd)
+        if 'shaper' in workers and sub == 'commit':
+            if omp:
+                rc, status = run(['git', 'status', '--porcelain=v1', '-z', '--no-renames', '-uall'], cwd=target)
+                if rc or any(not shaping_path(entry.lstrip().split(' ', 1)[-1])
+                             for entry in status.split('\0') if entry):
+                    deny('Only documentation may be dirty in a Shaper commit.', cmd)
+            rc, changed = run(['git', 'diff', '--cached', '--name-only', '--no-renames'], cwd=target)
+            if rc or any(not shaping_path(p) for p in changed.splitlines()) or any(
+                    a in ('-a', '--all', '--amend', '--only', '--include', '--') for a in rest):
+                deny('Shaper commits only spec, design and QA documentation.', cmd)
+        if not omp and sub not in {'merge', 'push'}:
+            continue
+        rc, branch = run(['git', 'branch', '--show-current'], cwd=target)
+        _, remote = run(['git', 'symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'], cwd=target)
+        base = remote.removeprefix('origin/') or os.getenv('ASTRA_REX_BASE') or ('master' if branch == 'master' else 'main')
+        if omp and (sub in {'add', 'commit'} or 'builder' in workers):
+            rc, gitdir = run(['git', 'rev-parse', '--absolute-git-dir'], cwd=target)
+            common_rc, common = run(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'], cwd=target)
+            if rc or common_rc or gitdir == common or target != os.getcwd():
+                deny('Use the assigned linked worktree for worker changes.', cmd)
+        if workers & QUICK_ROLES and sub in {'merge', 'push'}:
+            assigned = os.getenv('ASTRA_REX_BRANCH')
+            if assigned and ((sub == 'merge' and rest != ['--ff-only', assigned]) or
+                             (sub == 'push' and branch not in (assigned, base))):
+                deny('Quick Builder may land only the assigned ops branch.', cmd)
+            if rc or (branch != base and (sub != 'push' or not QUICK_BRANCH.fullmatch(branch))):
+                deny('Quick Builder integrates from the base checkout only.', cmd)
+            if sub == 'push' and branch == base:
+                refs_rc, refs = run(['git', 'for-each-ref', '--points-at', 'HEAD', '--format=%(refname:short)',
+                                     'refs/heads/ops/'], cwd=target)
+                if refs_rc or not any(QUICK_BRANCH.fullmatch(ref) and (not assigned or assigned == ref)
+                                      for ref in refs.splitlines()):
+                    deny('Base HEAD must match the landed ops branch before pushing.', cmd)
+            if sub == 'push' and rest not in (['origin', branch], ['-u', 'origin', branch]):
+                deny('Quick Builder pushes only the current branch by name.', cmd)
+            continue
+        if rc or branch in {base, 'main', 'master'} or (not branch and 'shaper' not in workers):
+            deny('Worker needs its own non-base checkout.', cmd)
+        if workers & QUICK_ROLES and (not QUICK_BRANCH.fullmatch(branch) or
+                                      os.getenv('ASTRA_REX_BRANCH', branch) != branch):
+            deny('Quick Builder commits only on ops/<slug>.', cmd)
+        if 'shaper' in workers and (branch.startswith(('dev/', 'ops/', 'builder/')) or
+                                    os.getenv('ASTRA_REX_BRANCH', branch) != branch):
+            deny('Shaper cannot commit on another worker branch.', cmd)
+        if 'builder' in workers:
+            expected = os.getenv('ASTRA_REX_BRANCH')
+            if (expected and expected != branch) or branch.startswith(('ops/', 'dev/')):
+                deny('Builder must stay on the assigned ticket branch.', cmd)
+            if sub == 'push' and rest not in (['origin', branch], ['-u', 'origin', branch],
+                                               ['--set-upstream', 'origin', branch], ['origin', 'HEAD']):
+                deny('Builder pushes only its current ticket branch to origin.', cmd)
+            if sub == 'merge' and rest not in (['origin/' + base], ['--no-edit', 'origin/' + base]):
+                deny('Builder may only sync origin/' + base + ' into the ticket branch.', cmd)
+
+
+def shaping_path(path):
+    return path in {'DESIGN.md', 'GLOSSARY.md', 'GLOSSARY-MAP.md', 'CONTEXT.md'} or (
+        path.startswith('docs/') and path.endswith(('.md', '.mdx')))
+
+
 def main():
     try:
         payload = json.load(sys.stdin)
@@ -954,6 +1053,33 @@ def main():
     # under it). Judged on the WHOLE text, heredocs and subshells included: a read-only pane
     # has no legitimate shape of these words, so the readability gate below does not apply.
     roles = pane_roles(payload)
+    omp = payload.get('runtime') == 'omp'
+    if omp and not payload.get('selective') and re.search(GIT_PRE + r'commit(?![\w-])', _without_heredoc_bodies(cmd)):
+        deny('OMP role %s cannot commit through the shell. Use its selective commit only if authorized.'
+             % ', '.join(roles), cmd)
+    if omp and 'thomas' not in roles and re.search(r'\bastra-rex\.py\s+(?:close|dispatch)\b|\bastra-merge\.sh\b', cmd):
+        deny('Only Thomas runs integration and controls Rex dispatches.', cmd)
+    if omp and 'thomas' in roles:
+        for argv in simple_commands(cmd):
+            args = git_args(argv)
+            if not args or args[0] not in ('merge', 'push'):
+                continue
+            _, remote = run(['git', 'symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'])
+            _, current = run(['git', 'branch', '--show-current'])
+            base = remote.removeprefix('origin/') or (current if current in ('main', 'master') else None)
+            if not base or current != base or argv[1:] != args:
+                deny('Thomas integrates from the base checkout.', cmd)
+            if args not in (['merge', '--ff-only', 'origin/' + base], ['push', 'origin', base]):
+                deny('Use the project merge gate. Only a base fast-forward or named base push is allowed.', cmd)
+    if omp and set(roles) & (READ_ONLY_ROLES | {'shaper'}):
+        # These roles use scoped file tools, not shell editors. This is a tool
+        # guard, not a sandbox for arbitrary programs or application tests.
+        text = _without_heredoc_bodies(cmd)
+        if re.search(r'(?:^|[;&|\n])\s*(?:rm|mv|cp|touch|tee|truncate|patch|sed\s+-\w*i\w*)\s|(?<![0-9])>{1,2}\s*(?![\s>&]|/dev/null\b)', text):
+            deny('Use scoped file tools for permitted reports or documentation, not shell writes.', cmd)
+    if omp and 'thomas' in roles and re.search(r'\bgh\s+pr\s+merge\b', cmd):
+        deny('Use scripts/astra-merge.sh for a gated PR merge.', cmd)
+    worker_git_gate(roles, cmd, omp)
     if any(r in QUICK_ROLES for r in roles):
         quick_gate(cmd)
     if any(r in DEV_ROLES for r in roles):
@@ -967,6 +1093,7 @@ def main():
             deny("a %s pane is read-only on the repository: it never runs `%s`. %s Thomas "
                  "dispatches, merges and runs ticket-done.sh." % (role, hit.group(0).strip(),
                  "A finding goes on the PR as a comment; the Builder changes the code." if role == "pr-reviewer"
+                 else "Write evidence outside the checkout." if role == "qa"
                  else "A proposal goes in the handoff file, or on a ticket the owner said yes to;"), cmd)
 
     if sweeping_add_anywhere(cmd):

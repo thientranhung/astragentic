@@ -205,6 +205,88 @@ for i in [1, 2]:
         overlay.write_text('UX: n/a')
         self.assertIn('conflicts', self.dispatch('builder', 'ticket:A-1', code=1))
 
+    @unittest.skipUnless(shutil.which('node'), 'requires Node')
+    def test_role_boundaries_in_linked_checkout(self):
+        script = """
+            import {pathToFileURL} from 'node:url';
+            const ext = await import(pathToFileURL(process.argv[1]));
+            let hook;
+            ext.default({on: (name, fn) => { if (name === 'tool_call') hook = fn; }});
+            const results = [];
+            for (const [toolName,input] of JSON.parse(process.env.EVENTS)) {
+                const result = await hook({toolName,input},{cwd:process.cwd(),agent:{kind:'main'}});
+                results.push(result?.block ? result.reason : null);
+            }
+            console.log(JSON.stringify(results));
+        """
+        def check(role, allowed, denied, cwd=None, **env):
+            events = [('bash', {'command': c}) if isinstance(c, str) else c for c in allowed + denied]
+            out = subprocess.check_output(['node', '--input-type=module', '-e', script, '--',
+                self.base / 'scripts/hook-omp.mjs', '--agent-name', role], cwd=cwd or self.ws, text=True,
+                env=dict(self.env, EVENTS=json.dumps(events), TMPDIR=str(self.base.parent), **env))
+            for event, reason, expect in zip(events, json.loads(out), [False]*len(allowed)+[True]*len(denied), strict=True):
+                self.assertEqual(bool(reason), expect, (role, event, reason))
+        commit = ('eval', {'language':'js', 'code':'await (await commit.draft()).commit("work")'})
+        source = ('write', {'path':'src/a.ts'})
+        doc = ('edit', {'input':'@@:open docs/spec.md\n@@:find\na\n@@:rep\nb'})
+        report = ('write', {'path':str(self.base.parent / 'astraler-gates/result.md')})
+        dispatch = 'python3 scripts/astra-rex.py dispatch qa qa:A'
+        forbidden = [dispatch, 'git push origin main', 'git merge topic', 'git commit -m raw']
+        check('qa', ['git status', report, 'git status >/dev/null'],
+              forbidden + [source, doc, commit, 'git add x', 'git restore .', 'echo bad > src/a.ts'])
+        check('pr-reviewer', ['gh pr review 1 --comment'], forbidden + [source, report, commit])
+        check('ba', [('write', {'path':'~/.astraler/handoff/a.md'})], forbidden + [source, report, commit])
+        check('shaper', [doc, commit], forbidden + [source, ('write', {'path':'docs/../a.ts'})])
+        (self.ws / 'other.py').write_text('x')
+        check('shaper', [], [commit])
+        (self.ws / 'other.py').unlink()
+        check('dev', [source], forbidden + [commit])
+        self.git('-C', str(self.ws), 'switch', '-qc', 'dev/demo')
+        check('dev', [commit], forbidden)
+        check('shaper', [], [commit, doc])
+        self.git('-C', str(self.ws), 'switch', '-qc', 'ops/demo')
+        check('quick-builder', [commit, 'git push origin ops/demo'], forbidden + ['git push origin ops/demo:main'])
+        self.git('-C', str(self.ws), 'switch', '-qc', 'builder/A')
+        check('builder', [source, commit, 'git push origin builder/A', 'git merge origin/main'],
+              forbidden + ['git push origin HEAD:main', 'git push --force origin builder/A', 'gh pr merge 1'],
+              ASTRA_REX_BRANCH='builder/A', ASTRA_REX_BASE='main')
+        check('builder', [], [commit, 'git push origin builder/A'], ASTRA_REX_BRANCH='builder/B')
+        check('quick-builder', [], [commit])
+        check('thomas', [dispatch], [source, commit, 'git commit -m raw', 'gh pr merge 1',
+              'git merge topic', 'git push --force origin main'], cwd=self.base)
+        self.git('branch', '-M', 'main')
+        check('quick-builder', [], ['git push origin main'], cwd=self.base, ASTRA_REX_BRANCH='ops/not-landed')
+        check('quick-builder', ['git push origin main'], [], cwd=self.base, ASTRA_REX_BRANCH='ops/demo')
+        evidence = self.base / '.scratch/qa/check.md'
+        evidence.parent.mkdir(parents=True)
+        evidence.write_text('evidence')
+        check('thomas', [commit, 'git merge --ff-only origin/main'], [], cwd=self.base)
+
+    def test_draft_and_spec_handbacks_preserve_review_identity(self):
+        import runpy
+        valid = runpy.run_path(str(SCRIPT))['valid_handback']
+        old = self.git('rev-parse', 'HEAD')
+        def row(role):
+            return dict(role=role, branch='', base_head=old)
+        self.git('-C', str(self.ws), '-c', 'user.name=t', '-c', 'user.email=t@t',
+                 '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'spec')
+        new = self.git('-C', str(self.ws), 'rev-parse', 'HEAD')
+        self.assertTrue(valid(self.base, self.ws, row('shaper'), new))
+        for role in ('qa', 'pr-reviewer', 'dev'):
+            self.assertFalse(valid(self.base, self.ws, row(role), new))
+        self.git('-C', str(self.ws), 'switch', '-qc', 'dev/demo')
+        draft = row('dev')
+        self.assertTrue(valid(self.base, self.ws, draft, new))
+        self.git('-C', str(self.ws), 'switch', '-qc', 'dev/other')
+        self.assertFalse(valid(self.base, self.ws, draft, new))
+
+    def test_rex_rejects_resident_roles_and_wrong_lanes(self):
+        for role in ('ba', 'thomas'):
+            self.assertIn('invalid choice', self.dispatch(role, role + ':A', code=2))
+        self.git('-C', str(self.ws), 'switch', '-qc', 'builder/A')
+        self.assertIn('ops/', self.dispatch('quick-builder', 'quick-builder:A', code=1))
+        self.assertIn('dev/', self.dispatch('dev', 'dev:A', code=1))
+
     def test_role_guard(self):
         for role, command in [('ba', 'rex run -- omp'), ('pr-reviewer', 'rex window new Worker'),
                               ('quick-builder', 'python3 scripts/astra-rex.py dispatch qa qa:A'),

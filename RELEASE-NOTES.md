@@ -1,3 +1,19 @@
+# Astragentic 9.1.3
+
+**Role permissions and selective OMP upgrades.**
+
+| change | số đo | nguồn |
+|---|---|---|
+| Inception: Thomas can commit an approved, applied upgrade without general eval. | 15 paths accepted on an isolated copy; 5/5 synthetic files committed by live OMP | `docs/audit/2026-12-16-913-field-incidents.md` #1 |
+| OMP scopes writes and selective commits by role; shared Git guard restricts QA and worker integration. BA and Thomas launch directly, not as Rex workers. | 96 hook decisions across 8 roles and 2 checkouts; Rex worker roles 8 → 6 | same audit #2, `tests/test_astra_rex.py` |
+
+By hand: review the plan and preserve local settings. After apply, restart Thomas with the new launcher.
+Review the complete diff and authorize the commit separately. Follow `astragentic-update-install`, then rerun `--adapted` before dispatch.
+Use linked worker checkouts, `ops/<slug>` for Quick Builder, and Markdown reports in `$TMPDIR/astraler-gates` for OMP QA.
+Guard checks are not an OS sandbox. Native Codex has a separate runtime contract; only its shared upgrade instructions changed.
+
+---
+
 # Astragentic 9.1.2
 
 **Interactive OMP workers on Rex.**

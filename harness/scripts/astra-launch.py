@@ -166,21 +166,37 @@ def build_omp_prompt(project: Path, agent: str, quick: bool, dispatch: str | Non
     if quick:
         parts.append('KIND: quick — follow builder.md § A quick ticket.')
     parts.extend(hook['dynamic_sections'](project, agent, dispatch, bool(dispatch), None, {}))
-    rex = shlex.join(['python3', str(project / 'scripts/astra-rex.py')])
+    if agent == 'qa':
+        parts.append('Do not edit the checkout. Write the named Markdown reports in $TMPDIR/astraler-gates only.')
+    if agent == 'shaper':
+        parts.append('Edit only Markdown under docs/ or DESIGN.md, GLOSSARY.md, GLOSSARY-MAP.md and CONTEXT.md.')
+    if agent == 'quick-builder' and dispatch:
+        parts.append('Use the assigned ops/* worktree. Do not create or remove it; Thomas owns cleanup.')
+    if agent in ('dev', 'quick-builder', 'shaper', 'thomas'):
+        parts.append('For authorized commits read help://eval/commit first. Use JS eval exactly: '
+                     'await (await commit.draft()).commit("subject","Pass: validation and result") '
+                     'with literal JSON strings. No shell commits. Workers commit in their own linked checkout: '
+                     'Shaper docs only, Dev dev/*, Quick Builder ops/*. Thomas uses this for QA evidence only; '
+                     'for an approved upgrade follow astragentic-update-install instead.')
     parts.append(
         'Use the project skills under .agents/skills/ and the OMP runtime instructions. '
         'If a required gate or permission is unavailable, report the blocker; never bypass it or invent evidence. '
         'Use bash for shell commands so the git guard runs. General eval is blocked; '
         'use the agent-browser CLI through bash when browser evidence is required.\n'
+        'As a Rex worker, return the required handback in your final answer and write any required report file.'
+    )
+    if agent != 'thomas' or dispatch:
+        return '\n\n'.join(parts)
+    rex = shlex.join(['python3', str(project / 'scripts/astra-rex.py')])
+    parts.append(
         'On Rex, only when authorized by your role and the dispatch protocol, use:\n'
         f'{rex} dispatch ROLE KEY --workspace PATH --brief FILE\n'
         f'{rex} result ID --wait 60\n'
         'OMP workers open interactive tabs by default. Leave the tab available for owner input. '
         'Read the latest turn with result; --after N waits for a newer turn. Do not reuse an open '
         'checkout. Use --headless only when explicitly requested. Claude stays in print mode. '
-        'ROLE: shaper, builder, qa, pr-reviewer, dev, quick-builder, ba, thomas. KEY example: ticket:ABC-1. '
-        'Use the returned id for result. An answered run is not a gate verdict or permission to merge. '
-        'As a Rex worker, return the required handback in your final answer and write any required report file.'
+        'ROLE: shaper, builder, qa, pr-reviewer, dev, quick-builder. KEY example: ticket:ABC-1. '
+        'Use the returned id for result. An answered run is not a gate verdict or permission to merge.'
     )
     return '\n\n'.join(parts)
 

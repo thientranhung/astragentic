@@ -358,7 +358,7 @@ class AstraLaunchTests(unittest.TestCase):
                     self.assertEqual(shlex.split(plan['host_args']['command']), argv)
                     prompt = argv[argv.index('--append-system-prompt') + 1]
                     self.assertIn((contracts / f'{agent}.md').read_text().strip(), prompt)
-                    self.assertIn(shlex.quote(str(base / 'scripts/astra-rex.py')), prompt)
+                    self.assertEqual(shlex.quote(str(base / 'scripts/astra-rex.py')) in prompt, agent == 'thomas')
                     self.assertEqual('Only run the ticket’s tests.' in prompt, agent == 'builder')
                     if agent == 'builder':
                         self.assertIn('REVIEW: pr —', prompt)
@@ -458,11 +458,95 @@ class AstraLaunchTests(unittest.TestCase):
             valid.replace('"Pass: ok"', '{no_verify:true}'), valid[:-1] + ',true)',
         )]
         with tempfile.TemporaryDirectory() as tmp:
-            for role in ('builder', 'qa', 'pr-reviewer', 'ba'):
+            subprocess.run(['git', 'init', '-q', '-b', 'main'], cwd=tmp, check=True)
+            subprocess.run(['git', '-c', 'user.name=test', '-c', 'user.email=t@example.invalid',
+                            '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'base'], cwd=tmp, check=True)
+            worker = Path(tmp) / 'worker'
+            subprocess.run(['git', 'worktree', 'add', '-q', '-b', 'builder/A', worker], cwd=tmp, check=True)
+            for role in ('builder', 'qa', 'pr-reviewer', 'ba', 'thomas'):
                 out = subprocess.check_output(['node', '--input-type=module', '-e', script, '--',
-                    SCRIPT.with_name('hook-omp.mjs'), '--agent-name', role], cwd=tmp, text=True,
+                    SCRIPT.with_name('hook-omp.mjs'), '--agent-name', role], cwd=worker, text=True,
                     env=dict(os.environ, CELLS=json.dumps(cells), HARNESS_HOOK_LOG=str(Path(tmp)/'log')))
                 self.assertEqual(json.loads(out), [role != 'builder'] + [True] * (len(cells)-1))
+
+    @unittest.skipUnless(shutil.which('node'), 'requires Node')
+    def test_thomas_commit_is_bound_to_applied_upgrade(self):
+        script = """
+            import {pathToFileURL} from 'node:url';
+            const ext = await import(pathToFileURL(process.argv[1]));
+            let hook;
+            ext.default({on: (name, fn) => { if (name === 'tool_call') hook = fn; }});
+            const input = {language:'js',code:process.env.CELL};
+            const result = await hook({toolName:'eval',input},
+                {cwd:process.cwd(),agent:{kind:process.env.KIND}});
+            console.log(Boolean(result?.block));
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            def put(path, text):
+                file = root / path
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text(text + '\n')
+            def git(*args):
+                subprocess.run(['git', *args], cwd=root, check=True)
+            git('init', '-q', '-b', 'master')
+            applied = '.astraler/state/applied-version'
+            candidate = '.astraler/CANDIDATE'
+            orch = '.agents/orchestrator.md'
+            report = '.astraler/state/ADAPTATION-REPORT.md'
+            payload = 'scripts/demo.py'
+            release = '.astraler/releases/2.0.0/'
+            put('.gitignore', '.astraler/releases/')
+            put(applied, '1.0.0')
+            put(candidate, '1.0.0')
+            put(orch, 'old\n| thomas | omp |')
+            put(report, 'old')
+            put(payload, 'old')
+            git('add', '.')
+            git('-c', 'user.name=test', '-c', 'user.email=t@example.invalid',
+                '-c', 'commit.gpgsign=false', 'commit', '-qm', 'before')
+            for path in (candidate, applied, release + 'VERSION'):
+                put(path, '2.0.0')
+            put(release + 'harness/' + payload, 'new')
+            put(payload, 'new')
+            put(report, 'applied')
+            put(orch, 'new\n| thomas | omp |')
+            paths = sorted([applied, candidate, orch, report, payload])
+            cell = '''{
+const d = await commit.draft();
+const paths = PATHS;
+await d.only(...paths);
+for (const path of paths) await d.take(path);
+await d.commit("chore(harness): upgrade astragentic to 2.0.0");
+}'''.replace('PATHS', json.dumps(paths, separators=(',', ':')))
+            def blocked(code=cell, role='thomas', kind='main', **extra):
+                env = dict(os.environ, CELL=code, KIND=kind, HARNESS_HOOK_LOG=os.devnull)
+                for key in ('ASTRA_DISPATCH', 'ASTRA_REX_WORKER'):
+                    env.pop(key, None)
+                env.update(extra)
+                return subprocess.check_output(['node', '--input-type=module', '-e', script, '--',
+                    SCRIPT.with_name('hook-omp.mjs'), '--agent-name', role], cwd=root,
+                    env=env, text=True).strip() == 'true'
+            self.assertFalse(blocked())
+            self.assertTrue(blocked(kind='sub'))
+            self.assertTrue(blocked(role='qa'))
+            self.assertTrue(blocked(ASTRA_REX_WORKER='worker'))
+            self.assertTrue(blocked(cell + ';await sh("true")'))
+            self.assertTrue(blocked(cell.replace(payload, '**')))
+            self.assertTrue(blocked(cell.replace('2.0.0', '1.0.0')))
+            for path, text in [(candidate, '1.0.0'), (payload, 'local'), (orch, '| thomas | claude |'),
+                               ('app.py', 'user work'), ('.astraler/state/apply-incomplete', 'conflict')]:
+                with self.subTest(path=path):
+                    file = root / path
+                    previous = file.read_bytes() if file.exists() else None
+                    put(path, text)
+                    self.assertTrue(blocked())
+                    if previous is None:
+                        file.unlink()
+                    else:
+                        file.write_bytes(previous)
+            git('add', payload)
+            self.assertTrue(blocked())
 
     def test_distinguishes_builder_quick_config_from_quick_builder_role(self):
         with tempfile.TemporaryDirectory() as tmp:

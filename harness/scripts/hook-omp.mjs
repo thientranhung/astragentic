@@ -1,9 +1,10 @@
 // Loaded explicitly by astra-launch.py. OMP rebinds the extension in subagents;
 // their ctx.agent.name changes, but the launch role still governs their calls.
 import { execFile, execFileSync } from 'node:child_process';
-import { homedir } from 'node:os';
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { createServer } from 'node:net';
-import { resolve, sep } from 'node:path';
+import { basename, dirname, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const guard = fileURLToPath(new URL('./hook-git-guard.py', import.meta.url));
@@ -43,6 +44,133 @@ function selectiveCommit(input) {
     } catch {
         return false;
     }
+}
+
+// Regenerate the only accepted cell from disk. No caller-provided globs,
+// repository, message, shell, draft options or hook overrides.
+function upgradeCommit(cwd, code) {
+    const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8', timeout: 10000 });
+    const read = path => {
+        const file = resolve(cwd, path);
+        if (realpathSync(file) !== file || !lstatSync(file).isFile()) throw new Error(`Not a regular file: ${path}`);
+        return readFileSync(file);
+    };
+    const applied = '.astraler/state/applied-version';
+    const candidate = '.astraler/CANDIDATE';
+    const report = '.astraler/state/ADAPTATION-REPORT.md';
+    const orch = '.agents/orchestrator.md';
+    if (process.env.ASTRA_REX_WORKER || process.env.ASTRA_DISPATCH ||
+        git('rev-parse', '--show-toplevel').trimEnd() !== cwd ||
+        git('rev-parse', '--absolute-git-dir').trimEnd() !== resolve(cwd, '.git') ||
+        !['main', 'master'].includes(git('branch', '--show-current').trim())) return false;
+    const version = read(applied).toString().trim();
+    const release = `.astraler/releases/${version}`;
+    const previous = git('show', `HEAD:${applied}`).trim();
+    const semver = /^\d+\.\d+\.\d+$/;
+    if (!semver.test(previous) || !semver.test(version)) return false;
+    const before = previous.split('.').map(Number);
+    const after = version.split('.').map(Number);
+    const changed = after.findIndex((value, i) => value !== before[i]);
+    if (changed < 0 || after[changed] < before[changed]) return false;
+    if (read(candidate).toString().trim() !== version ||
+        read(`${release}/VERSION`).toString().trim() !== version) return false;
+    try {
+        lstatSync(resolve(cwd, '.astraler/state/apply-incomplete'));
+        return false;
+    } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+    }
+    const paths = git('status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none')
+        .split('\0').filter(Boolean);
+    const selected = [];
+    for (const entry of paths) {
+        const path = entry.slice(3);
+        if (![' M ', '?? '].includes(entry.slice(0, 3)) || !/^[\w./-]+$/.test(path)) return false;
+        const isPayload = /^(scripts|\.agents\/(roles|skills)|\.claude\/skills)\//.test(path);
+        if (!isPayload && ![candidate, applied, report, orch].includes(path)) return false;
+        const bytes = read(path);
+        if (path === orch) {
+            const tables = text => text.split('\n').filter(line => /^\s*\|/.test(line)).join('\n');
+            if (tables(bytes.toString()) !== tables(git('show', `HEAD:${orch}`))) return false;
+        } else if (isPayload && !bytes.equals(read(`${release}/harness/${path}`))) {
+            return false;
+        }
+        selected.push(path);
+    }
+    if (!selected.includes(applied) || git('diff', '--summary', 'HEAD') ||
+        !selected.some(path => path.startsWith('scripts/') || path.startsWith('.agents/roles/') ||
+            path.includes('/skills/'))) return false;
+    const list = JSON.stringify(selected.sort());
+    const expected = `{
+const d = await commit.draft();
+const paths = ${list};
+await d.only(...paths);
+for (const path of paths) await d.take(path);
+await d.commit("chore(harness): upgrade astragentic to ${version}");
+}`;
+    return code === expected;
+}
+
+// Resolve existing ancestors too: a symlink in docs/ must not redirect a write.
+function destination(path) {
+    try {
+        if (lstatSync(path).isSymbolicLink()) throw new Error('Refusing a symlink target');
+        return realpathSync(path);
+    } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+        return resolve(destination(dirname(path)), basename(path));
+    }
+}
+
+function rolePath(role, cwd, target) {
+    if (typeof target !== 'string' || !target || target.includes('://')) return false;
+    const path = destination(resolve(cwd, target.replace(/^~\//, homedir() + sep)));
+    const local = relative(realpathSync(cwd), path);
+    if (role === 'pr-reviewer') return false;
+    if (['ba', 'dev'].includes(role) && path.startsWith(destination(resolve(homedir(), '.astraler/handoff')) + sep)) return true;
+    if (role === 'qa') return dirname(path) === destination(resolve(tmpdir(), 'astraler-gates')) &&
+        local.startsWith('../') && path.endsWith('.md');
+    if (!local || local === '..' || local.startsWith('../') || local.split('/').includes('.git')) return false;
+    if (role === 'shaper') return /^(docs\/.+\.mdx?|(?:DESIGN|GLOSSARY(?:-MAP)?|CONTEXT)\.md)$/.test(local);
+    if (role === 'thomas') return /^(?:\.astraler\/|\.agents\/|\.claude\/skills\/|docs\/|\.scratch\/)/.test(local);
+    return ['builder', 'dev', 'quick-builder'].includes(role);
+}
+
+function allowedEdit(role, cwd, tool, input) {
+    if (['builder', 'dev', 'shaper', 'quick-builder'].includes(role)) {
+        const root = realpathSync(cwd);
+        const handoff = role === 'dev' && tool === 'write' && typeof input.path === 'string' &&
+            destination(resolve(root, input.path.replace(/^~\//, homedir() + sep))).startsWith(
+                destination(resolve(homedir(), '.astraler/handoff')) + sep);
+        if (handoff) return true;
+        if (!lstatSync(resolve(root, '.git'), {throwIfNoEntry: false})?.isFile()) return false;
+        const branch = execFileSync('git', ['branch', '--show-current'], {cwd, encoding:'utf8'}).trim();
+        if (branch && ['main', 'master', process.env.ASTRA_REX_BASE].includes(branch)) return false;
+        if (role === 'dev' && branch && !branch.startsWith('dev/')) return false;
+        if (role === 'shaper' && (/^(dev|ops|builder)\//.test(branch) ||
+            (process.env.ASTRA_REX_BRANCH !== undefined && branch !== process.env.ASTRA_REX_BRANCH))) return false;
+        if (role === 'quick-builder' && (!/^ops\/[\w.-]+$/.test(branch) ||
+            (process.env.ASTRA_REX_BRANCH && branch !== process.env.ASTRA_REX_BRANCH))) return false;
+        if (role === 'builder' && (!branch || /^(dev|ops)\//.test(branch) ||
+            (process.env.ASTRA_REX_BRANCH && branch !== process.env.ASTRA_REX_BRANCH))) return false;
+    }
+    if (tool === 'write') return rolePath(role, cwd, input.path);
+    if (tool === 'edit') {
+        const paths = [...(input.input || '').matchAll(/^@@:open (.+)$/gm)];
+        return paths.length > 0 && paths.every(match => rolePath(role, cwd, match[1]));
+    }
+    return ['builder', 'quick-builder', 'dev'].includes(role) && rolePath(role, cwd, input.path);
+}
+
+function evidenceCommit(cwd) {
+    if (!lstatSync(resolve(cwd, '.git'), { throwIfNoEntry: false })?.isDirectory()) return false;
+    const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8', timeout: 10000 }).trimEnd();
+    if (process.env.ASTRA_REX_WORKER || process.env.ASTRA_DISPATCH ||
+        git('rev-parse', '--absolute-git-dir') !== resolve(cwd, '.git') ||
+        !['main', 'master'].includes(git('branch', '--show-current'))) return false;
+    const paths = git('status', '--porcelain=v1', '-z', '-uall').split('\0').filter(Boolean);
+    return paths.length > 0 && paths.every(entry => /^( M |\?\? )(?:\.scratch\/qa\/[^/]+|\.astraler\/state\/(?:qa-verified-clean|gate-history\/[^/]+))\.md$/.test(entry)
+        && destination(resolve(cwd, entry.slice(3))) === resolve(cwd, entry.slice(3)));
 }
 
 export default function (pi) {
@@ -96,24 +224,34 @@ export default function (pi) {
     pi.on('tool_call', async ({ toolName, input }, ctx) => {
         // OMP's eval sh() runs outside the bash tool, without a nested tool_call.
         if (toolName === 'eval') {
-            if (role !== 'builder' || ctx.agent?.kind === 'sub' || !selectiveCommit(input)) {
-                return { block: true, reason: 'Use guarded bash. Only the Builder may use the exact selective commit expression in builder-omp.md.' };
+            let allowed = ctx.agent?.kind === 'main' && selectiveCommit(input) &&
+                (['builder', 'quick-builder', 'dev', 'shaper'].includes(role) ||
+                 (role === 'thomas' && evidenceCommit(realpathSync(ctx.cwd))));
+            if (role === 'thomas' && ctx.agent?.kind === 'main' && input.language === 'js' &&
+                input.code?.trim().startsWith('{\nconst d = await commit.draft();')) {
+                try {
+                    allowed = upgradeCommit(realpathSync(ctx.cwd), input.code.trim());
+                } catch (error) {
+                    return { block: true, reason: `Cannot verify harness upgrade: ${error.message}` };
+                }
             }
+            if (!allowed) return { block: true, reason: 'Use guarded bash. Only the main role may use its documented selective commit in its own checkout.' };
             // Run the same role decision as a normal commit, before OMP runs its hooks.
             input = { command: 'git commit' };
         }
-        if ((role === 'pr-reviewer' || role === 'ba') && editsFiles(toolName, input)) {
-            if (role === 'ba' && toolName === 'write' && typeof input.path === 'string') {
-                const path = resolve(ctx.cwd, input.path.replace(/^~\//, homedir() + sep));
-                if (path.startsWith(resolve(homedir(), '.astraler/handoff') + sep)) return;
+        if (editsFiles(toolName, input)) {
+            try {
+                if (allowedEdit(role, ctx.cwd, toolName, input)) return;
+            } catch (error) {
+                return { block: true, reason: `Cannot verify ${role} destination: ${error.message}` };
             }
-            return { block: true, reason: `A ${role} pane does not edit the repository.` };
+            return { block: true, reason: `Outside the ${role} write scope.` };
         }
         if (toolName !== 'bash' && toolName !== 'eval') return;
         if (typeof input.command !== 'string') return { block: true, reason: 'Missing bash command' };
         const output = await checkCommand({
             hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: input.command },
-            agent_type: role, cwd: ctx.cwd,
+            agent_type: role, cwd: ctx.cwd, runtime: 'omp', selective: toolName === 'eval',
         });
         if (!output) return;
         const decision = JSON.parse(output).hookSpecificOutput;

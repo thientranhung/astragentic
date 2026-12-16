@@ -73,3 +73,27 @@ brief-delivery guard may refuse dispatch). Ask the owner to commit (or authorize
 commit, e.g. `chore(harness): upgrade astragentic to <version>`) before dispatching —
 committing an already-applied upstream release on the owner's go completes the upgrade and
 is not ad-hoc harness editing.
+
+## OMP Thomas: upgrade commit
+
+Only after explicit owner approval of the full diff, from the primary main/master checkout,
+use one JS eval cell exactly as below. Replace VERSION with the applied version and PATHS
+with the sorted compact JSON array of **all** changed paths (`git status --porcelain=v1 -uall`,
+no spaces after commas). No staging. Stop on unrelated changes, conflicts, owner table edits,
+or any refusal. Never switch roles or bypass the guard. A session started with an older
+extension must restart with the updated launcher before attempting this cell.
+
+```js
+{
+const d = await commit.draft();
+const paths = PATHS;
+await d.only(...paths);
+for (const path of paths) await d.take(path);
+await d.commit("chore(harness): upgrade astragentic to VERSION");
+}
+```
+
+Only a new, complete file baseline matching CANDIDATE and the staged release is eligible.
+Scripts, role and skill files must match that release. Only version pointers, the adaptation
+report and orchestrator prose may differ. Verify committed paths and rerun `--adapted`
+before dispatch. If OMP cannot attribute changes, hand off the reviewed diff to the owner.

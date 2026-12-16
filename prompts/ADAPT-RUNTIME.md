@@ -72,3 +72,5 @@ steps. A download or successful file copy alone is not completed adaptation.
    `.astraler/state/ADAPTATION-REPORT.md` per §7. Mark unresolved checks `PENDING`;
    only report successful adaptation after validation. Ask before committing or
    dispatching. An uncommitted payload is not available in new worktrees.
+   For an owner-approved OMP Thomas commit, follow `astragentic-update-install` § OMP Thomas:
+   upgrade commit. Rerun `--adapted` after committing; never waive the committed-file check.

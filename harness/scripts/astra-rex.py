@@ -18,7 +18,7 @@ import uuid
 
 SCRIPT = Path(__file__).resolve()
 PREFIX = {'builder': 'ticket', 'shaper': 'spec', 'pr-reviewer': 'review', 'qa': 'qa',
-          'dev': 'dev', 'quick-builder': 'quick-builder', 'ba': 'ba', 'thomas': 'thomas'}
+          'dev': 'dev', 'quick-builder': 'quick-builder'}
 ACTIVE = {'starting', 'running'}
 
 
@@ -140,6 +140,15 @@ def dispatch(base, lanes, args):
         raise ValueError('review and QA require a detached reviewed SHA')
     if args.role in ('builder', 'quick-builder') and not branch:
         raise ValueError('Builder requires a branch')
+    if args.role in ('builder', 'shaper') and (branch.startswith(('ops/', 'dev/')) or
+                                               (args.role == 'shaper' and branch.startswith('builder/'))):
+        raise ValueError('branch belongs to another worker role')
+    if args.role == 'quick-builder' and not re.fullmatch(r'ops/[\w.-]+', branch):
+        raise ValueError('Quick Builder requires ops/<slug>')
+    if args.role == 'dev' and branch and not branch.startswith('dev/'):
+        raise ValueError('Dev requires detached HEAD or dev/<slug>')
+    if args.role in ('builder', 'shaper') and branch and branch in ('main', 'master', git(base, 'branch', '--show-current')):
+        raise ValueError('worker cannot use the base branch')
     if args.brief.resolve().is_relative_to(ws):
         raise ValueError('keep the brief outside the worker checkout')
     role_file = '.agents/roles/' + args.role + '.md'
@@ -205,6 +214,18 @@ def dispatch(base, lanes, args):
     return row
 
 
+def valid_handback(base, ws, row, head):
+    branch = checkout(base, ws)
+    if row['role'] == 'dev' and not row['branch'] and branch.startswith('dev/'):
+        row['branch'] = branch
+    if branch != row['branch']:
+        return False
+    if row['role'] in ('dev', 'shaper') and head != row['base_head']:
+        return (bool(branch) or row['role'] == 'shaper') and subprocess.run(
+            ['git', '-C', ws, 'merge-base', '--is-ancestor', row['base_head'], head]).returncode == 0
+    return bool(branch) or head == row['base_head']
+
+
 def turn_event(base, folder, event):
     with (folder.parent / '.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -227,7 +248,7 @@ def turn_event(base, folder, event):
             return 0
         ws = Path(row['workspace'])
         head = git(ws, 'rev-parse', 'HEAD')
-        if checkout(base, ws) != row['branch'] or (not row['branch'] and head != row['base_head']):
+        if not valid_handback(base, ws, row, head):
             save(folder, row, state='failed', error='worker checkout changed')
             return 0
         save(folder, row, state='answered', answer=text, head=head)
@@ -289,7 +310,7 @@ def worker(base, folder, resources):
                 argv += ['--approval-mode', 'yolo']
             # OMP 19.6.1 needs a persisted session to attribute selective commits.
             # A fresh UUID per dispatch prevents accidental auto-resume across lanes.
-            if row.get('interactive') or row['role'] == 'builder':
+            if row.get('interactive') or row['role'] in ('builder', 'shaper', 'dev', 'quick-builder'):
                 journal = resources.enter_context(TemporaryDirectory(prefix='astra-omp-'))
                 argv += ['--session-id', str(uuid.UUID(row['id'])), '--session-dir', journal]
             else:
@@ -299,7 +320,8 @@ def worker(base, folder, resources):
             argv.append('@' + str(folder / 'brief.md'))
         else:
             argv += ['--output-format', 'json', (folder / 'brief.md').read_text()]
-        env = dict(os.environ, ASTRA_REX_WORKER=row['id'], ASTRA_DISPATCH=row['key'])
+        env = dict(os.environ, ASTRA_REX_WORKER=row['id'], ASTRA_DISPATCH=row['key'],
+                   ASTRA_REX_BRANCH=row['branch'], ASTRA_REX_BASE=git(base, 'branch', '--show-current'))
         env.pop('ASTRA_OMP_YOLO_SCOPE', None)
         env.pop('ASTRA_REX_EVENTS', None)
         if row.get('interactive'):
@@ -315,7 +337,7 @@ def worker(base, folder, resources):
                 raise ValueError('Claude returned an error')
             answer = response['result'].strip()
         head = git(ws, 'rev-parse', 'HEAD')
-        if not answer or checkout(base, ws) != row['branch'] or (not row['branch'] and head != row['base_head']):
+        if not answer or not valid_handback(base, ws, row, head):
             raise ValueError('empty answer or changed checkout')
         save(folder, row, state='answered', answer=answer, head=head, exit_code=0)
         print(answer)

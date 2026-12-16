@@ -45,7 +45,10 @@ No Herdr or Orca commands, Claude mod, `SendMessage`, watchdog or `TURN-END` on 
 
    Use `ticket:<id>` for `builder` (append `--kind quick` to dispatch for a tracker-labelled
    quick ticket), `spec:<id>` for `shaper`, `review:<id>` for `pr-reviewer`, and `<role>:<id>`
-   for `qa`, `dev`, `quick-builder`, `ba` or `thomas`. Optionally append `--wait SECONDS`
+   for `qa`, `dev` or `quick-builder`. BA and Thomas are resident roles, not Rex workers.
+   Use `ops/<slug>` for Quick Builder. Keep Dev detached or on `dev/<slug>`. For OMP QA,
+   name both Markdown outputs under `$TMPDIR/astraler-gates` outside the checkout.
+   Optionally append `--wait SECONDS`
    to `result`. Read JSON for that exact `id`. `state` of `starting` or
    `running` is pending: leave the worker and checkout intact. On `failed`, missing or
    mismatched result, inspect the worker and repository before retrying. Never launch a
