@@ -2276,9 +2276,11 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
     const bells = []
     $.prompt.submit = async p => { bells.push(p.text) }
     fs.writeFileSync(path.join(dir, '.questions-tab6:leaf6'), JSON.stringify([{ ...ask, key: 'ticket:OTHER' }]))
+    const marker = path.join(dir, '.questions-tab5:leaf5')
+    const old = { id: ask.id, key: ask.key, turn: 1, state: 'answered', at: 1, answer: 'PRIVATE' }
+    fs.writeFileSync(marker, JSON.stringify([old, { ...old, state: 'failed' }]))
     await fire('session.start', { cwd: root }, async () => ({}))
     await every()
-    const marker = path.join(dir, '.questions-tab5:leaf5')
     fs.writeFileSync(marker, '{'); await every()
     fs.writeFileSync(marker, JSON.stringify([null, ...[{ key: 'ticket:X\nPRIVATE' }, { count: '1' }, { turn: -1 }, { id: 'bad' }, { epoch: 1.5 }].map(p => ({ ...ask, ...p }))]))
     await every()
@@ -2296,9 +2298,42 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
     assert.equal(bells.length, 3)
     assert.match(bells[2], /BLOCKED.*result a{32}/)
     assert.doesNotMatch(bells[2], /PRIVATE|Owner action required/)
+    const done = { ...old, turn: 3, at: await $.clock.now() }
+    fs.writeFileSync(marker, JSON.stringify([old, { ...ask, state: 'bogus', epoch: 3 }, { ...done, turn: 0 },
+      { ...done, key: 'ticket:BAD\nPRIVATE' }, { ...done, at: 'bad' }, { ...done, id: 'not-an-id' }]))
+    await every()
+    assert.equal(bells.length, 3)
+    fs.writeFileSync(marker, JSON.stringify([done, done])); await every(); await every()
+    assert.equal(bells.length, 4)
+    assert.match(bells[3], /ticket:AB-5.*turn 3.*answered.*result a{32}/i)
+    const failed = { ...done, state: 'failed', error: 'PRIVATE' }
+    fs.writeFileSync(marker, JSON.stringify([failed, { ...done, turn: 4 }, old])); await every(); await every()
+    assert.equal(bells.length, 6)
+    assert.match(bells[4], /ticket:AB-5.*turn 3.*failed.*result a{32}/i)
+    assert.match(bells[5], /turn 4.*answered.*result a{32}/i)
+    fs.writeFileSync(marker, JSON.stringify([{ ...done, at: await $.clock.now() }, { ...failed, id: 'b'.repeat(32), turn: 0 }]))
+    await every(); await every()
+    assert.equal(bells.length, 7)
+    assert.match(bells[6], /before turn 1.*failed.*result b{32}/i)
+    assert.doesNotMatch(bells.slice(3).join(' '), /PRIVATE|TURN-END|RECEIVED|Owner action required/)
     assert.equal(fs.existsSync(record), false)
     assert.equal(orcaCalls.some(argv => argv.includes('send')), false)
-    console.log('Orca Ask replay passed')
+    const lanes = path.dirname(dir)
+    for (const runtime of ['codex', 'agy']) {
+      const lane = path.join(lanes, runtime + '-AB-5.md')
+      const report = path.join(lanes, runtime + '-AB-5-r1-handback.md')
+      const register = pane => fs.writeFileSync(lane, `runtime: ${runtime}\nhost: orca\ndispatcher: ${pane}\nhandback: ${report}\n`)
+      const before = bells.length
+      register('foreign'); fs.writeFileSync(report, 'PRIVATE'); await every()
+      fs.utimesSync(report, 1, 1); register('tab5:leaf5'); await every()
+      fs.unlinkSync(report); fs.symlinkSync(lane, report); await every(); fs.unlinkSync(report)
+      assert.equal(bells.length, before)
+      fs.writeFileSync(report, 'PRIVATE'); await every(); await every()
+      assert.equal(bells.length, before + 1)
+      assert.ok(bells[before].includes(runtime + '-AB-5-r1-handback.md'))
+      assert.doesNotMatch(bells[before], /PRIVATE/)
+    }
+    console.log('Orca OMP bell replay passed')
     return
   }
   if (mode === 'tracker') {
@@ -3572,10 +3607,10 @@ DRVEOS
     SELFTEST_SCRIPTS="$S" node "$TMP/mod-drive.cjs" "$1" "$TMP/mod-drive-repo" "$TSC_PKG" "${2:-}" 2>&1
   }
   out="$(mod_drive "$MOD" orcaask)"
-  if says "$out" 'Orca Ask replay passed'; then
-    ok 'Orca Ask: owner-only notification once per episode, no raw text, unrelated polls or Claude receipts'
+  if says "$out" 'Orca OMP bell replay passed'; then
+    ok 'Orca OMP: owner-only Ask, BLOCKED and fresh completions ring once, no raw text or Claude receipts'
   else
-    bad 'mod Orca Ask' "$out"
+    bad 'mod Orca OMP bells' "$out"
   fi
   # 6.1.8 — the mod's refusal lines go where HARNESS_HOOK_LOG says, never to the machine's live
   # log. Counted in files: before/after this run in the suite's own log, and, planted, a mod

@@ -127,6 +127,11 @@ if [ -z "$TICKET_ID" ]; then
   exit 2
 fi
 
+if ! [[ "$TICKET_ID" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
+  echo "astra-merge: invalid ticket ID" >&2
+  exit 2
+fi
+
 if ! printf '%s' "$PR" | grep -Eq '^[1-9][0-9]*$'; then
   echo "astra-merge: --pr must be a positive PR number (got '${PR}')" >&2
   exit 2
@@ -190,8 +195,10 @@ import datetime
 from pathlib import Path
 import json
 import re
+import runpy
 import subprocess
 import sys
+import time
 
 pr_num = sys.argv[1]
 repo_root = sys.argv[2]
@@ -282,7 +289,7 @@ if not skip_review:
         sys.exit(1)
 
     events.sort(key=lambda e: (e[0], e[1], e[2]))
-    _, _, _, latest_verdict, latest_sha, latest_at = events[-1]
+    approved_at, _, _, latest_verdict, latest_sha, latest_at = events[-1]
 
     if latest_verdict != "approve":
         sys.stderr.write(
@@ -311,15 +318,61 @@ if not skip_review:
         )
         sys.exit(1)
 
-# A print worker cannot provide a Claude mod receipt. Bind evidence to the
-# most recent dispatch and the PR SHA, never to text in a terminal answer.
+def codex_qa_assigned():
+    policy = Path(repo_root) / ".agents/orchestrator.md"
+    launcher = Path(sys.argv[5]).resolve().with_name("astra-launch.py")
+    if policy.resolve() != policy or launcher.is_symlink():
+        sys.exit("astra-merge: unsafe QA assignment path")
+    try:
+        parse = runpy.run_path(str(launcher))["parse_active_assignments"]
+        return parse(policy).get("qa", {}).get("runtime") == "codex"
+    except (OSError, ValueError) as exc:
+        sys.exit(f"astra-merge: cannot verify QA assignment: {exc}")
+
+
+def verify_report(report, mode, dispatched_at):
+    if report.resolve() != report or not report.is_file() or not (
+            dispatched_at < report.stat().st_mtime <= time.time()):
+        sys.exit("astra-merge: missing or stale QA report, unsafe path or future timestamp")
+    # Count field names before validating values: a malformed second verdict
+    # must not disappear just because it does not match an allowed value.
+    fields = {}
+    with report.open(encoding="utf-8") as stream:
+        for line in stream:
+            label = re.match(r"^[\W_]*(Mode|Reviewed|Verdict)\b", line, re.I)
+            if not label:
+                continue
+            key = label[1].lower()
+            field = re.fullmatch(r"[ \t>]*(\*{0,2})(Mode|Reviewed|Verdict):\1[ \t]*(\S+)[ \t]*\n?", line, re.I)
+            if not field or key in fields:
+                sys.exit(f"astra-merge: malformed or duplicate QA field: {key}")
+            fields[key] = field[3]
+    if (mode not in ("walk", "probe", "verify") or fields.get("mode") != mode
+            or fields.get("reviewed") != head_oid or fields.get("verdict") not in ("PASS", "CONCERNS")):
+        sys.exit("astra-merge: expected QA mode, full SHA and PASS or CONCERNS")
+
+
+# Bind evidence to the most recent dispatch and the PR SHA, never to text
+# in a terminal answer. Orca OMP ticket Builders also use the Rex ledger.
 lanes = Path(repo_root) / ".astraler/state/lanes"
 ticket = sys.argv[4]
+ledger = lanes / "rex"
+if ledger.resolve() != ledger:
+    sys.exit("astra-merge: unsafe lane directory")
 latest = {}
-for path in (lanes / "rex").glob("*/record.json"):
+for path in ledger.glob("*/record.json"):
+    if path.parent.is_symlink() or path.is_symlink():
+        sys.exit("astra-merge: unsafe lane record")
     row = json.loads(path.read_text())
     key = row["key"]
-    if key not in latest or latest[key]["dispatched_at"] < row["dispatched_at"]:
+    if key not in ("ticket:" + ticket, "qa:" + ticket):
+        continue
+    stamp = row["dispatched_at"]
+    if type(stamp) not in (float, int) or not 0 < stamp <= time.time():
+        sys.exit("astra-merge: invalid dispatch timestamp")
+    if key in latest and latest[key]["dispatched_at"] == stamp:
+        sys.exit("astra-merge: ambiguous dispatch timestamp")
+    if key not in latest or latest[key]["dispatched_at"] < stamp:
         latest[key] = row
 builder = latest.get("ticket:" + ticket)
 if builder:
@@ -330,26 +383,23 @@ if builder:
     mode = builder["qa_required"]
     if mode != "none":
         qa = latest.get("qa:" + ticket)
-        if (not qa or qa["state"] != "answered" or qa["head"] != head_oid
-                or qa["dispatched_at"] <= events[-1][0]):
+        after = max(approved_at, builder["dispatched_at"])
+        if qa is not None:
+            # A recorded QA attempt is authoritative, including a failed retry.
+            if qa["state"] != "answered" or qa["head"] != head_oid or qa["dispatched_at"] <= after:
+                sys.exit("astra-merge: Rex requires independent QA at this SHA after approval")
+            after = qa["dispatched_at"]
+        elif not (builder.get("host") == "orca" and builder.get("runtime") == "omp"
+                  and builder.get("role") == "builder" and codex_qa_assigned()):
             sys.exit("astra-merge: Rex requires independent QA at this SHA after approval")
-        report = lanes / f"qa-{ticket}.md"
-        if not report.is_file() or report.stat().st_mtime < qa["dispatched_at"]:
-            sys.exit("astra-merge: missing or stale Rex QA report")
-        text = report.read_text()
-        verdicts = re.findall(r"^[ \t>*]*Verdict:[ \t*]*(PASS|CONCERNS|FAIL)\b", text, re.I | re.M)
-        reviewed = re.findall(r"^[ \t>*]*Reviewed:[ \t*`]*([0-9a-f]{40})\b", text, re.I | re.M)
-        modes = re.findall(r"^[ \t>*]*Mode:[ \t*]*(walk|probe|verify)\b", text, re.I | re.M)
-        if (len(verdicts) != 1 or verdicts[0].upper() == "FAIL" or reviewed != [head_oid]
-                or [m.lower() for m in modes] != [mode]):
-            sys.exit("astra-merge: expected Rex QA mode, full SHA and PASS or CONCERNS")
+        verify_report(lanes / f"qa-{ticket}.md", mode, after)
 
 print(head_oid)
 print(head_ref)
 print(base_ref)
 '
 
-if ! PR_META="$(printf '%s' "$PR_JSON" | "$PYTHON_BIN" -c "$VERIFY_PY" "$PR" "$ROOT" "$SKIP_REVIEW_CHECK" "$TICKET_ID")"; then
+if ! PR_META="$(printf '%s' "$PR_JSON" | "$PYTHON_BIN" -c "$VERIFY_PY" "$PR" "$REAL_ROOT" "$SKIP_REVIEW_CHECK" "$TICKET_ID" "${BASH_SOURCE[0]}")"; then
   exit 1
 fi
 

@@ -63,7 +63,10 @@ python3 scripts/astra-rex.py result "$id" --after "$turn" --wait 60
 ```
 
 Replace the example with the actual reference. Submission is not delivery proof: wait
-for the next turn, never repeat blindly. No free text, Ask response or scope changes.
+for the next turn, never repeat blindly. For an explicit `BLOCKED: CLARIFY` only,
+replace `--ref docs/spec.md:42` with `--clarify "one factual detail"` in the CLI
+(one printable line, 240 bytes maximum). This is agent context, not owner input.
+Never use it for a policy or access decision, Ask response, permission or scope change.
 Leave busy tabs and unsent edits alone. Other blockers need an authorized new brief.
 
 ### OMP Thomas inbox

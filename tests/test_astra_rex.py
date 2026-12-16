@@ -330,7 +330,7 @@ const respond = text => handlers.agent_end({messages:[{role:'assistant',stopReas
  const ext = await import(process.argv[process.argv.indexOf('--trusted-extension')+1]);
  ext.default({on(n,fn){handlers[n]=fn},sendMessage(m,opts){
    console.log(JSON.stringify([m,opts]));
-   handlers.agent_start({},ctx); respond('received');
+   handlers.agent_start({},ctx); respond(m.customType === 'astra-reference' ? 'BLOCKED: CLARIFY\\nWhich color?' : 'received');
  }});
  handlers.session_start({},ctx); handlers.agent_start({},ctx);
  respond('BLOCKED: REFERENCE\\nWhich rule?');
@@ -366,10 +366,23 @@ const respond = text => handlers.agent_end({messages:[{role:'assistant',stopReas
             self.assertNotIn('PRIVATE', str(message))
             self.assertTrue(options['triggerTurn'])
             answer = self.cli('result', job['id'], '--after', '1', '--wait', '5')
-            self.assertEqual((answer['turn'], answer['answer']), (2, 'received'))
-            self.assertEqual(self.cli('questions'), [])
+            self.assertEqual((answer['turn'], answer['state']), (2, 'blocked'))
             reply(code=1)
             reply(turn='2', code=1)
+            def clarify(text, **kwargs):
+                return self.cli('reply', job['id'], '--turn', '2', '--clarify', text, **kwargs)
+            for text in (' ', 'a\nb', 'đ' * 121, '\x1b[31m'):
+                clarify(text, code=1)
+            clarify('blue', REX_BLOCK='other', code=1)
+            self.assertEqual(clarify('Xanh biển')['submitted'], 'clarification')
+            self.assertTrue(select.select([master], [], [], 5)[0])
+            msg, _ = json.loads(os.read(master, 4096))
+            self.assertEqual(msg['attribution'], 'agent')
+            self.assertIn('Xanh biển', msg['content'])
+            self.assertIn('Not owner authorization', msg['content'])
+            self.assertEqual(self.cli('result', job['id'], '--after', '2', '--wait', '5')['turn'], 3)
+            self.assertEqual(self.cli('questions'), [])
+            clarify('blue', code=1)
         finally:
             proc.terminate()
             proc.wait(timeout=6)
@@ -378,6 +391,36 @@ const respond = text => handlers.agent_end({messages:[{role:'assistant',stopReas
     def test_interactive_turns_are_delivered_before_exit(self):
         job = self.cli('dispatch', 'qa', 'qa:A-1', '--workspace', self.ws, '--brief', self.brief)
         self.check_turns(job, 'REX_BLOCK')
+
+    def test_orca_bell_rebuild_excludes_old_and_foreign_results(self):
+        del self.env['REX_BLOCK']
+        self.env['ORCA_PANE_KEY'] = 'parent'
+        lanes = self.base / '.astraler/state/lanes/rex'
+        now = time.time()
+
+        def lane(n, **changes):
+            folder = lanes / f'{n:032x}'
+            folder.mkdir(parents=True)
+            row = dict(id=folder.name, host='orca', dispatcher='parent', key=f'ticket:A-{n}',
+                       state='answered', turn=1, open=False, interactive=True,
+                       handed_back_at=now, answer='PRIVATE')
+            row.update(changes)
+            (folder / 'record.json').write_text(json.dumps(row))
+            return folder.name
+
+        recent = lane(1)
+        lane(2, host='rex')
+        lane(3, dispatcher='other')
+        lane(4, handed_back_at=now - 3600)
+        lane(5, state='failed', failed_at=now - 3600)
+        # The dispatcher discovers a lost supervisor before the first OMP turn.
+        lost = lane(6, state='running', turn=0, open=True)
+        self.assertEqual(self.cli('result', lost, code=1)['state'], 'failed')
+        bells = json.loads((lanes / '.questions-parent').read_text())
+        self.assertCountEqual([(b['id'], b['state'], b['turn']) for b in bells],
+                              [(recent, 'answered', 1), (lost, 'failed', 0)])
+        self.assertNotIn('PRIVATE', json.dumps(bells))
+        self.assertEqual(self.cli('questions'), [])
 
     def test_orca_ticket_builder(self):
         del self.env['REX_BLOCK']
@@ -407,9 +450,9 @@ echo '{"result":{"terminal":{"paneKey":"child","handle":"term_1","surface":"visi
             job = self.cli(*args, '--kind', kind, HERDR_ENV='1' if kind == 'full' else '')
             self.assertEqual((job['model'], job['terminal']), (model, 'term_1'))
             self.assertIn('not this dispatcher', self.cli('result', job['id'], ORCA_PANE_KEY='other', code=1))
-            self.check_turns(job, 'ORCA_PANE_KEY')
+            self.check_turns(job, 'ORCA_PANE_KEY', exit_mid_turn=kind == 'quick')
 
-    def check_turns(self, job, identity):
+    def check_turns(self, job, identity, exit_mid_turn=False):
         exe = self.base.parent / 'omp'
         exe.write_text('''#!/usr/bin/env python3
 import json, os, subprocess, sys
@@ -432,6 +475,8 @@ for i in [1, 2]:
                           env={**os.environ, identity:'foreign'}).returncode != 0
     subprocess.run([*cmd, 'end'], input=json.dumps({'stop':'stop', 'answer':str(i)}), text=True, check=True)
     assert os.read(0, 1) == b'x'
+if os.environ['EXIT_MID_TURN']:
+    assert subprocess.check_output([*cmd, 'start'], text=True).strip() == '3'
 ''')
         cmd = (self.base.parent / 'argv').read_text().splitlines()
         master, slave = pty.openpty()
@@ -440,9 +485,21 @@ for i in [1, 2]:
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
         proc = subprocess.Popen(cmd, cwd=self.base if identity == 'ORCA_PANE_KEY' else self.ws,
-                                env={**self.env, identity: 'child'}, stdin=slave, stdout=slave)
+                                 env={**self.env, identity: 'child', 'EXIT_MID_TURN': '1' if exit_mid_turn else ''},
+                                 stdin=slave, stdout=slave)
         try:
             marker = self.base / '.astraler/state/lanes/rex/.questions-parent'
+
+            def notices():
+                return [item for item in json.loads(marker.read_text()) if item['id'] == job['id']]
+
+            def completion(state, turn):
+                [notice] = notices()
+                at = notice.pop('at')
+                self.assertIs(type(at), int)
+                self.assertGreaterEqual(at, int(job['dispatched_at'] * 1000))
+                self.assertEqual(notice, dict(id=job['id'], key=job['key'], turn=turn, state=state))
+
             for n in [1, 2]:
                 row = self.cli('result', job['id'], '--wait', '5', '--after', str(n-1))
                 self.assertEqual((row['state'], row['turn']), ('asking', n))
@@ -456,7 +513,7 @@ for i in [1, 2]:
                 self.assertEqual(self.cli('questions', **{identity: 'foreign'}), [])
                 self.assertIn('single resident', self.cli('questions', ASTRA_REX_WORKER='child', code=1))
                 if identity == 'ORCA_PANE_KEY':
-                    self.assertEqual(json.loads(marker.read_text()), pending)
+                    self.assertEqual(notices(), pending)
                 else:
                     self.assertFalse(marker.exists())
                 self.assertIn('open idle worker', self.cli('close', job['id'], '--turn', str(n), code=1))
@@ -465,7 +522,10 @@ for i in [1, 2]:
                 self.assertEqual(os.read(master, 1), b'!')
                 row = self.cli('result', job['id'], '--wait', '5', '--after', str(n-1))
                 self.assertEqual(self.cli('questions'), [])
-                self.assertFalse(marker.exists())
+                if identity == 'ORCA_PANE_KEY':
+                    completion('answered', n)
+                else:
+                    self.assertFalse(marker.exists())
                 self.assertEqual(row['state'], 'answered', row)
                 self.assertTrue(row['open'])
                 self.assertEqual((row['answer'], row['turn']), (str(n), n))
@@ -475,7 +535,11 @@ for i in [1, 2]:
                 self.assertIn('collected turn', self.cli('close', job['id'], '--turn', str(n-1), code=1))
                 os.write(master, b'x')
             self.assertEqual(proc.wait(timeout=5), 0)
-            self.assertFalse(self.cli('result', job['id'])['open'])
+            if exit_mid_turn:
+                # No end event or result read: the supervisor closes this turn as failed.
+                completion('failed', 3)
+                self.assertEqual(self.cli('questions'), [])
+            self.assertFalse(self.cli('result', job['id'], code=int(exit_mid_turn))['open'])
         finally:
             if proc.poll() is None:
                 proc.terminate()

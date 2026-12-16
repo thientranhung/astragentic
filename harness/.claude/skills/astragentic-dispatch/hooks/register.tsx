@@ -1092,12 +1092,50 @@ async function refreshBoard($: any, root: string | null, sends: Map<string, numb
 }
 
 // Orca OMP workers never write Claude turn ends. The supervisor publishes a separate
-// snapshot per dispatcher. It is a notification only; never forward question text.
-const rungAsks = new Set<string>()
+// snapshot per dispatcher. It is a notification only; never forward worker text.
+const rungWorkerBells = new Set<string>()
+// Adapter lanes are not Claude records. Return identifiers only, never report text.
+async function wakeFromHandbacks($: {
+  env: { get(name: string): Promise<string | undefined> }
+  process: { run(argv: string[], options: { timeoutMs: number; cwd: string }): Promise<{ exitCode: number; stdout: string; stderr: string }> }
+}, root: string, since: number, bell: (text: string) => void): Promise<void> {
+  const pane = await $.env.get('ORCA_PANE_KEY')
+  if (!pane || !/^[A-Za-z0-9:_-]{1,128}$/.test(pane)) return
+  const result = await run($, ['python3', '-c', `
+import re, sys, time
+from pathlib import Path
+lanes = Path.cwd() / '.astraler/state/lanes'
+if lanes.resolve() != lanes: sys.exit()
+for lane in lanes.glob('*.md'):
+    try:
+        if lane.name.endswith('-handback.md') or lane.is_symlink() or not lane.is_file() or lane.stat().st_size > 8192: continue
+        pairs = [line.split(': ', 1) for line in lane.read_text().splitlines() if ': ' in line]
+        fields = dict(pairs)
+        if len(fields) != len(pairs) or fields.get('dispatcher') != sys.argv[1] or fields.get('host') != 'orca': continue
+        runtime = fields.get('runtime')
+        if runtime not in ('codex','agy') or not re.fullmatch('[A-Za-z0-9][A-Za-z0-9_.-]{0,127}', lane.stem): continue
+        report = Path(fields['handback'])
+        if not report.is_absolute() or report.parent.resolve() != lanes: continue
+        report = lanes / report.name
+        if report == lane or report.is_symlink() or not report.is_file(): continue
+        if not re.fullmatch(re.escape(lane.stem) + '-r[1-9][0-9]*-handback[.]md', report.name): continue
+        info = report.stat()
+        if info.st_size and max(int(sys.argv[2])/1000, lane.stat().st_mtime) <= info.st_mtime <= time.time():
+            print(runtime, lane.stem, report.name)
+    except (KeyError, ValueError, OSError, RuntimeError): continue
+`, pane, String(since)], 5000, root)
+  if (result.code !== 0) return
+  for (const line of result.out.split('\n')) {
+    if (!/^(codex|agy) [A-Za-z0-9_.-]+ [A-Za-z0-9_.-]+\.md$/.test(line) || rungWorkerBells.has(line)) continue
+    rungWorkerBells.add(line)
+    const [runtime, lane, report] = line.split(' ')
+    bell(`${MARK} Orca ${runtime} ${lane}: handback file ${report} appeared. Check the lane, terminal, SHA and evidence. Not a verdict or permission.`)
+  }
+}
 async function wakeFromQuestions($: {
   env: { get(name: string): Promise<string | undefined> }
   fs: { read(path: string): Promise<string> }
-}, root: string, bell: (text: string) => void): Promise<void> {
+}, root: string, since: number, bell: (text: string) => void): Promise<void> {
   let questions: unknown
   try {
     const pane = await $.env.get('ORCA_PANE_KEY')
@@ -1108,16 +1146,24 @@ async function wakeFromQuestions($: {
   for (const q of questions) {
     if (typeof q?.id !== 'string' || !/^[0-9a-f]{32}$/.test(q.id) ||
         typeof q.key !== 'string' || !/^ticket:[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(q.key) ||
-        !Number.isSafeInteger(q.turn) || q.turn < 1 || !Number.isSafeInteger(q.count) || q.count < 1 ||
-        !Number.isSafeInteger(q.epoch) || q.epoch < 1) continue
-    const episode = `${q.id}:${q.turn}:${q.epoch}:${q.blocked === true}`
-    if (rungAsks.has(episode)) continue
-    rungAsks.add(episode)
-    if (q.blocked === true) {
-      bell(`${MARK} Orca OMP ${q.key}, turn ${q.turn}: BLOCKED. Read scripts/astra-rex.py result ${q.id} and follow dispatch-ticket. No permission or scope change.`)
-      continue
+        !Number.isSafeInteger(q.turn) || q.turn < (q.state === 'failed' ? 0 : 1)) continue
+    // Pending Ask/BLOCKED still need attention on startup. A completion that
+    // predates this dispatcher session is history, even if republished later.
+    if (q.state !== undefined) {
+      if ((q.state !== 'answered' && q.state !== 'failed') || !Number.isSafeInteger(q.at) || q.at < since) continue
+    } else if (!Number.isSafeInteger(q.count) || q.count < 1 || !Number.isSafeInteger(q.epoch) || q.epoch < 1) continue
+    const state = q.state ?? (q.blocked === true ? 'blocked' : 'asking')
+    const episode = `${q.id}:${q.turn}:${state}` + (state === 'asking' ? `:${q.epoch}` : '')
+    if (rungWorkerBells.has(episode)) continue
+    rungWorkerBells.add(episode)
+    const prefix = `${MARK} Orca OMP ${q.key}, ${q.turn ? `turn ${q.turn}` : 'before turn 1'}`
+    if (state === 'asking') {
+      bell(`${prefix}: ${q.count} pending question(s). Owner action required: open that worker tab and answer there. Do not send terminal input or relay an answer.`)
+    } else if (state === 'blocked') {
+      bell(`${prefix}: BLOCKED. Read scripts/astra-rex.py result ${q.id} and follow dispatch-ticket. No permission or scope change.`)
+    } else {
+      bell(`${prefix}: ${state}. Read scripts/astra-rex.py result ${q.id} and verify the turn and artifacts before acting. This bell is not a gate receipt or permission.`)
     }
-    bell(`${MARK} Orca OMP ${q.key}, turn ${q.turn}: ${q.count} pending question(s). Owner action required: open that worker tab and answer there. Do not send terminal input or relay an answer.`)
   }
 }
 
@@ -1126,7 +1172,6 @@ async function wakeFromQuestions($: {
 // submits the same prompt from there, once. Measured latency bound: the 30 s poll.
 let recordBadTicks = 0
 async function wakeFromRecord($: any, root: string, bell: (text: string) => void): Promise<void> {
-  await wakeFromQuestions($, root, bell)
   const rec = await readRecord($, root)
   if (rec === null) {
     // Once per break, on the second tick, so a file caught mid-repair rings nobody.
@@ -1368,6 +1413,7 @@ export const register: Register = on => {
         } catch {}
       })
     } else if (root) {
+      const since = await $.clock.now()
       await $.command.register({ name: 'dispatch-board', description: 'Show live dispatches in a pane' })
       await $.command.register({ name: 'tracker-refresh', description: 'Read the tracker counts on the band now' })
       await refreshBoard($, root, sends)
@@ -1375,7 +1421,9 @@ export const register: Register = on => {
       const at = root
       $.clock.every(30_000, async () => {
         await refreshBoard($, at, sends)
+        await wakeFromQuestions($, at, since, text => bell($, text))
         await wakeFromRecord($, at, text => bell($, text))
+        await wakeFromHandbacks($, at, since, text => bell($, text))
       })
     }
     return next(e)

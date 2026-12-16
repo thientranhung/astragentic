@@ -80,6 +80,10 @@ herdr agent prompt "<role>-<id-lowercased>" "Read <brief-path> completely and ca
 - **State isolation:** **NEVER write to `.astraler/state/dispatch-record.json`** (Claude mod
   owns it). Record each Codex lane in `.astraler/state/lanes/<id>.md` (role, `codex`, host,
   literal handle or workspace/tab/pane IDs, worktree, branch, brief path, handback path, `write_set`).
+  For Claude Thomas on Orca, before sending each brief write separate literal lines
+  `runtime: codex`, `host: orca`, `dispatcher: <original ORCA_PANE_KEY>` and
+  `handback: <absolute path in .astraler/state/lanes/>` in the lane. Use a fresh
+  `<id>-r<N>-handback.md` per turn. Publish atomically. The 30 s bell signals a file, not success.
 - **Separate three gates:** (1) **Readiness** (`--for tui-idle` satisfied / Herdr `idle` or
   `ready`, not `blocked`); (2) **Turn-end bell** (Orca `--for tui-idle`, `turn-end.sh`, or Herdr
   `scripts/herdr-watch-terminal.sh` / `herdr agent wait` + `blocked` check — a bell means paused,

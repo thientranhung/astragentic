@@ -66,7 +66,7 @@ row = dict(id='7'*32,host=host,dispatcher=os.getenv('REX_BLOCK') or os.getenv('O
 if args[0] == 'snapshot':
     row = dict(rows=[],observedAt=12,truncated=False)
 if args[0] == 'reply':
-    row['submitted'] = 'a'*40 + ':' + args[-1]
+    row['submitted'] = 'clarification' if '--clarify' in args else 'a'*40 + ':' + args[-1]
 case = os.getenv('CASE')
 if case == 'refuse':
     sys.exit('PRIVATE')
@@ -178,13 +178,14 @@ await s.use({...dispatch,kind:'quick',claimReadback:'/tmp/claim.json'});
 await s.use({...dispatch,role:'pr-reviewer',key:'review:TRA-8'});
 await s.use({...call,after:1});
 assert.deepEqual(await s.use(reply),{id,turn:2,submitted:'a'.repeat(40)+':'+reply.ref});
+assert.deepEqual(await s.use({action:'reply',id,turn:2,clarify:'blue'}),{id,turn:2,submitted:'clarification'});
 assert.equal((await s.use(close)).open,false);
 const args = ['--workspace',dispatch.workspace,'--brief',dispatch.brief];
 assert.deepEqual(readFileSync('calls','utf8').trim().split('\n').map(JSON.parse), [
     ['snapshot'],['snapshot','--inspect','ticket:TRA-8'],['snapshot','--inspect',id],
     ['dispatch','builder','ticket:TRA-8',...args,'--kind','quick','--claim-readback','/tmp/claim.json'],
     ['dispatch','pr-reviewer','review:TRA-8',...args],['result',id,'--after','1'],
-    ['reply',id,'--turn','2','--ref',reply.ref],['close',id,'--turn','2']]);
+    ['reply',id,'--turn','2','--ref',reply.ref],['reply',id,'--turn','2','--clarify','blue'],['close',id,'--turn','2']]);
 process.env.CASE='failed';
 assert.equal((await s.use(call)).state,'failed');
 for (const reason of ['refuse','oversize','foreign','wrong-turn']) {
@@ -217,6 +218,7 @@ for (const bad of [null,{action:'_worker'},{action:'toString'},{action:'snapshot
     {...dispatch,orca:true},{...dispatch,headless:true},{...dispatch,command:'echo ok'},
     {...reply,ref:'docs/../secret.md:2'},{...reply,ref:'docs/file.md:0'},{...reply,ref:'docs/file.md:1\nOK'},
     {...reply,ref:'docs/file.md:1234567'},{...reply,text:'approved'},{...close,turn:0},
+    {...reply,clarify:'both'},{action:'reply',id,turn:2,clarify:'a\nb'},{action:'reply',id,turn:2,clarify:'đ'.repeat(121)},
     {...close,turn:Number.MAX_SAFE_INTEGER+1},{...close,turn:'2'},{...close,turn:undefined}]) await s.deny(bad);
 assert.equal(existsSync('calls'),false);
 ''')

@@ -109,14 +109,24 @@ def owned_rows(lanes, host, dispatcher):
             yield row
 
 
-def questions(lanes, host, dispatcher):
+def questions(lanes, host, dispatcher, *, include_completions=False):
     pending = []
+    now = time.time() if include_completions else None
     for row in owned_rows(lanes, host, dispatcher):
-        if row.get('open') and row.get('state') in ('asking', 'blocked'):
+        state = row.get('state')
+        if row.get('open') and state in ('asking', 'blocked'):
             item = {k: row.get(k) for k in ('id', 'key', 'turn', 'count', 'epoch')}
-            if row['state'] == 'blocked':
+            if state == 'blocked':
                 item.update(blocked=True, count=1, epoch=row['turn'])
             pending.append(item)
+        elif now is not None and state in ('answered', 'failed'):
+            # A terminal can exit before the next 30 s poll. Retain ten polls of
+            # completions on republish, not the dispatcher's entire lane history.
+            stamp = row.get('handed_back_at' if state == 'answered' else 'failed_at')
+            if (type(stamp) in (int, float) and now - 300 <= stamp <= now
+                    and ticket_key(row.get('key'))[0] == 'ticket' and type(row.get('turn')) is int):
+                pending.append(dict(id=row['id'], key=row['key'], turn=row['turn'],
+                                    state=state, at=int(stamp * 1000)))
     return pending
 
 
@@ -273,13 +283,13 @@ def snapshot(lanes, host, dispatcher, inspect=None):
 
 
 def publish_questions(lanes, dispatcher):
-    # Derived bell input only. The lane record remains authoritative; never copy form data.
+    # Derived bell input only. Never copy answers, errors or form data.
     if not re.fullmatch(r'[A-Za-z0-9:_-]{1,128}', dispatcher):
         return
     target = lanes / ('.questions-' + dispatcher)
     with (lanes / '.questions.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        pending = questions(lanes, 'orca', dispatcher)
+        pending = questions(lanes, 'orca', dispatcher, include_completions=True)
         if pending:
             tmp = lanes / ('.questions.' + uuid.uuid4().hex)
             with tmp.open('x') as stream:
@@ -290,13 +300,16 @@ def publish_questions(lanes, dispatcher):
 
 
 def save(folder, record, **changes):
-    notify_states = ('asking', 'blocked')
+    notify_states = ('asking', 'blocked', 'answered', 'failed')
     was_pending = record.get('state') in notify_states
     record.update(changes)
     if changes.get('state') in ('answered', 'blocked'):
         record['handed_back_at'] = time.time()
+    elif changes.get('state') == 'failed' and record.get('host') == 'orca':
+        record['failed_at'] = time.time()
     elif changes.get('state') == 'running':
         record.pop('handed_back_at', None)
+        record.pop('failed_at', None)
     asking = record.get('state') == 'asking'
     if not asking:
         record.pop('count', None)
@@ -544,18 +557,25 @@ def host_identity(row):
 
 
 def reference(base, row, turn, ref):
+    clarification = isinstance(ref, str) and ref.startswith('clarify:')
+    expected = 'CLARIFY' if clarification else 'REFERENCE'
     if (row.get('role') != 'builder' or row.get('runtime') != 'omp' or not row.get('interactive')
             or not row.get('open') or row.get('state') != 'blocked' or row['turn'] != turn
-            or not row['answer'].startswith('BLOCKED: REFERENCE\n')):
-        raise ValueError('expected a matching open BLOCKED: REFERENCE turn')
+            or not row['answer'].startswith(f'BLOCKED: {expected}\n')):
+        raise ValueError(f'expected a matching open BLOCKED: {expected} turn')
+    ws = Path(row['workspace'])
+    if git(ws, 'rev-parse', 'HEAD') != row['head'] or not valid_handback(base, ws, row, row['head']):
+        raise ValueError('worker checkout changed')
+    if clarification:
+        text = ref[len('clarify:'):]
+        if not text.strip() or not text.isprintable() or len(text.encode()) > 240:
+            raise ValueError('expected one printable clarification of at most 240 bytes')
+        return ref
     if not isinstance(ref, str):
         raise ValueError('expected a document citation')
     match = re.fullmatch(r'(docs/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.md):([1-9][0-9]{0,5})', ref)
     if not match or len(ref) > 240:
         raise ValueError('expected docs/path.md:LINE')
-    ws = Path(row['workspace'])
-    if git(ws, 'rev-parse', 'HEAD') != row['head'] or not valid_handback(base, ws, row, row['head']):
-        raise ValueError('worker checkout changed')
     path, line = match.groups()
     sha = row['base_head']
     if not re.fullmatch('[0-9a-f]{40}', sha) or not git(ws, 'ls-tree', sha, '--', path).startswith('100644 blob '):
@@ -833,10 +853,12 @@ def main():
     event.add_argument('id')
     event.add_argument('base', type=Path)
     event.add_argument('event', choices=('start', 'questions', 'reference', 'end'))
-    reply = commands.add_parser('reply', help='Cite one committed document line to an idle Builder requesting a reference')
+    reply = commands.add_parser('reply', help='Supply a requested citation or factual clarification to an idle Builder')
     reply.add_argument('id')
     reply.add_argument('--turn', type=int, required=True)
-    reply.add_argument('--ref', required=True, metavar='docs/path.md:LINE')
+    response = reply.add_mutually_exclusive_group(required=True)
+    response.add_argument('--ref', metavar='docs/path.md:LINE')
+    response.add_argument('--clarify', metavar='TEXT', help='Technical context only, never a grant of authority')
     commands.add_parser('questions', help='List pending Ask and BLOCKED items without form data')
     board = commands.add_parser('snapshot', help='Read this dispatcher’s worker states without changing them')
     board.add_argument('--inspect', metavar='KEY_OR_ID')
@@ -889,8 +911,11 @@ def main():
                     raise ValueError('expected an open idle worker at the collected turn')
                 request = f'{args.id}:{args.turn}'
                 if args.command == 'reply':
-                    citation = reference(base, row, args.turn, args.ref)
-                    request += ':' + args.ref
+                    if args.ref is not None and not args.ref.startswith('docs/'):
+                        raise ValueError('expected docs/path.md:LINE')
+                    payload = args.ref if args.ref is not None else 'clarify:' + args.clarify
+                    citation = reference(base, row, args.turn, payload)
+                    request += ':' + payload
                 control = row['control']
             # Never type into an owner's editor or close an entire Rex window.
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
@@ -901,7 +926,7 @@ def main():
                 if client.recv(16) != b'ok':
                     raise ValueError('worker busy, pending input or changed turn; leave tab open')
             if args.command == 'reply':
-                print(json.dumps(dict(id=args.id, turn=args.turn, submitted=citation)))
+                print(json.dumps(dict(id=args.id, turn=args.turn, submitted=citation if args.ref else 'clarification')))
                 return 0
             with (folder / 'terminal.lock').open('a') as lease:
                 deadline = time.monotonic() + 8

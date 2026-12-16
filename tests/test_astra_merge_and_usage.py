@@ -198,6 +198,98 @@ class _MergeFixture:
         return text.splitlines() if text else []
 
 
+class HybridMergeTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        fx = self.fx = _MergeFixture(tmp.name)
+        launcher = MERGE_SCRIPT.with_name("astra-launch.py")
+        _make_executable(fx.merge_script.with_name(launcher.name), launcher.read_text())
+        self.policy = fx.repo / ".agents/orchestrator.md"
+        self.policy.parent.mkdir()
+        self.policy.write_text("## Active assignments\n| builder-quick | omp | model | high |\n"
+                               "| qa | codex | gpt-5 | high |\n")
+        fx.set_pr_payload(reviews=[dict(body=f"Verdict: approve\nReviewed: {fx.head_sha}",
+                                        submittedAt="2020-01-01T00:00:00Z")])
+        self.lanes = fx.repo / ".astraler/state/lanes"
+        self.builder = self.lanes / "rex/builder/record.json"
+        self.builder.parent.mkdir(parents=True)
+        self.record = dict(key="ticket:TRA-42", role="builder", kind="quick", host="orca", runtime="omp",
+                           state="answered", head=fx.head_sha, branch="feat/tra-42", qa_required="walk",
+                           dispatched_at=1_570_000_000, answer="Verdict: PASS")
+        self.builder.write_text(json.dumps(self.record))
+        self.report = self.lanes / "qa-TRA-42.md"
+        self.text = f"Mode: walk\nReviewed: {fx.head_sha}\nVerdict: PASS\n"
+        self.report.write_text(self.text)
+
+    def check_gate(self, *flags):
+        return self.fx.run_merge("TRA-42", "--pr", "17", "--dry-run", *flags)
+
+    def test_orca_omp_builder_with_codex_qa_uses_published_lane(self):
+        for verdict in ("PASS", "CONCERNS"):
+            with self.subTest(verdict=verdict):
+                self.report.write_text(self.text.replace("PASS", verdict))
+                result = self.check_gate()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"sha={self.fx.head_sha}", result.stdout)
+        self.assertIn("submitted review", self.check_gate("--skip-review-check").stderr)
+        self.fx.set_pr_payload(reviews=[])
+        self.assertIn("no submitted review", self.check_gate().stderr)
+
+    def test_only_orca_omp_builder_with_explicit_codex_qa_can_use_report_alone(self):
+        for change in (dict(host="rex"), dict(runtime="claude"), dict(role="dev"), dict(state="running"),
+                       dict(branch="other"), dict(head="a" * 40)):
+            with self.subTest(change=change):
+                self.builder.write_text(json.dumps(dict(self.record, **change)))
+                self.assertEqual(self.check_gate().returncode, 1)
+        self.builder.write_text(json.dumps(self.record))
+        for active in ("", "| qa | omp | model | high |", "| qa | codex | x | high |\n| qa | codex | y | low |"):
+            with self.subTest(active=active):
+                self.policy.write_text(f"## Active assignments\n| builder | omp | model | high |\n{active}\n"
+                                       "## Junior\n| qa | codex | gpt-5 | high |\n")
+                self.assertEqual(self.check_gate().returncode, 1)
+
+    def test_report_cannot_override_newer_failed_qa(self):
+        for when, state in ((1_580_000_000, "answered"), (1_590_000_000, "failed")):
+            path = self.lanes / "rex" / state / "record.json"
+            path.parent.mkdir()
+            path.write_text(json.dumps(dict(key="qa:TRA-42", state=state, head=self.fx.head_sha,
+                                            dispatched_at=when)))
+        self.assertIn("independent QA", self.check_gate().stderr)
+
+    def test_qa_must_be_published_after_both_approval_and_dispatch(self):
+        for dispatch, published in ((1_570_000_000, 1_577_836_800),  # exactly at approval
+                                    (1_600_000_000, 1_600_000_000),  # exactly at later dispatch
+                                    (1_570_000_000, 4_000_000_000)):  # future report
+            with self.subTest(dispatch=dispatch, published=published):
+                self.builder.write_text(json.dumps(dict(self.record, dispatched_at=dispatch)))
+                os.utime(self.report, (published, published))
+                self.assertEqual(self.check_gate().returncode, 1)
+        self.report.unlink()
+        self.assertEqual(self.check_gate().returncode, 1)
+        outside = self.fx.root_dir / "report.md"
+        outside.write_text(self.text)
+        self.report.symlink_to(outside)
+        self.assertEqual(self.check_gate().returncode, 1)
+
+    def test_qa_rejects_malformed_duplicate_or_mismatched_fields(self):
+        sha = self.fx.head_sha
+        for text in (self.text.replace("PASS", "FAIL"), self.text.replace("walk", "verify"),
+                     self.text.replace(sha, sha[:9]), self.text.replace(sha, "0" * 40),
+                     self.text.replace(sha, sha + "-bad"), self.text.replace("PASS", "PASS / FAIL"),
+                     self.text.replace("walk", "walk|probe"), self.text.replace("PASS", "***PASS"),
+                     self.text + "Mode: walk", self.text + "Reviewed: bogus", self.text + "Verdict: UNKNOWN",
+                     self.text + "- **Verdict:** FAIL", self.text + "mode : bad"):
+            with self.subTest(text=text):
+                self.report.write_text(text)
+                self.assertEqual(self.check_gate().returncode, 1)
+
+    def test_ticket_separators_cannot_bypass_ledger_lookup(self):
+        for ticket in ("./TRA-42", r"folder\TRA-42"):
+            self.assertEqual(self.fx.run_merge(ticket, "--pr", "17", "--dry-run").returncode, 2)
+        self.assertEqual(self.fx.logged_calls(), [])
+
+
 class AstraMergeTests(unittest.TestCase):
     def test_script_exists_and_is_executable(self):
         self.assertTrue(MERGE_SCRIPT.is_file())

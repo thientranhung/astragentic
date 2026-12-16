@@ -1,3 +1,21 @@
+# Astragentic 9.1.9
+
+**Nizzy: cross-runtime handbacks on Orca.** Source: `docs/audit/2026-12-16-919-field-incidents.md`.
+
+| change | số đo | nguồn |
+|---|---|---|
+| Claude Thomas checks for OMP answers and failures, and fresh registered Codex/Agy handback files | TRA-1998 answered at 21:27:02 without a bell; 30 s dispatcher poll | #1, `selftest.sh` orcaask |
+| Orca OMP Builder with explicitly assigned Codex QA can use the published report after approval when no QA ledger attempt exists | TRA-1999 PR 2140, 0 QA rows; PASS and CONCERNS fixtures | #2 |
+| Interactive OMP Builder can request one factual clarification per blocked turn | 3 blocked turns across TRA-1984 and TRA-1998; 240 bytes maximum | #3, `test_astra_rex.py` |
+
+By hand: review and apply the update, commit the complete payload, restart Thomas and use fresh workers.
+Register each new Codex/Agy Orca lane with the dispatcher pane and a unique round handback per adapter skill.
+Old lanes are not backfilled. Verify evidence after a bell. Owner Ask, scope changes and permissions
+are not dispatcher clarifications. Keep the project QA report separate from the turn handback.
+No change to native Codex permissions or account plugins.
+
+---
+
 # Astragentic 9.1.8
 
 **OMP Thomas: worker inbox, same-pane recovery and structured dispatch.** Source: `docs/audit/2026-12-16-916-omp-native-design.md` § Post-9.1.7. Native Codex permissions unchanged.
