@@ -52,7 +52,7 @@ the 1,500-word soft budget (`astragentic.sh doctor` warns above it).
 | Phase | Skill | Produces |
 |---|---|---|
 | UX capture | `astra-ux`, where the owner speaks, before a Shaper on a surface | journeys UJ-n and actors in the PRD |
-| Integration review | `codex-arm` + `Agent(astragentic-dispatch:astra-integration-reviewer)` | findings over the merged range, folded, on an `arm(integration):` marker |
+| Integration review | native fan-out plus enabled external checks only | findings and dispositions over the merged range; arm marker only when owed |
 
 Plus **the frontier query**, **the claim** and **merge**.
 
@@ -65,9 +65,8 @@ The frontier is **every ticket whose blockers are all done and whose assignee is
 session start and on every close. **Write the result to the board** in the claimable-unclaimed
 state: the owner reads the board, not your query.
 
-**A spec's tickets become claimable only after you classify `arm: spec`** — the Shaper publishes at
-`needs-triage`, you promote. **Read edges and state, never the readiness label** (written once at
-creation).
+The Shaper publishes at `needs-triage`. Promote only after classifying the committed spec and
+native and enabled external findings. **Read edges and state, not the readiness label.**
 
 ## Dispatch to CAPACITY, not to events
 
@@ -108,8 +107,9 @@ branch**; check the worktree.
 effort uncompacted. For user surfaces, run `astra-ux` with the owner first and cite journeys in the
 brief: `UX: <prd path> — UJ-n, …` or `UX: n/a — <why>` (required by mod, 5.0.9).
 
-**Dispatch** via `dispatch-ticket`. With `REX_BLOCK`, use its Rex worker protocol; a result
-is not a gate receipt. Otherwise follow the interactive runtime adapter. One ticket, one
+**Dispatch** via `dispatch-ticket`. On Rex follow § Rex workers. On Orca with an `omp`
+ticket row follow § Orca OMP Builders, not a runtime adapter. Neither result is a gate
+receipt. For other supported rows follow the interactive adapter. One ticket, one
 Builder, one pane, one worktree. Builders run Build &
 Verify (`builder.md` + `builder-<runtime>.md`, no mandatory RED-first ceremony).
 
@@ -144,7 +144,7 @@ on the ticket; wontfix is valid.
 **The author gets ONE written reply before classification** — no second reply or re-review. Only
 unresolved items reach the owner.
 
-**Count merges.** More than **10 merges since the last `arm(integration)` is a STOP.**
+**Only with the integration arm enabled**, more than 10 merges since its last receipt is a STOP.
 
 **Selective QA — after review (PR gate: after approve), before merge**, check `QA:`:
 - `QA: none` — merge directly after PR Reviewer `approve` (or review without PR gate).
@@ -164,18 +164,19 @@ record or GitHub PR review comment) plus QA when owed.
 
 ## Integration review
 
-**When a unit of work closes**, run the integration arm and one read-only adversarial fan-out over
-the merged range on base:
-
-`Agent(subagent_type: "astragentic-dispatch:astra-integration-reviewer", isolation: "worktree", prompt: "… read and report only …")`
-
-Fold both and record result and vendor on an `arm(integration):` marker. Then run `astra-retro`
-over the same range and put its ranked candidates to the owner; apply only what he approves.
+**At unit close**, always fan out read-only over the merged range on base. Use fresh OMP
+`task` reviewers for assumptions, edge cases, deletions and cross-ticket drift; on Claude
+isolate `astragentic-dispatch:astra-integration-reviewer`. Fold findings. Record enabled
+arm results and vendor on `arm(integration):`. For off or NOT RUN add only an enabled
+advisory lens. With `no/no` report fan-out range and dispositions without a marker.
+Run `astra-retro` over that range; apply only owner-approved candidates.
 
 ## The cross-vendor arm
 
-Invoke `codex-arm`; the firer records the vendor. An `orchestrator.md` row set to `no` skips that
-scope (no marker owed; handback says `Arm: off (orchestrator)`).
+For each scope check both `orchestrator.md` switches independently. Codex `no` means no
+`codex-arm`, no marker and `Arm: off (orchestrator)`. Claude lens `no` forbids even fallback;
+expect no lens receipt. With `no/no` keep native review and QA, never ask for disabled checks.
+The firing and NOT RUN rules below apply only to enabled arms.
 
 | | When | Over what | Fired by |
 |---|---|---|---|
@@ -183,7 +184,7 @@ scope (no marker owed; handback says `Arm: off (orchestrator)`).
 | **arm: ticket** | Builder's loop (PR gate: Reviewer's round) | ticket head | **the Builder** (PR gate: **the Reviewer**) |
 | **arm: integration** | **once**, when a unit of work closes | merged range on base | you |
 
-**No ticket merges without one**, unbatched (PR gate: rides Reviewer verdict, AST-135). Classify
+**No ticket owing an arm merges without it**, unbatched (PR gate: rides Reviewer verdict, AST-135). Classify
 spec arm output before releasing tickets. Calls the author's OTHER vendor, at most two passes
 (second mandatory over the **full artifact** after a blocking finding). Unavailable vendor: record
 `cross-vendor arm: NOT RUN — <reason>`; only the owner may accept proceeding.
@@ -200,8 +201,8 @@ observed green.
 
 Verify **by artifact, not handback**: run `check-simplify-markers.sh <pre-merge tip> <merge sha>`
 for every owed receipt (`quick` owes none), and **never hand-roll `git log --grep`** (AST-133).
-Pre-merge tip is `<merge>^1`, not fork point (`MARKERS.md` § The head check). Pass `--marker
-'arm(integration)'` and `--marker 'qa(walk)'` (advisory merge count for the `>10` STOP). **The
+Pre-merge tip is `<merge>^1`, not fork point (`MARKERS.md` § The head check). Pass only owed
+markers; skip the script when none are owed. QA artifacts still apply independently. **The
 script checks relationship; you read the body** (`dispatch-ticket/MARKERS.md`).
 
 **A `check-payload-drift.sh` failure** is either your reviewed edit (re-hash) or an upgrade

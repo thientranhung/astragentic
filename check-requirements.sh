@@ -204,8 +204,9 @@ if [ -n "$ARM_ORCH" ] && python3 - "$ARM_ORCH" <<'PY' 2>/dev/null
 import re, sys
 t = open(sys.argv[1]).read()
 m = re.search(r"^##\s*Cross-vendor arm\s*$([\s\S]*?)(?=^##\s|\Z)", t, re.M)
-rows = dict(re.findall(r"^\|\s*(ticket|spec|slice)\s*\|\s*(\w+)\s*\|", m.group(1), re.M)) if m else {}
-sys.exit(0 if rows and all(rows.get(s, "yes").lower() == "no" for s in ("ticket", "spec", "slice")) else 1)
+rows = dict(re.findall(r"^\|\s*(ticket|spec|integration|slice)\s*\|\s*(\w+)\s*\|", m.group(1), re.M)) if m else {}
+rows.setdefault('integration', rows.get('slice', 'yes'))
+sys.exit(0 if all(rows.get(s, "yes").lower() == "no" for s in ("ticket", "spec", "integration")) else 1)
 PY
 then ARM_ALL_OFF=1; fi
 if [ "$ARM_ALL_OFF" -eq 1 ]; then
@@ -326,6 +327,16 @@ else
   # whatever the command looked like. Resolve the directory git actually reads: core.hooksPath
   # first, because it overrides .git/hooks entirely (ADAPT-HARNESS §6).
   if [ "$ADAPTED" = "1" ]; then
+    LANES=.astraler/state/lanes/rex
+    if [ -f "$TARGET/scripts/astra-rex.py" ] || [ -d "$TARGET/$LANES" ]; then
+      if ! TRACKED_LANES="$(git -C "$TARGET" ls-files -- "$LANES")" || [ -n "$TRACKED_LANES" ]; then
+        miss "Rex lane state tracked or index unreadable: $LANES" "review tracked session data with the owner; ignore rules cannot untrack it"
+      elif git -C "$TARGET" check-ignore -q -- "$LANES/"; then
+        ok "Rex lane state excluded: $LANES/"
+      else
+        miss "Rex lane state not excluded: $LANES/" "exclude /$LANES/ in Git info/exclude or project ignore rules before dispatch"
+      fi
+    fi
     HP="$(git -C "$TARGET" config --get core.hooksPath 2>/dev/null || true)"
     if [ -n "$HP" ]; then
       case "$HP" in /*) HD="$HP" ;; *) HD="$TARGET/$HP" ;; esac

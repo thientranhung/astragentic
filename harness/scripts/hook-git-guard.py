@@ -71,6 +71,7 @@ import hashlib
 import json
 import os
 import posixpath
+import runpy
 import re
 import shlex
 import subprocess
@@ -1111,6 +1112,18 @@ def main():
         sys.exit(0)
 
     check_self_close(cmds, cmd)
+    # Same simple-command boundary as the Git lint; use the dispatcher's policy,
+    # never a potentially stale worker checkout. Mixed-runtime projects keep their CLIs.
+    if omp and any(posixpath.basename(argv[0]) in ('claude', 'codex') for argv in cmds):
+        scripts = os.path.dirname(os.path.realpath(__file__))
+        root = os.path.dirname(scripts)
+        overlay = runpy.run_path(os.path.join(scripts, 'hook-role-overlay.py'))
+        if overlay['native_reviews_only'](overlay['arm_off'](root)):
+            from pathlib import Path
+            launcher = runpy.run_path(os.path.join(scripts, 'astra-launch.py'))
+            rows = launcher['parse_active_assignments'](Path(root) / '.agents/orchestrator.md')
+            if all(row['runtime'] == 'omp' for row in rows.values()):
+                deny('Full OMP: external review CLIs are disabled; keep native review and QA.', cmd)
 
     for argv in cmds:
         exe = posixpath.basename(argv[0]) if argv else ""

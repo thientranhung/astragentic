@@ -75,10 +75,38 @@ Rules the template cannot carry:
 - **Nothing is written as the owner's that was not said or accepted in Align.** What you
   inferred to fill a gap goes under Open questions as an assumption, with what rests on it.
 
-## 4. Publish and stop
+## 4. Before committing project docs
+
+Read the project's doc gate and `astra-docs.config.json` when present. Shaper and its
+subagents own only assigned source pages, never `docs_site/` (or the configured site).
+A passing path guard is not a passing doc gate. If the check writes site output or needs
+translations or site fixes, use this split:
+
+1. Freeze the PRD and spec together. Send Thomas the base SHA, source paths, exact patch
+   (including new pages), content hashes and failing checks. Separate existing failures
+   from new or changed findings against the same baseline; both block a required green gate.
+2. Thomas obtains owner approval for a separate site maintainer and integration order.
+   In a separate Git checkout with the configured comparison ref, the maintainer combines
+   those exact sources with site repairs and translations. `missing: warn` still requires
+   translations for new or changed pages. Translate first, preserve heading IDs and codes,
+   then run `i18n.mjs stamp <page>` per translated page. Resolve persistent portal drift
+   at the template source, not by editing generated HTML.
+3. The maintainer runs `i18n.mjs status` where applicable and the full project doc gate
+   on that combined snapshot (`node <astra-document>/scripts/check.mjs`, `--no-review`
+   only where review is off). Return the checked revisions, hashes, command, exit status
+   and final output. Require exit 0 and all required reviews. A preview alone does not
+   satisfy a checkout-local precommit gate: Thomas must arrange authorized integration
+   of site changes into the base and a fresh check of the actual candidate before commit.
+4. Recheck hashes and the gate after any base, site or source change, including review
+   edits; refresh affected translations and stamps first. Commit only assigned sources
+   with no site changes dirty. If the approved sequence cannot meet the precommit gate,
+   **stop before commit or publication** and return the frozen snapshot and blocker to
+   Thomas. Never relax policy or rely on a later merge to turn an error into a warning.
+
+## 5. Publish and stop
 
 Publish to the project's tracker through its `*-issue-tracker` skill at **`needs-triage`**,
-never `ready-for-agent`: the spec arm has not run and Thomas promotes after he classifies it.
+never `ready-for-agent`: Thomas promotes after classifying the spec and enabled reviews.
 Then hand back the spec id, the seams as agreed, the open questions with their reasons, and
-the three decisions you are least sure of, and **stop** (`shaper.md` § STOP after Spec). The arm, `test-design` and `astra-to-tickets`
+the three decisions you are least sure of, and **stop** (`shaper.md` § STOP after Spec). Enabled checks, `test-design` and `astra-to-tickets`
 read the spec as committed.

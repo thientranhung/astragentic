@@ -5,7 +5,9 @@ differs when dispatching to Claude Code builders.
 
 ## Dispatch routing
 
-Read the target role's `Runtime` row in `.agents/orchestrator.md`. In Rex use `dispatch-ticket` § Rex workers instead of the protocol below. Elsewhere invoke `dispatch-ticket` plus that runtime's adapter:
+Read the target role's `Runtime` row in `.agents/orchestrator.md`. Use `dispatch-ticket`
+§ Rex workers on Rex or § Orca OMP Builders for Orca `omp` tickets instead of the protocol
+below. Stop on other `omp` combinations. Otherwise invoke the matching adapter:
 
 ```
 Skill(skill: "dispatch-ticket")

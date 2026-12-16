@@ -43,7 +43,7 @@ ROLE_BY_PREFIX = {
     "review": "pr-reviewer",
     "resident": "resident",
 }
-ARM_SCOPE_BY_ROLE = {"builder": "ticket", "shaper": "spec", "thomas": "integration"}
+ARM_SCOPE_BY_ROLE = {"builder": "ticket", "pr-reviewer": "ticket", "shaper": "spec", "thomas": "integration"}
 INJECT_ON = {"startup", "clear", "compact"}
 MAX_CHARS = 60000
 
@@ -213,18 +213,17 @@ def arm_off(root):
     m = re.search(r"^##\s*Cross-vendor arm\s*$([\s\S]*?)(?=^##\s|\Z)", orch, re.M)
     if not m:
         return set()
-    off = set()
-    for row in re.finditer(
+    rows = {row[1]: (row[2].lower(), (row[3] or '').lower()) for row in re.finditer(
         r"^\|\s*(ticket|spec|integration|slice)\s*\|\s*(\w+)\s*\|(?:\s*(\w+)\s*\|)?",
-        m.group(1),
-        re.M,
-    ):
-        scope = "integration" if row.group(1) == "slice" else row.group(1)
-        if row.group(2).lower() == "no":
-            off.add(scope)
-        if (row.group(3) or "").lower() == "no":
-            off.add("lens:%s" % scope)
-    return off
+        m.group(1), re.M)}
+    if 'slice' in rows:
+        rows.setdefault('integration', rows.pop('slice'))
+    return {prefix + scope for scope, switches in rows.items()
+            for prefix, value in zip(('', 'lens:'), switches) if value == 'no'}
+
+
+def native_reviews_only(off):
+    return off >= {'ticket', 'spec', 'integration', 'lens:ticket', 'lens:spec', 'lens:integration'}
 
 
 def review_gate_on(root):

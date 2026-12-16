@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 PAYLOAD = Path(__file__).resolve().parents[1] / 'harness'
@@ -26,7 +27,8 @@ class RexTests(unittest.TestCase):
         self.env = dict(os.environ, HOME=str(root), REX_BLOCK='parent',
                         PATH=str(root) + os.pathsep + os.environ['PATH'],
                         HARNESS_HOOK_LOG=str(root / 'events'))
-        for var in ('ASTRA_REX_WORKER', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE'):
+        for var in ('ASTRA_REX_WORKER', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE',
+                    'ORCA_PANE_KEY', 'ORCA_CLI_COMMAND', 'HERDR_ENV'):
             self.env.pop(var, None)
         shutil.copytree(PAYLOAD / '.agents/roles', self.base / '.agents/roles')
         (self.base / 'scripts').mkdir()
@@ -86,15 +88,50 @@ exit "${FAIL:-0}"''',
 
     def test_interactive_turns_are_delivered_before_exit(self):
         job = self.cli('dispatch', 'qa', 'qa:A-1', '--workspace', self.ws, '--brief', self.brief)
+        self.check_turns(job, 'REX_BLOCK')
+
+    def test_orca_ticket_builder(self):
+        del self.env['REX_BLOCK']
+        self.env.update(ORCA_PANE_KEY='parent', CLAUDE_CONFIG_DIR='foreign-profile')
+        self.git('-C', str(self.ws), 'switch', '-qc', 'builder/A-1')
+        self.brief.write_text('QA: verify — CLI')
+        args = ('dispatch', 'builder', 'ticket:A-1', '--orca', '--workspace', self.ws, '--brief', self.brief)
+        self.assertIn('interactive ticket', self.cli(*args, '--headless', code=1))
+        self.assertIn('requires --kind', self.cli(*args, code=1))
+        self.assertIn('single resident', self.cli(*args, '--kind', 'full', ORCA_PANE_KEY='', HERDR_ENV='1', code=1))
+        self.assertIn('interactive ticket', self.cli('dispatch', 'quick-builder', 'quick-builder:A-1',
+                      '--orca', '--workspace', self.ws, '--brief', self.brief, code=1))
+        self.assertIn('single resident', self.cli(*args, REX_BLOCK='other', code=1))
+        self.orch.write_text(self.orch.read_text() + '| builder-quick | claude | sonnet | low | |\n')
+        self.assertIn('no runtime fallback', self.cli(*args, '--kind', 'quick', code=1))
+        self.orch.write_text(self.orch.read_text().replace('claude | sonnet', 'omp | demo/quick'))
+        host = self.base.parent / 'orca'
+        host.write_text('''#!/bin/sh
+set -e
+test "$1 $2" = 'terminal create'
+while [ "$1" != --command ]; do shift; done
+printf '%s\\n' /bin/sh -c "$2" > "$HOME/argv"
+echo '{"result":{"terminal":{"paneKey":"child","handle":"term_1","surface":"visible"}}}'
+''')
+        host.chmod(0o755)
+        for kind, model in [('full', 'demo/model'), ('quick', 'demo/quick')]:
+            job = self.cli(*args, '--kind', kind, HERDR_ENV='1' if kind == 'full' else '')
+            self.assertEqual((job['model'], job['terminal']), (model, 'term_1'))
+            self.assertIn('not this dispatcher', self.cli('result', job['id'], ORCA_PANE_KEY='other', code=1))
+            self.check_turns(job, 'ORCA_PANE_KEY')
+
+    def check_turns(self, job, identity):
         exe = self.base.parent / 'omp'
         exe.write_text('''#!/usr/bin/env python3
 import json, os, subprocess, sys
 assert os.isatty(0) and os.isatty(1) and '--print' not in sys.argv
+identity = 'ORCA_PANE_KEY' if 'ORCA_PANE_KEY' in os.environ else 'REX_BLOCK'
+if identity == 'ORCA_PANE_KEY': assert 'CLAUDE_CONFIG_DIR' not in os.environ
 cmd = json.loads(os.environ['ASTRA_REX_EVENTS'])
 for i in [1, 2]:
     subprocess.run([*cmd, 'start'], check=True)
     assert subprocess.run([*cmd, 'end'], input='{}', text=True, stderr=subprocess.DEVNULL,
-                          env=dict(os.environ, REX_BLOCK='foreign')).returncode != 0
+                          env={**os.environ, identity:'foreign'}).returncode != 0
     subprocess.run([*cmd, 'end'], input=json.dumps({'stop':'stop', 'answer':str(i)}), text=True, check=True)
     assert os.read(0, 1) == b'x'
 ''')
@@ -104,14 +141,16 @@ for i in [1, 2]:
         tty.setraw(slave)
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
-        proc = subprocess.Popen(cmd, cwd=self.ws, env={**self.env, 'REX_BLOCK': 'child'}, stdin=slave, stdout=slave)
+        proc = subprocess.Popen(cmd, cwd=self.base if identity == 'ORCA_PANE_KEY' else self.ws,
+                                env={**self.env, identity: 'child'}, stdin=slave, stdout=slave)
         try:
             for n in [1, 2]:
                 row = self.cli('result', job['id'], '--wait', '5', '--after', str(n-1))
                 self.assertEqual(row['state'], 'answered', row)
                 self.assertTrue(row['open'])
                 self.assertEqual((row['answer'], row['turn']), (str(n), n))
-                self.assertIn('active dispatch', self.dispatch(code=1))
+                if identity == 'REX_BLOCK':
+                    self.assertIn('active dispatch', self.dispatch(code=1))
                 self.assertNotIn('answer', self.cli('result', job['id'], '--after', str(n)))
                 self.assertIn('collected turn', self.cli('close', job['id'], '--turn', str(n-1), code=1))
                 os.write(master, b'x')
@@ -135,6 +174,53 @@ for i in [1, 2]:
         self.assertEqual(answer['head'], self.git('rev-parse', 'HEAD'))
         self.assertEqual(answer['answer'], self.brief.read_text())
         self.assertFalse((self.base / '.astraler/state/dispatch-record.json').exists())
+
+    def test_manual_jira_claim_is_explicit_fresh_and_bound(self):
+        plug = self.base / '.astraler/project/tracker-state.sh'
+        plug.parent.mkdir(parents=True)
+        plug.write_text('''#!/bin/sh
+if [ "$ASTRA_CLAIM_PROBE" = 1 ]; then
+  echo "${STATE:-display-only -}"
+  exit "${RC:-0}"
+fi
+echo 'unreachable -'
+''')
+        plug.chmod(0o755)
+        shutil.copy(SCRIPT.with_name('tracker.sh'), self.base / 'scripts')
+        self.git('add', '.astraler/project', 'scripts/tracker.sh')
+        self.git('-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid',
+                 '-c', 'commit.gpgsign=false', 'commit', '-qm', 'manual verification policy')
+        self.git('-C', str(self.ws), 'switch', '-qc', 'builder/IN-693', self.git('rev-parse', 'HEAD'))
+        self.brief.write_text('QA: verify — CLI')
+        self.orch.write_text(self.orch.read_text() + '| builder-quick | omp | demo/quick | low | |\n')
+        path = self.base.parent / 'claim.json'
+        data = dict(source='jira-mcp', ticket='IN-693', dispatcher='parent', branch='builder/IN-693',
+                    head=self.git('rev-parse', 'HEAD'), statusCategory='indeterminate', resolution=None,
+                    assignee='account:1', expectedAssignee='account:1', checkedAt=int(time.time()),
+                    claimId='write-1', readbackId='read-1')
+        args = ('dispatch', 'builder', 'ticket:IN-693', '--workspace', self.ws, '--brief', self.brief, '--headless')
+        self.assertIn('--claim-readback', self.cli(*args, code=1))
+        manual = (*args, '--claim-readback', path)
+        path.write_text(json.dumps(data))
+        for state in ('unreachable -', 'closed alice', 'done alice', 'completed alice', 'unclaimed alice', 'open -', 'open null', 'open alice extra'):
+            for cmd in (args, manual):
+                self.assertIn('cannot confirm', self.cli(*cmd, code=1, STATE=state))
+        for rc in ('1', '3'):
+            self.assertIn('cannot confirm', self.cli(*args, code=1, RC=rc))
+        for change in (dict(ticket='IN-694'), dict(branch='other'), dict(head='bad'), dict(dispatcher='other'),
+                       dict(statusCategory='done'), dict(statusCategory='new'), dict(resolution='Fixed'),
+                       dict(assignee='-'), dict(assignee='different'), dict(readbackId='write-1'),
+                       dict(checkedAt=data['checkedAt']-301), dict(checkedAt=data['checkedAt']+600)):
+            path.write_text(json.dumps({**data, **change}))
+            self.cli(*manual, code=1)
+        self.assertFalse((self.base.parent / 'argv').exists())
+        for kind in ('full', 'quick'):
+            path.write_text(json.dumps(dict(data, readbackId='read-' + kind)))
+            job = self.cli(*manual, '--kind', kind)
+            self.assertEqual(job['manual_claim']['assignee'], 'account:1')
+            self.work()
+            self.assertIn('already used', self.cli(*manual, '--kind', kind, code=1))
+        self.assertNotIn('manual_claim', self.cli(*args, STATE='open alice'))
 
     def test_builder_journal_is_ephemeral_even_on_failure(self):
         self.git('-C', str(self.ws), 'switch', '-qc', 'builder/A-1')
@@ -165,6 +251,123 @@ for i in [1, 2]:
         args = (self.base.parent / 'claude-argv').read_text()
         self.assertNotIn('--approval-mode', args)
         self.assertNotIn('--dangerously-skip-permissions', args)
+
+    def test_native_review_policy_across_gate_switch_and_relaunch(self):
+        roles = ('thomas', 'shaper', 'builder', 'pr-reviewer', 'qa')
+        assignments = '## Active assignments\n' + ''.join(f'| {r} | omp | demo/model | high | |\n' for r in roles)
+        policy = '## Cross-vendor arm\n| ticket | no | no |\n| spec | no | no |\n| integration | no | no |\n'
+        self.orch.write_text(assignments + policy)
+        gate = self.base / '.astraler/project/review-gate'
+        gate.parent.mkdir(parents=True)
+        def prompt(role, key):
+            if role == 'thomas':
+                subprocess.run([sys.executable, self.base / 'scripts/astra-launch.py', role],
+                               cwd=self.base, env=self.env, check=True)
+            else:
+                self.dispatch(role, key)
+                self.work()
+            return (self.base.parent / 'omp-argv').read_text()
+        exe = self.base.parent / 'omp'
+        exe.write_text(exe.read_text().replace('case "$last"', 'if [ "$2" = thomas ]; then exit 0; fi\ncase "$last"'))
+        self.assertIn('PR gate off', prompt('thomas', None))
+        gate.write_text('pr\n')
+        self.assertIn('REVIEW GATE: pr', prompt('thomas', None))
+        self.brief.write_text('UX: n/a — CLI')
+        for role, key, scope in [('shaper', 'spec:A', 'spec'), ('pr-reviewer', 'review:A', 'ticket'), ('qa', 'qa:A', None)]:
+            text = prompt(role, key)
+            self.assertIn('OMP native only', text)
+            if scope:
+                self.assertIn('CLAUDE LENS: off at ' + scope, text)
+                self.assertIn('ARM: off', text)
+            else:
+                self.assertIn('$TMPDIR/astraler-gates', text)
+        self.git('-C', str(self.ws), 'switch', '-qc', 'builder/A')
+        self.brief.write_text('QA: verify — CLI')
+        self.assertIn('CLAUDE LENS: off at ticket', prompt('builder', 'ticket:A'))
+        self.orch.write_text(assignments + policy.replace('ticket | no | no', 'ticket | yes | yes'))
+        changed = prompt('builder', 'ticket:A')
+        self.assertNotIn('OMP native only', changed)
+        self.assertNotIn('CLAUDE LENS: off at ticket', changed)
+        self.assertFalse((self.base.parent / 'claude-argv').exists())
+
+    def test_full_omp_rejects_direct_external_review_commands(self):
+        self.orch.write_text(self.orch.read_text() + '## Cross-vendor arm\n| ticket | no | no |\n'
+                             '| spec | no | no |\n| integration | no | no |\n')
+        guard = self.base / 'scripts/hook-git-guard.py'
+        for command in ('claude --model opus', '/bin/codex review', 'git diff', 'echo claude'):
+            payload = dict(tool_name='Bash', runtime='omp', agent_type='shaper', cwd=str(self.ws),
+                           tool_input=dict(command=command))
+            result = subprocess.check_output([sys.executable, '-I', '-c',
+                "import runpy,sys; runpy.run_path(sys.argv[1])['main']()", guard], input=json.dumps(payload),
+                cwd=self.ws, env=self.env, text=True)
+            if command.startswith(('claude', '/bin/codex')):
+                self.assertEqual(json.loads(result)['hookSpecificOutput']['permissionDecision'], 'deny')
+            else:
+                self.assertEqual(result, '')
+
+    @unittest.skipUnless(shutil.which('node'), 'requires Node')
+    def test_policy_bootstrap_pins_one_postimage_and_one_base_push(self):
+        self.git('branch', '-M', 'master')
+        old = ('## Active assignments\n| thomas | omp | demo/model | high | |\n\n## Cross-vendor arm\n\n'
+               '| ticket | no | yes |\n| spec | no | yes |\n| integration | no | yes |\n\n'
+               '**Codex all `no`: prior decision.**\nClaude enabled.\n\n## Other\nKeep.\n')
+        new = old.replace('no | yes', 'no | no').replace('**Codex all `no`: prior decision.**\nClaude enabled.',
+                                                       '**Full OMP — owner decision.**\nKeep QA.')
+        self.orch.write_text(old)
+        path = '.agents/orchestrator.md'
+        def fixture_commit(subject):
+            self.git('add', path)
+            self.git('-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid',
+                     '-c', 'commit.gpgsign=false', 'commit', '-qm', subject)
+        fixture_commit('policy baseline')
+        head = self.git('rev-parse', 'HEAD')
+        self.git('update-ref', 'refs/remotes/origin/master', head)
+        self.orch.write_text(new)
+        def pin():
+            return head + ':' + self.git('hash-object', '--no-filters', path)
+        approved = pin()
+        skill = PAYLOAD / '.agents/skills/astragentic-update-install/SKILL.md'
+        cell = skill.read_text().split('## OMP Thomas: Full OMP policy', 1)[1].split('```js\n', 1)[1].split('```', 1)[0]
+        script = '''
+import {pathToFileURL} from 'node:url';
+const ext = await import(pathToFileURL(process.argv[1]));
+let call;
+ext.default({on(name, fn) { if (name === 'tool_call') call = fn; }});
+const ctx = {cwd:process.cwd(),agent:{kind:process.env.KIND}};
+const results = [];
+for (const event of JSON.parse(process.env.EVENTS)) results.push(Boolean((await call(event,ctx))?.block));
+console.log(JSON.stringify(results));
+'''
+        def blocked(*commands, token=approved, kind='main', role='thomas', **extra):
+            events = [dict(toolName='eval', input=dict(language='js', code=cmd)) if cmd.startswith('{')
+                      else dict(toolName='bash', input=dict(command=cmd)) for cmd in commands]
+            env = dict(self.env, ASTRA_FULL_OMP_POLICY=token, KIND=kind, EVENTS=json.dumps(events), **extra)
+            env.pop('ASTRA_DISPATCH', None)
+            return json.loads(subprocess.check_output(['node', '--input-type=module', '-e', script, '--',
+                SCRIPT.with_name('hook-omp.mjs'), '--agent-name', role], env=env, cwd=self.base, text=True))
+        push = 'git push origin master'
+        self.assertEqual(blocked(cell, 'git diff HEAD -- ' + path, 'git add ' + path, push,
+                                 cell + ';await sh("true")'), [False, False, True, True, True])
+        for opts in [dict(kind='sub'), dict(role='builder'), dict(token=''), dict(ASTRA_REX_WORKER='worker')]:
+            self.assertEqual(blocked(cell, **opts), [True])
+        self.orch.write_text(new.replace('Keep QA.', 'Drift.'))
+        self.assertEqual(blocked(cell), [True])
+        for changed in (new.replace('demo/model', 'other'), new.replace('omp |', 'claude |'),
+                        new.replace('spec | no | no', 'spec | yes | no'), new.replace('Keep.', 'Change.'),
+                        new.replace('Keep QA.', '| extra | no | no |')):
+            self.orch.write_text(changed)
+            self.assertEqual(blocked(cell, token=pin()), [True])
+        self.orch.write_text(new)
+        extra = self.base / 'other'
+        extra.touch()
+        self.assertEqual(blocked(cell), [True])
+        extra.unlink()
+        self.git('add', path)
+        self.assertEqual(blocked(cell), [True])
+        fixture_commit('chore(policy): use native OMP reviews')
+        self.assertEqual(blocked(cell, push, push + ' --force', 'git push origin main'), [True, False, True, True])
+        self.git('update-ref', 'refs/remotes/origin/master', 'HEAD')
+        self.assertEqual(blocked(push), [True])
 
     def test_thomas_exec_scopes_omp_to_one_dispatcher_and_checkout(self):
         self.orch.write_text(self.orch.read_text() + '| thomas | omp | demo/model | low | |\n')

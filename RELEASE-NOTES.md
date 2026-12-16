@@ -1,3 +1,23 @@
+# Astragentic 9.1.4
+
+**Orca OMP Builders and Full OMP reviews — shared harness, not native Codex.** Measurements and sources: `docs/audit/2026-12-16-914-field-incidents.md`.
+
+| change | số đo | nguồn |
+|---|---|---|
+| Nizzy: interactive OMP ticket Builders on Orca | 2 kinds under stubs; 1 live Agy dispatch with isolated selector and selective commit | #1 |
+| Inception: explicit Jira display-only verification, not an outage fallback | 2/2 tickets blocked before launch with the old plug | #2 |
+| Inception: full OMP keeps native review, integration fan-out and QA, without external fallback | 3 scopes × 2 disabled switches; 1 missing PR Reviewer mapping | #3 |
+| Inception: split source and site work without expanding Shaper access | 65 → 66 translation errors | #4 |
+| Adaptation checks shared supervisor state stays out of Git | 7 local session files across 2 workers | #5 |
+| Inception: pinned policy-only Thomas bootstrap before a file upgrade | 1 changed file, 3 lens switches; 9.1.3 refused the policy cell | #6 |
+
+Pending approved Full OMP diff on 9.1.3: **before staging**, use the published package's `astragentic-update-install` § OMP Thomas: Full OMP policy. The policy commit and authorized push are separate from applying the upgrade. No change to native Codex permissions.
+
+By hand: finish active lanes, review the plan and preserve settings. Exclude `/.astraler/state/lanes/rex/` locally and review any tracked files before `--adapted`. Restart Thomas after adaptation. For Orca OMP tickets only, reconcile pending requests, set `builder` and `builder-quick` to `omp` with owner-selected model and effort and clear Advisor. Existing tabs do not migrate.
+
+Inception: the owner-approved display-only plug must opt in per `dispatch-ticket` § Display-only Jira claims. Keep API failures blocking. Arrange separately authorized site integration and a green doc gate. For changed review policy follow § Owner changes review policy during a session: preserve work, retire idle workers under their original dispatcher, restart Thomas and launch fresh prompts. No external fallback or arm receipts for `no/no`.
+
+---
 # Astragentic 9.1.3
 
 **Role permissions and selective OMP upgrades.**

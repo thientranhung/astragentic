@@ -111,6 +111,53 @@ await d.commit("chore(harness): upgrade astragentic to ${version}");
     return code === expected;
 }
 
+// A release launcher can run against an older checkout before any upgrade writes.
+// The launch pin binds the reviewed prose too; the shape check is independent of the pin.
+function fullOmpPolicy(cwd, code, pin, push = false) {
+    const path = '.agents/orchestrator.md';
+    const expected = `{
+const d = await commit.draft();
+await d.only(".agents/orchestrator.md");
+await d.take(".agents/orchestrator.md", {grep:"."});
+await d.commit("chore(policy): use native OMP reviews");
+}`;
+    if ((!push && code !== expected) || process.env.ASTRA_REX_WORKER || process.env.ASTRA_DISPATCH ||
+        process.env.GIT_INDEX_FILE || process.env.GIT_DIR || process.env.GIT_WORK_TREE) return false;
+    const git = (...args) => execFileSync('git', args, {cwd, encoding:'utf8', timeout:10000});
+    const branch = git('branch', '--show-current').trim();
+    const file = resolve(cwd, path);
+    if (!['main', 'master'].includes(branch) || git('rev-parse', '--absolute-git-dir').trimEnd() !== resolve(cwd, '.git') ||
+        git('status', '--porcelain=v1', '-z', '-uall', '--ignore-submodules=none') !== (push ? '' : ` M ${path}\0`) ||
+        realpathSync(file) !== file || !lstatSync(file).isFile() ||
+        lstatSync(resolve(cwd, '.astraler/state/apply-incomplete'), {throwIfNoEntry:false})) return false;
+    const base = git('rev-parse', push ? 'HEAD^' : 'HEAD').trim();
+    const blob = git('hash-object', '--no-filters', path).trim();
+    if (pin !== `${base}:${blob}` || git('rev-parse', `refs/remotes/origin/${branch}`).trim() !== base ||
+        git('hash-object', path).trim() !== blob || git('diff', '--summary', base)) return false;
+    if (push && (code !== `git push origin ${branch}` || git('log', '-1', '--format=%P').trim() !== base ||
+        git('diff', '--name-only', base, 'HEAD') !== path + '\n' || git('rev-parse', `HEAD:${path}`).trim() !== blob ||
+        git('log', '-1', '--format=%s').trim() !== 'chore(policy): use native OMP reviews')) return false;
+    const before = git('show', `${base}:${path}`);
+    const after = readFileSync(file, 'utf8');
+    const section = /^## Cross-vendor arm\n[\s\S]*?(?=^## |(?![\s\S]))/gm;
+    const [old, duplicate] = before.match(section) || [];
+    if (!old || duplicate) return false;
+    let updated = old;
+    for (const scope of ['ticket', 'spec', 'integration']) {
+        const line = new RegExp(`^\\| ${scope} \\| no \\| (yes|no) \\|$`, 'gm');
+        const rows = old.match(line);
+        if (rows?.length !== 1 || rows[0] !== `| ${scope} | no | yes |`) return false;
+        updated = updated.replace(line, `| ${scope} | no | no |`);
+    }
+    // Only the final owner-decision paragraph may change alongside the three cells.
+    const note = /\n\n\*\*Full OMP [^\n|]+(?:\n[^\s#|][^\n|]*)*\n\n$/;
+    const replacement = after.match(section)?.[0].match(note)?.[0];
+    if (!replacement) return false;
+    const start = updated.trimEnd().lastIndexOf('\n\n');
+    if (start < 0 || !updated.slice(start).startsWith('\n\n**Codex all ') || updated.slice(start).includes('|')) return false;
+    return after === before.replace(old, () => updated.slice(0, start) + replacement);
+}
+
 // Resolve existing ancestors too: a symlink in docs/ must not redirect a write.
 function destination(path) {
     try {
@@ -222,17 +269,31 @@ export default function (pi) {
     }
 
     pi.on('tool_call', async ({ toolName, input }, ctx) => {
+        const pin = process.env.ASTRA_FULL_OMP_POLICY;
+        if (pin) {
+            const stop = {block:true, reason:'Policy-only session: verify the pinned diff, selective commit and named base push only.'};
+            if (role !== 'thomas' || ctx.agent?.kind !== 'main') return stop;
+            if (toolName === 'bash') {
+                const command = input.command?.trim();
+                if (/^git push origin (main|master)$/.test(command)) {
+                    try {
+                        if (!fullOmpPolicy(realpathSync(ctx.cwd), command, pin, true)) return stop;
+                    } catch { return stop; }
+                } else if (!/^git (status(?: --porcelain=v1 -uall)?|diff (?:HEAD|--cached) -- \.agents\/orchestrator\.md|rev-parse (?:HEAD\^?|HEAD:\.agents\/orchestrator\.md|origin\/(?:main|master))|hash-object --no-filters \.agents\/orchestrator\.md|show --stat HEAD|fetch origin|ls-remote origin refs\/heads\/(?:main|master))$/.test(command)) return stop;
+            } else if (!['read', 'grep', 'glob', 'eval'].includes(toolName)) return stop;
+        }
         // OMP's eval sh() runs outside the bash tool, without a nested tool_call.
         if (toolName === 'eval') {
-            let allowed = ctx.agent?.kind === 'main' && selectiveCommit(input) &&
+            let allowed = !pin && ctx.agent?.kind === 'main' && selectiveCommit(input) &&
                 (['builder', 'quick-builder', 'dev', 'shaper'].includes(role) ||
                  (role === 'thomas' && evidenceCommit(realpathSync(ctx.cwd))));
             if (role === 'thomas' && ctx.agent?.kind === 'main' && input.language === 'js' &&
                 input.code?.trim().startsWith('{\nconst d = await commit.draft();')) {
                 try {
-                    allowed = upgradeCommit(realpathSync(ctx.cwd), input.code.trim());
+                    allowed = pin ? fullOmpPolicy(realpathSync(ctx.cwd), input.code.trim(), pin)
+                                  : upgradeCommit(realpathSync(ctx.cwd), input.code.trim());
                 } catch (error) {
-                    return { block: true, reason: `Cannot verify harness upgrade: ${error.message}` };
+                    return { block: true, reason: `Cannot verify Thomas commit: ${error.message}` };
                 }
             }
             if (!allowed) return { block: true, reason: 'Use guarded bash. Only the main role may use its documented selective commit in its own checkout.' };

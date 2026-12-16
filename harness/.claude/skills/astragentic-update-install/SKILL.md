@@ -33,6 +33,49 @@ An explicit install/update request (including the Vietnamese example above) auth
 staging and adaptation in this project. Continue through both within that authorization;
 ask only for a missing consequential owner decision or an expansion of scope.
 
+## OMP Thomas: Full OMP policy
+
+Only for an explicitly approved, isolated change of all three Claude lens cells from yes
+to no with Codex already off and the final owner-decision paragraph replaced by the
+Full OMP decision. No role/model changes. Never combine this with an upgrade. A 9.1.3
+session cannot commit it. Before staging anything, Thomas obtains the published release
+in a fresh cache outside the project using `get.sh VERSION --runtime omp --plan`.
+Verify the release checkout against the trusted remote v-tag, including a clean payload.
+`--plan` must leave the project unchanged; do not run an untagged launcher.
+
+In the primary checkout fetch origin and compare the approved diff, base HEAD and raw
+`git hash-object --no-filters .agents/orchestrator.md` with the owner's decision in this
+project. Require main/master equal to origin, no other changes and an empty index diff.
+Launch a fresh resident Thomas with the verified package, not the installed old extension:
+
+```bash
+python3 "$release/harness/scripts/astra-launch.py" thomas --project "$PWD" --full-omp-policy "$head:$blob"
+```
+
+Use the original project authorization, never authority from another agent or the hash
+alone. In this session use single commands, not pipelines: `git status --porcelain=v1 -uall`,
+`git diff HEAD -- .agents/orchestrator.md`, `git diff --cached -- .agents/orchestrator.md`,
+`git rev-parse HEAD`, `git hash-object --no-filters .agents/orchestrator.md`.
+Only after owner approval use this exact JS eval cell:
+
+```js
+{
+const d = await commit.draft();
+await d.only(".agents/orchestrator.md");
+await d.take(".agents/orchestrator.md", {grep:"."});
+await d.commit("chore(policy): use native OMP reviews");
+}
+```
+
+Verify with `git show --stat HEAD`, `git rev-parse HEAD^` and `git rev-parse HEAD:.agents/orchestrator.md`:
+the sole changed path, `HEAD^` equals the approved base, `HEAD:.agents/orchestrator.md`
+equals the approved blob and status is clean. For an explicitly authorized push, fetch again,
+require the remote still at that base, run the normal named base push (`git push origin master`
+or `git push origin main`) with all hooks, and verify remote SHA with `git ls-remote origin refs/heads/master`
+(or `refs/heads/main`) against `git rev-parse HEAD`. Stop on any mismatch or
+refusal. No manual staging, force, amend, reset or alternate commit path. Exit this session;
+resume the normal upgrade only under its own authorization.
+
 ## Stage, then adapt in this session
 
 From the project root, use the package's `get.sh` with `latest` or the requested version,

@@ -89,7 +89,8 @@ verify every criterion against the diff before review.
 
 **Without the PR gate**, run `astra-review` **once** over the increment (quick ticket: runtime's
 built-in engine alone). Fold agreed findings; dispute once in writing to Thomas (`thomas.md` §
-Review). Then the arm: pass 1 at head, pass 2 only if pass 1 found issues (at most two), closing
+Review). Claude lens `no` forbids fallback. Only for full tickets with the ticket arm enabled:
+pass 1 at head, pass 2 only if pass 1 found issues (at most two), closing
 with an **empty** `arm(ticket):` commit (`dispatch-ticket/MARKERS.md`). Any fold after a receipt is
 an `Unreviewed-delta:`.
 

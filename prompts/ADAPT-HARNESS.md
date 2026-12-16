@@ -357,6 +357,12 @@ Integrate the smallest coherent result.
 4. This run installs the operating harness. Product behaviour stays as it is, and pushing,
    merging or changing external services waits for the owner to ask.
 
+Keep `/.astraler/state/lanes/rex/` out of Git for both Rex and Orca supervisor sessions.
+Check `git ls-files -- .astraler/state/lanes/rex` is empty and `git check-ignore -q -- .astraler/state/lanes/rex/` succeeds.
+If missing, propose this exact directory in `git rev-parse --git-path info/exclude` or the
+project ignore rules; do not hide the whole state tree. Escalate tracked briefs or records
+for owner review, never silently remove them. Rerun `--adapted` before dispatch.
+
 **The installation has to be COMMITTED before any Builder can be dispatched**, and this is
 the one commit to raise with the owner rather than leave for later. A git worktree contains
 only tracked content, so an uncommitted payload is invisible inside every Builder worktree —

@@ -67,6 +67,7 @@ steps. A download or successful file copy alone is not completed adaptation.
    missing evidence, including a required Claude-only check, remains blocking for
    the operation it guards. Do not launch Claude, forge dispatch, skill, review
    or merge receipts, or treat a Rex answer as a gate pass.
+   Verify `/.astraler/state/lanes/rex/` is ignored and untracked per ADAPT-HARNESS before dispatch.
 4. `applied-version` is the shared **file** baseline, not adaptation proof. Keep
    that baseline after a clean copy. Record actual decisions and checks in
    `.astraler/state/ADAPTATION-REPORT.md` per §7. Mark unresolved checks `PENDING`;

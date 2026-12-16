@@ -33,6 +33,9 @@ session, QA after the Approve when owed.
    window** (never fork this conversation). **You own coding-standards enforcement**, not the
    Builder (mechanical rules belong in linters/CI; judgement calls live in `CODING_STANDARDS.md` or
    the project's stack playbooks):
+   - **OMP**: follow `astra-review` with fresh native read-only tasks. Full: correctness,
+     intent and standards. Quick: correctness only. Ticket `no/no` means no external CLI,
+     fallback or arm receipt. Still publish the verdict and reviewed SHA.
    - **Claude**: run `astra-review` (which uses built-in `code-review` as its correctness lens).
    - **Codex**: run `codex review --base origin/<base>`, plus an intent and standards check
      against the ticket, cited spec FRs, and `.agents/memory/RULES.md`.

@@ -22,12 +22,12 @@ and one session is one agent.
 |---|---|---|
 | Align | `astra-grill-with-docs` | the question frontier is empty and every answer carries a source |
 | Spec | `astra-to-spec` | the spec states what is being built and how it will be known to work |
-| Arm | `codex-arm` (`arm: spec`); row `spec` `no` or NOT RUN: `astra-adversarial-lens` (Opus) instead, advisory | you fired the arm over the finalized spec, its findings are folded and the spec is committed |
+| Spec review | Follow both `spec` switches below; retain the handback even when both are off | committed spec, enabled findings folded, Thomas releases you |
 | Test design | `test-design` | `docs/qa/plan-<slug>.md` names every P0 journey, endpoint and job with a case |
 | Tickets | `astra-to-tickets` | every ticket is independently buildable (a UI ticket with Glance / States / Criteria) and its edges are set |
 
 They run in that order; each output is the next input. Align, Spec and Tickets arrive as
-Thomas's lines; `codex-arm` and `test-design` you call by name.
+Thomas's lines; call `test-design` after Thomas releases the spec.
 
 **If a skill invocation fails, the failure IS the finding.** Report the exact error to Thomas
 and stop. The band's align · spec · tickets chips (`dispatch-ticket-claude`) show which
@@ -35,24 +35,21 @@ phases were invoked.
 
 ## STOP after Spec
 
-`arm: spec` fires between Spec and Tickets, and **you fire it**, over the spec as committed.
+Publish at `needs-triage`, never `ready-for-agent`. Read both `spec` columns before test design:
 
-**The spec publishes at `needs-triage`, not at `ready-for-agent`** (`astra-to-spec` § Publish):
-`ready-for-agent` is the label Thomas's frontier query treats as claimable, so an unreviewed
-spec's tickets would sit on the frontier before the arm has run. Thomas promotes it after he
-classifies the findings.
+- Codex `yes`: fire `codex-arm` over the committed spec. Only the owner may accept NOT RUN.
+- Codex `no`: report `Arm: off (orchestrator)`, no call or receipt. Off is not NOT RUN.
+- Only if the arm is off or NOT RUN **and** Claude lens is enabled, request the advisory
+  `astra-adversarial-lens` on its configured model. Stop if unavailable. Claude lens `no`
+  forbids that call, including fallback. Report `Claude lens: off (orchestrator)` without a receipt.
 
-**Fire the arm, hand Thomas the spec and its findings, and wait.** He classifies; you fold in
-this same session, context intact. The arm reads the spec before `test-design` runs, so the plan is built on the reviewed spec.
+With `no/no`, use native review only: check the committed spec against the PRD, criteria and
+open questions. Never invoke external reviewers. **Hand back and wait for Thomas** even then.
+Thomas classifies findings; repair blocking issues in the spec, recommit and repeat the enabled
+checks on the whole revision. Only the owner may accept an unresolved blocking finding.
+Keep this session for test design and tickets unless a policy change requires a fresh launch.
 
-**A blocking finding is repaired in the SPEC, here, before any ticket is cut.** You repair and
-re-commit, and the second pass runs over the whole revised spec before Thomas releases you.
-Only the **owner** may accept cutting tickets on a blocking finding, recorded in the handback.
-
-The pause exists so the arm has a moment to fire: the spec exists and the tickets do not. It
-is a handback, not a session boundary.
-
-## Test design: the plan is written before the tickets
+## Test design: the plan is written before the tickets do
 
 `test-design` reads the committed spec and writes `docs/qa/plan-<slug>.md`: every journey,
 endpoint and job, a risk rank P0 to P3, and the cases each ticket must carry. **QA runs from that
@@ -92,7 +89,7 @@ not reclassify: a ticket with no label comes back to you.
 
 **Twice, not once.**
 
-1. **At Spec** — hand back the spec path, the arm's findings, and every question that stayed open
+1. **At Spec** — hand back the path, SHA, review findings, disabled scopes and every question that stayed open
    with the reason it did, and stop for Thomas to classify.
 2. **At Tickets**, once Thomas releases you — hand back the ticket IDs, the blocking graph, the
    plan path, and **how each spec-stage finding was resolved in the tickets**, so a finding cannot

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run isolated Rex workers. A completed turn is never a gate receipt."""
+"""Run isolated Rex workers or interactive Orca OMP Builders. A turn is not a gate receipt."""
 import argparse
 from contextlib import ExitStack
 import fcntl
@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import runpy
+import shlex
 import signal
 import socket
 import subprocess
@@ -123,15 +124,71 @@ def current(folder):
 def launch(base, ws, row):
     build = runpy.run_path(str(SCRIPT.with_name('astra-launch.py')))['build_launch_plan']
     plan = build(row['role'], base, workspace=ws, kind=row['kind'], dispatch=row['key'])
+    if row.get('host') == 'orca' and plan['runtime'] != 'omp':
+        raise ValueError('Orca Builder requires an explicit omp assignment; no runtime fallback')
     if plan['runtime'] not in ('omp', 'claude'):
         raise ValueError('Rex requires an explicit omp or claude assignment')
     return plan
 
 
+def builder_claim(base, row, evidence):
+    tracker = base / 'scripts/tracker.sh'
+    plug = base / '.astraler/project/tracker-state.sh'
+    configured = plug.exists() or plug.with_name('tracker').exists()
+    if not tracker.is_file():
+        if configured or evidence:
+            raise ValueError('missing tracker reader')
+        return
+    ticket = row['key'].split(':', 1)[1]
+    probe = subprocess.run(['bash', tracker, 'state', ticket], cwd=base, text=True,
+                           stdout=subprocess.PIPE, timeout=30, env=dict(os.environ, ASTRA_CLAIM_PROBE='1'))
+    if probe.returncode == 3 and not configured and not evidence:
+        return
+    state = probe.stdout.strip().split()
+    if probe.returncode or len(state) != 2 or len(probe.stdout.strip().splitlines()) != 1:
+        raise ValueError('tracker cannot confirm an open claimed ticket')
+    status, who = state
+    if state != ['display-only', '-']:
+        if (evidence or status.lower() in ('closed', 'done', 'completed', 'unclaimed', 'unreachable', 'display-only')
+                or who.lower() in ('-', 'null', 'none', 'unassigned')):
+            raise ValueError('tracker cannot confirm an open claimed ticket')
+        return
+    # Only an explicit project response can request manual verification. A network
+    # failure, a missing plug or an uncommitted local edit must never select it.
+    if (not os.access(plug, os.X_OK) or plug.is_symlink() or
+            subprocess.check_output(['git', 'show', 'HEAD:' + str(plug.relative_to(base))], cwd=base) != plug.read_bytes()):
+        raise ValueError('display-only requires a committed tracker-state.sh')
+    if not evidence:
+        raise ValueError('display-only requires fresh Jira MCP readback via --claim-readback')
+    data = json.loads(evidence.read_text())
+    expected = dict(source='jira-mcp', ticket=ticket, branch=row['branch'], head=row['base_head'],
+                    dispatcher=row['dispatcher'], statusCategory='indeterminate', resolution=None)
+    if not isinstance(data, dict) or any(k not in data or data[k] != v for k, v in expected.items()):
+        raise ValueError('readback must match this in-progress ticket, branch, HEAD and dispatcher')
+    for key in ('assignee', 'expectedAssignee', 'claimId', 'readbackId'):
+        value = data.get(key)
+        if not isinstance(value, str) or not re.fullmatch(r'[\w:][\w.:@-]{0,199}', value) or value.lower() in ('null', 'none', 'unassigned'):
+            raise ValueError('missing Jira claim identity or readback ID')
+    if data['claimId'] == data['readbackId']:
+        raise ValueError('separate claim write and readback required')
+    if data['assignee'] != data['expectedAssignee']:
+        raise ValueError('Jira assignee differs from the claimed account')
+    checked = data.get('checkedAt')
+    if type(checked) is not int or not 0 <= time.time() - checked <= 300:
+        raise ValueError('need a fresh Jira MCP readback (last 300 seconds)')
+    row['manual_claim'] = dict(expected, checkedAt=checked, assignee=data['assignee'],
+                               claimId=data['claimId'], readbackId=data['readbackId'])
+
+
 def dispatch(base, lanes, args):
-    parent = os.environ.get('REX_BLOCK')
-    if not parent or os.environ.get('ASTRA_REX_WORKER'):
-        raise ValueError('dispatch from a resident Rex block')
+    parent = os.getenv('ORCA_PANE_KEY' if args.orca else 'REX_BLOCK')
+    if (not parent or os.getenv('ASTRA_REX_WORKER') or (not args.orca and os.getenv('HERDR_ENV') == '1')
+            or (os.getenv('REX_BLOCK') and os.getenv('ORCA_PANE_KEY'))):
+        raise ValueError('dispatch from a single resident host: Rex block or Orca pane with --orca')
+    if args.orca and (args.role != 'builder' or args.headless):
+        raise ValueError('--orca supports interactive ticket Builders only')
+    if args.orca and not args.kind:
+        raise ValueError('--orca requires --kind full or --kind quick from the tracker')
     if not re.fullmatch(PREFIX[args.role] + r':[A-Za-z0-9][A-Za-z0-9_.-]*', args.key):
         raise ValueError('expected ' + PREFIX[args.role] + ':<id>')
     ws = args.workspace.resolve(strict=True)
@@ -162,31 +219,33 @@ def dispatch(base, lanes, args):
     if overlay.exists():
         brief += '\n\n' + overlay.read_text()
     qa_required = validate(base, brief, args.role)
-    tracker = base / 'scripts/tracker.sh'
-    if args.role == 'builder' and tracker.is_file():
-        probe = subprocess.run(['bash', tracker, 'state', args.key.split(':', 1)[1]],
-                               cwd=base, text=True, stdout=subprocess.PIPE, timeout=30)
-        if probe.returncode != 3:
-            state = probe.stdout.lower().split()
-            if probe.returncode or len(state) < 2 or state[0] in ('closed', 'done', 'unclaimed', 'unreachable') or state[1] == '-':
-                raise ValueError('tracker cannot confirm an open claimed ticket')
+    if args.claim_readback and args.role != 'builder':
+        raise ValueError('--claim-readback is for ticket Builders only')
     row = dict(id=uuid.uuid4().hex, role=args.role, key=args.key, kind=args.kind,
+               host='orca' if args.orca else 'rex',
                workspace=str(ws), branch=branch, base_head=git(ws, 'rev-parse', 'HEAD'),
                dispatcher=parent, state='starting', qa_required=qa_required, dispatched_at=time.time())
+    if args.role == 'builder':
+        builder_claim(base, row, args.claim_readback)
     plan = launch(base, ws, row)
     interactive = plan['runtime'] == 'omp' and not args.headless
     row.update(runtime=plan['runtime'], model=plan['model'], effort=plan['effort'],
                interactive=interactive, turn=0)
     # Rex starts a separate process. Bind opt-in to this dispatch, not a host,
     # project setting, previous record or the worker's inherited environment.
-    if (plan['runtime'] == 'omp' and
+    if (not args.orca and plan['runtime'] == 'omp' and
             os.getenv('ASTRA_OMP_YOLO_SCOPE') == json.dumps([parent, str(base)])):
         row['omp_yolo'] = True
     lanes.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (lanes / '.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        live = [r for p in lanes.glob('*/record.json')
-                if (r := current(p.parent))['state'] in ACTIVE or r.get('open')]
+        live = []
+        for path in lanes.glob('*/record.json'):
+            previous = current(path.parent)
+            if 'manual_claim' in row and previous.get('manual_claim', {}).get('readbackId') == row['manual_claim']['readbackId']:
+                raise ValueError('Jira readback already used; read the claim again')
+            if previous['state'] in ACTIVE or previous.get('open'):
+                live.append(previous)
         for r in live:
             if r['key'] == args.key or r['workspace'] == str(ws):
                 raise ValueError('active dispatch: ' + r['id'])
@@ -200,17 +259,27 @@ def dispatch(base, lanes, args):
         (folder / 'brief.md').write_text(brief)
         save(folder, row)
         try:
-            command = ['window', 'new', '-s', parent] if interactive else ['run', '-s', parent, '--label']
-            raw = subprocess.check_output(['rex', *command, args.key,
-                '--focus=false', '--json', '-c', ws, '--', sys.executable, SCRIPT,
-                '_worker', row['id'], str(base)], text=True)
-            block = json.loads(raw)['block_ids'][0]
+            worker_cmd = [sys.executable, str(SCRIPT), '_worker', row['id'], str(base)]
+            if args.orca:
+                command = 'cd ' + shlex.quote(str(ws)) + ' && exec ' + shlex.join(worker_cmd)
+                raw = subprocess.check_output([os.getenv('ORCA_CLI_COMMAND') or 'orca', 'terminal', 'create',
+                    '--worktree', 'path:' + str(base), '--title', args.key, '--json', '--command', command], text=True)
+                terminal = json.loads(raw)['result']['terminal']
+                block = terminal['paneKey']
+                row['terminal'] = terminal['handle']
+                if terminal.get('surface') != 'visible' or not row['terminal'] or row['terminal'] == os.getenv('ORCA_TERMINAL_HANDLE'):
+                    raise ValueError('expected a new visible Orca terminal')
+            else:
+                command = ['window', 'new', '-s', parent] if interactive else ['run', '-s', parent, '--label']
+                raw = subprocess.check_output(['rex', *command, args.key,
+                    '--focus=false', '--json', '-c', ws, '--', *worker_cmd], text=True)
+                block = json.loads(raw)['block_ids'][0]
             if not block or block == parent:
                 raise ValueError('invalid worker block')
             save(folder, row, block=block)
         except (OSError, ValueError, KeyError, IndexError, subprocess.CalledProcessError) as exc:
             save(folder, row, state='failed', error=str(exc))
-            raise ValueError(f"Rex launch failed: {row['id']}: {exc}") from exc
+            raise ValueError(f"{row['host']} launch failed: {row['id']}: {exc}") from exc
     return row
 
 
@@ -226,11 +295,17 @@ def valid_handback(base, ws, row, head):
     return bool(branch) or head == row['base_head']
 
 
+def host_identity(row):
+    if row.get('host') == 'orca':
+        return os.getenv('ORCA_PANE_KEY')
+    return os.getenv('REX_BLOCK')
+
+
 def turn_event(base, folder, event):
     with (folder.parent / '.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         row = load(folder)
-        if (not row.get('open') or row['block'] != os.environ.get('REX_BLOCK')
+        if (not row.get('open') or row['block'] != host_identity(row)
                 or row['id'] != os.environ.get('ASTRA_REX_WORKER') or str(Path.cwd()) != row['workspace']):
             raise ValueError('foreign or retired worker')
         if event == 'start':
@@ -261,7 +336,7 @@ def interactive_worker(base, folder, argv, env):
     code = None
     try:
         if not sys.stdin.isatty() or not sys.stdout.isatty():
-            raise ValueError('interactive OMP requires a Rex terminal')
+            raise ValueError('interactive OMP requires a terminal')
         # Keep the PTY connected. OMP remains available after the first answer.
         # A closed terminal sends HUP to its foreground process group. Keep the
         # supervisor alive to reap OMP and remove its temporary journal.
@@ -285,8 +360,8 @@ def worker(base, folder, resources):
     with (folder.parent / '.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         row = load(folder)
-        if row['state'] != 'starting' or not row.get('block') or row['block'] != os.getenv('REX_BLOCK'):
-            raise ValueError('foreign or already claimed Rex block')
+        if row['state'] != 'starting' or not row.get('block') or row['block'] != host_identity(row):
+            raise ValueError('foreign or already claimed worker pane')
         if row.get('interactive'):
             lease = resources.enter_context((folder / 'terminal.lock').open('a'))
             fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -324,6 +399,9 @@ def worker(base, folder, resources):
                    ASTRA_REX_BRANCH=row['branch'], ASTRA_REX_BASE=git(base, 'branch', '--show-current'))
         env.pop('ASTRA_OMP_YOLO_SCOPE', None)
         env.pop('ASTRA_REX_EVENTS', None)
+        if row.get('host') == 'orca':
+            # Orca injects a per-pane Claude profile; OMP otherwise prompts to migrate it.
+            env.pop('CLAUDE_CONFIG_DIR', None)
         if row.get('interactive'):
             return interactive_worker(base, folder, argv, env)
         result = subprocess.run(argv, env=env, text=True, stdout=subprocess.PIPE, stdin=subprocess.DEVNULL)
@@ -355,7 +433,9 @@ def main():
     start.add_argument('key')
     start.add_argument('--workspace', type=Path, required=True)
     start.add_argument('--brief', type=Path, required=True)
+    start.add_argument('--claim-readback', type=Path, help='Private manual Jira MCP readback JSON for a display-only plug')
     start.add_argument('--kind', choices=('quick', 'full'))
+    start.add_argument('--orca', action='store_true', help='Open an interactive OMP ticket Builder in Orca')
     start.add_argument('--headless', action='store_true', help='Run OMP in one-shot print mode')
     event = commands.add_parser('_event')
     event.add_argument('id')
@@ -386,7 +466,7 @@ def main():
             with ExitStack() as resources:
                 return worker(base, folder, resources)
         row = load(folder)
-        if row['dispatcher'] != os.getenv('REX_BLOCK'):
+        if row['dispatcher'] != host_identity(row):
             raise ValueError('not this dispatcher')
         if args.command == 'close':
             with (lanes / '.lock').open('a') as lock:

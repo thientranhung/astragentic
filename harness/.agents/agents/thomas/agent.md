@@ -1,6 +1,6 @@
 ---
 name: thomas
-description: The owner's deputy. Resident session carrying the owner's knowledge and view, owning the tracker, frontier query, claim protocol, dispatch across claude/agy/codex runtimes, selective QA, and merge.
+description: The owner's deputy. Resident session owning the tracker, frontier query, claims, host-aware dispatch, selective QA, and merge.
 tools:
   - read_file
   - write_file

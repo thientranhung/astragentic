@@ -122,6 +122,33 @@ class OmpUpgradeTests(unittest.TestCase):
         self.assertEqual(report.read_text(), 'Previous adaptation\n')
         self.assertFalse(self.called.exists())
 
+    def test_omp_no_external_check_for_integration_and_legacy_slice(self):
+        orch = self.project / '.agents/orchestrator.md'
+        orch.parent.mkdir()
+        for row in ('integration', 'slice', 'slice | yes | yes |\n| integration'):
+            orch.write_text('## Cross-vendor arm\n| ticket | no | no |\n| spec | no | no |\n'
+                            f'| {row} | no | no |\n')
+            result = self.run_cmd('bash', ROOT / 'check-requirements.sh', '.', '--runtime', 'omp', '--adapted', expected=1)
+            self.assertIn('codex CLI: not required', result)
+            self.assertFalse(self.called.exists())
+
+    def test_adaptation_requires_excluded_untracked_lane_state(self):
+        lane = self.project / '.astraler/state/lanes/rex'
+        lane.mkdir(parents=True)
+        check = ['bash', ROOT / 'check-requirements.sh', '.', '--runtime', 'omp', '--adapted']
+        # This empty project also lacks the required hooks; isolate the lane diagnostic.
+        self.assertIn('Rex lane state not excluded', self.run_cmd(*check, expected=1))
+        with (self.project / '.git/info/exclude').open('a') as rules:
+            rules.write('\n/.astraler/state/lanes/rex/\n')
+        for name in ('.lock', 'id/record.json', 'id/terminal.lock', 'id/brief.md'):
+            path = lane / name
+            path.parent.mkdir(exist_ok=True)
+            path.touch()
+        self.assertEqual(self.run_cmd('git', 'status', '--porcelain'), '')
+        self.assertIn('Rex lane state excluded', self.run_cmd(*check, expected=1))
+        self.run_cmd('git', 'add', '-f', path)
+        self.assertIn('Rex lane state tracked', self.run_cmd(*check, expected=1))
+
     def test_omp_prerequisites_leave_shared_gates_intact(self):
         for name, body in [('rex', 'exit 0'), ('omp', 'echo omp/fixture')]:
             path = self.called.parent / name

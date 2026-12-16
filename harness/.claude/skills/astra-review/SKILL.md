@@ -18,7 +18,12 @@ directories) plus the smell baseline below. Skip anything a linter already enfor
 gate, also check the PR body's `## Evidence` and `## Merge Danger` (flag understated one-way doors
 or blast radius).
 
-## 2. Three lenses (four with the arm off), launched together before any result is read
+## 2. Launch native lenses together before reading results
+
+On OMP use fresh read-only native `task` contexts for correctness, intent and standards
+(quick: correctness alone). These replace Claude-specific Skill/Agent calls for the native
+axes. With ticket `no/no`, omit the external adversarial lens and arm entirely; do not
+count disabled checks as failed or missing. Keep triage and the PR verdict when owed.
 
 - **Correctness**: `Skill(skill: "code-review")`, the built-in, on the staged diff. It hunts
   bugs without the intent, which is the point: what is missing, not only what is wrong. Call

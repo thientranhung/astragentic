@@ -29,6 +29,9 @@ pushing. This is self-review, not the independent PR Reviewer’s verdict.
 
 **Full ticket without the PR gate:** follow `builder.md` § Review instead. Never substitute a
 self-review for a required lens, cross-vendor arm or receipt.
+With ticket `no/no`, use OMP native review only. Keep correctness, intent and standards
+on full tickets, correctness on quick tickets, and the independent PR verdict when owed.
+Do not launch an external CLI, request a fallback lens or create an arm marker.
 
 ## Handback
 

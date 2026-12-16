@@ -6,6 +6,9 @@ refuses the other host's commands; this file is the Orca form of each step `SKIL
 `WATCHING.md` and `CLEANUP.md` write for Herdr. Everything host-neutral (worktree, branch, brief,
 record, handback, tracker, merge) is unchanged and not restated here.
 
+For an `omp` ticket Builder use `SKILL.md` § Orca OMP Builders instead of the manual
+terminal steps below. The supervisor owns launch, brief delivery and retirement.
+
 ## The check
 
 ```sh

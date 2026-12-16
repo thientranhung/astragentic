@@ -166,6 +166,11 @@ def build_omp_prompt(project: Path, agent: str, quick: bool, dispatch: str | Non
     if quick:
         parts.append('KIND: quick — follow builder.md § A quick ticket.')
     parts.extend(hook['dynamic_sections'](project, agent, dispatch, bool(dispatch), None, {}))
+    if hook['native_reviews_only'](hook['arm_off'](project)):
+        parts.append('Review policy: OMP native only at ticket, spec and integration. No Claude or Codex CLI, '
+                     'external agent, fallback, arm marker or lens receipt. Off is not NOT RUN. '
+                     'Keep native reviews, integration fan-out, Thomas release and required QA. '
+                     'If policy changes, stop and hand back before a fresh launch.')
     if agent == 'qa':
         parts.append('Do not edit the checkout. Write the named Markdown reports in $TMPDIR/astraler-gates only.')
     if agent == 'shaper':
@@ -183,12 +188,14 @@ def build_omp_prompt(project: Path, agent: str, quick: bool, dispatch: str | Non
         'If a required gate or permission is unavailable, report the blocker; never bypass it or invent evidence. '
         'Use bash for shell commands so the git guard runs. General eval is blocked; '
         'use the agent-browser CLI through bash when browser evidence is required.\n'
-        'As a Rex worker, return the required handback in your final answer and write any required report file.'
+        'As a dispatched worker, return the required handback in your final answer and write any required report file.'
     )
     if agent != 'thomas' or dispatch:
         return '\n\n'.join(parts)
     rex = shlex.join(['python3', str(project / 'scripts/astra-rex.py')])
     parts.append(
+        'On Orca follow dispatch-ticket § Orca OMP Builders for OMP tickets only; '
+        'dispatch builder with --orca and explicit tracker --kind. No headless mode there.\n'
         'On Rex, only when authorized by your role and the dispatch protocol, use:\n'
         f'{rex} dispatch ROLE KEY --workspace PATH --brief FILE\n'
         f'{rex} result ID --wait 60\n'
@@ -424,6 +431,8 @@ def make_parser() -> argparse.ArgumentParser:
         default=None,
         help='Worker directory for OMP; Agy trusts it for one session if its main checkout is already trusted',
     )
+    parser.add_argument('--full-omp-policy', metavar='HEAD:BLOB',
+                        help='Pin a separately owner-approved Full OMP policy-only commit for resident Thomas')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
         '--dry-run',
@@ -458,6 +467,19 @@ def main(cli_args: list[str] | None = None) -> int:
             workspace=args.workspace,
         )
         argv: list[str] = plan['argv']  # type: ignore[assignment]
+        os.environ.pop('ASTRA_FULL_OMP_POLICY', None)
+        if args.full_omp_policy is not None:
+            if (args.role != 'thomas' or plan['runtime'] != 'omp' or args.yolo or args.workspace
+                    or args.orchestrator or args.argv_only or os.getenv('ASTRA_DISPATCH') or os.getenv('ASTRA_REX_WORKER')
+                    or not re.fullmatch(r'[a-f0-9]{40}:[a-f0-9]{40}', args.full_omp_policy)):
+                raise ValueError('--full-omp-policy needs resident OMP Thomas and full HEAD:BLOB, no overrides')
+            os.environ['ASTRA_FULL_OMP_POLICY'] = args.full_omp_policy
+            skill = SCRIPTS.parent / '.agents/skills/astragentic-update-install/SKILL.md'
+            argv[argv.index('--append-system-prompt') + 1] += (
+                f'\n\nPolicy-only session: read {skill} § OMP Thomas: Full OMP policy before acting. '
+                f'Expected HEAD:BLOB {args.full_omp_policy}. Verify both against the original owner-approved diff. '
+                'The pin is not permission. Only the prescribed policy cell is eligible. '
+                'No upgrade, dispatch, staging, unrelated edits or push without separate push authority.')
         if args.dry_run:
             print(json.dumps(plan, ensure_ascii=False, indent=2))
             return 0

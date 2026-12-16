@@ -12,7 +12,7 @@ confidence: an inferred oracle never earns an unconditional pass.
 
 ## When it runs
 
-In the Shaper session, after `astra-to-spec` and the spec arm, before `astra-to-tickets`; and, since no
+In the Shaper session, after `astra-to-spec` and Thomas's release, before `astra-to-tickets`; and, since no
 ticket is dispatched without a plan, over a set of loose tickets that have no spec. Two inputs,
 one of them required:
 
@@ -85,7 +85,8 @@ expected result.
 
 ## Full persona method
 
-Spawn `astragentic-dispatch:astra-test-architect` for its gap hunt (what a plan built from this spec's
+Use a fresh native read-only `task` on OMP (on Claude, `astragentic-dispatch:astra-test-architect`)
+for the gap hunt (what a plan built from this spec's
 own seams would miss) **whenever the spec carries a one-way data migration or a money path**, and
 when the session wants the full method otherwise. Measured: on two such specs it found 10 and 17
 gaps, 4 of each changing what is built, one blocking, none seen by the spec lens or arm passes. The spawn is **read-only**.

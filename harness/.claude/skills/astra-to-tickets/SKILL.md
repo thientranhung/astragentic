@@ -5,8 +5,8 @@ description: "Cut a committed spec into tracer-bullet tickets a Builder can take
 
 # To tickets
 
-Thomas's release line is `/astra-to-tickets <spec-id>`. Cut from the spec as committed after
-the arm.
+Thomas's release line is `/astra-to-tickets <spec-id>`. Cut from the committed spec after
+Thomas classifies the enabled reviews, even when both external checks are off.
 
 ## 1. Gather
 
@@ -110,7 +110,7 @@ is not your concern. Iterate until the owner says cut. Nothing reaches the track
 Through the project's `*-issue-tracker` skill, **in build order so blockers have real ids
 first**, native blocking relation (each tracker skill names its own edge pitfalls), sub-issues
 of the spec where the tracker has them. `quick`/`full` as a tracker label; readiness
-`needs-triage`, Thomas promotes after he classifies the arm. **Never close or edit the spec or
+`needs-triage`, Thomas promotes after classification. **Never close or edit the spec or
 any parent.**
 
 ## 6. Hand back

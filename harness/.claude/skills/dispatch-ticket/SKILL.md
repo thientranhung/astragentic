@@ -1,6 +1,6 @@
 ---
 name: dispatch-ticket
-description: "Dispatch visible workers on Rex (OMP or Claude print), Herdr or Orca. Use for a claimed ticket, shaping, PR review, QA, investigation or a Quick Builder owner change."
+description: "Dispatch visible workers on Rex, Herdr or Orca, including OMP ticket Builders on Orca. Use for tickets, shaping, PR review, QA, investigation or a Quick Builder owner change."
 ---
 
 # Dispatch a ticket — shared protocol
@@ -10,11 +10,33 @@ Role contract: `.agents/roles/builder.md`. Runtime, model and effort per role:
 **Choose the host before the runtime.** In a Rex session identified by a nonempty `REX_BLOCK`,
 use **Rex workers** below, including for Claude. An installed CLI or an `omp` role alone
 does not select Rex. Stop on an unknown or ambiguous host; never cross hosts on failure.
-On Orca (`ORCA_PANE_KEY`) or Herdr (`HERDR_ENV=1`), keep the interactive sequence below.
+On Orca (`ORCA_PANE_KEY`), use **Orca OMP Builders** below for `omp` ticket rows only.
+Stop on other Orca OMP roles, Herdr OMP, or a pending owner request conflicting with the
+active assignment. Never substitute another runtime. For other rows on Orca or Herdr
+(`HERDR_ENV=1`), keep the interactive sequence below.
 Route to `dispatch-ticket-claude`, `dispatch-ticket-agy`, or `dispatch-ticket-codex`
 according to the role's `Runtime` column (`claude`, `agy`, or `codex`), resolving runtime
 argv with `scripts/astra-launch.py` while keeping host commands literal. Read both this
 skill and the matching runtime skill.
+
+## Orca OMP Builders
+
+Before claiming, read the tracker label (`.astraler/project/tracker-labels.sh <id>`
+or `scripts/tracker.sh labels <id>`). Require exactly one of `full` or `quick` as
+`kind`; confirm `builder` (full) or `builder-quick` (quick) explicitly selects `omp`.
+Both run role `builder`, not `quick-builder`. Keep the shared ticket and merge checks,
+but skip adapter launch, mod records, watchdog and `TURN-END` for this worker.
+Use the Rex workers procedure below with these overrides: dispatch from the resident
+Orca pane in the registered base checkout, replacing the dispatch command with:
+
+```bash
+python3 "$base/scripts/astra-rex.py" dispatch builder "ticket:$id" --orca --kind "$kind" --workspace "$workspace" --brief "$brief"
+```
+
+Record the returned dispatch `id` (not ticket ID) and `terminal` handle. The supervisor
+opens a visible tab and supplies the brief once. Use `result` and `close` from the same
+pane as below; no direct terminal send, headless mode, Rex CLI or inherited Rex YOLO.
+If startup stalls inspect the tab; leave trust and permission prompts to the owner.
 
 ## Rex workers
 
@@ -23,8 +45,8 @@ send follow-ups directly there. Append `--headless` only on request. Claude stay
 No Herdr or Orca commands, Claude mod, `SendMessage`, watchdog or `TURN-END` on this path.
 
 1. Read the requested role's `Runtime` in `.agents/orchestrator.md`: `omp` is opt-in;
-   `claude` uses Claude print. Stop for any unsupported combination, including `omp` on
-   interactive hosts. Resolve the row before claiming; keep the committed payload, tracker
+   `claude` uses Claude print. Stop for any unsupported combination.
+   Resolve the row before claiming; keep the committed payload, tracker
    kind, claim, write-set and fresh-base checks below. A quick **ticket** is still `builder`,
    not the owner's `quick-builder` exception.
 2. Dispatch from the base checkout with `REX_BLOCK` set. Every worker needs its own
@@ -36,7 +58,8 @@ No Herdr or Orca commands, Claude mod, `SendMessage`, watchdog or `TURN-END` on 
    ownership, evidence and handback requirements below. Name the skill to read and execute;
    print mode has no interactive slash-command handler. Print role, resolved runtime/model,
    key, workspace and expected artifact. Dispatch once, keeping the returned `id` with the
-   assignment. Use the same base checkout for both commands:
+   assignment. For a manual Jira policy see § Display-only Jira claims before dispatch.
+   Use the same base checkout for both commands:
 
    ```bash
    python3 "$base/scripts/astra-rex.py" dispatch "$role" "$key" --workspace "$workspace" --brief "$brief"
@@ -64,7 +87,42 @@ No Herdr or Orca commands, Claude mod, `SendMessage`, watchdog or `TURN-END` on 
    the owner exit OMP. Require `open: false` before reusing the key or cleaning the checkout.
    Preserve evidence, check resources, and dispatch a new brief for a new assignment.
 
-## The sequence (Orca and Herdr)
+## Owner changes review policy during a session
+
+Launch prompts are snapshots. Stop affected work before the next review or dispatch; do not
+resume an old prompt or reinterpret old evidence. Save the exact branch, SHA, dirty paths,
+open decisions, findings and pending gates. From the original dispatcher collect the last
+turn and retire the idle worker as above. Preserve its checkout and claim; do not clean,
+reset or duplicate it. A fresh OMP session does not own earlier uncommitted edits. Before
+retirement preserve the patch and agree the authorized handoff with the owner; never sweep
+those changes into a new commit. Restart Thomas if its prompt changed, then launch a fresh worker
+on the preserved checkout with a new brief and ID. Verify the new policy and reviewed SHA
+before continuing. If the old pane cannot retire safely, stop and involve the owner.
+
+## Display-only Jira claims (supervised ticket Builders)
+
+Never reinterpret `unreachable -` as permission. A project with an existing owner-approved
+manual policy can explicitly distinguish it in its committed executable
+`.astraler/project/tracker-state.sh`: only for `ASTRA_CLAIM_PROBE=1` print `display-only -`
+and exit 0 instead of the fixed display-only answer. Keep ordinary callers unchanged.
+Never emit this for API failures. Without that opt-in stop; do not change policy yourself.
+
+Follow Thomas's claim protocol. After creating the linked branch, re-read the exact issue
+through Jira MCP. Require an actual claim write, the intended account (not a creation
+default), In Progress and no resolution. On any doubt stop. Append `--claim-readback FILE`
+to dispatch. Use a private JSON file outside the worker checkout (e.g. in the ignored
+`.astraler/state/lanes/rex/` under the base), with these fields:
+
+- `source`: "jira-mcp"; `ticket`: issue key; `statusCategory`: `indeterminate`; `resolution`: null;
+- `claimId`: MCP call reference for the actual claim write, distinct from `readbackId`;
+- `expectedAssignee`: account ID from the claim write; `assignee`: account ID read back;
+- `readbackId`: unique MCP call reference, `checkedAt`: Unix seconds of readback (within 300 s);
+- `dispatcher`: resident `REX_BLOCK` or `ORCA_PANE_KEY`, `branch` and `head`: worker branch and full SHA.
+
+No tokens or raw issue bodies. This is Thomas's manual attestation, not authenticated API
+proof, a ticket-done stamp or a gate receipt. The lane records it; never reuse a readback.
+
+## The sequence (Orca and Herdr adapters only)
 
 1. **Preflight, first dispatch of the session** — watchdog running (`WATCHING.md` § watchdog),
    payload committed (below).
@@ -193,10 +251,11 @@ A change the owner judges by looking at the result (`thomas.md` § Not a ticket)
 Builder pane and nothing else: no tracker issue, no claim, no worktree of yours, no record
 entry, no brief file (for Claude), no marker at merge. The pane makes its own `ops/<slug>` worktree and
 lands by fast-forward; `scripts/hook-git-guard.py` holds it to that shape. Runtime, model and effort
-come from the `builder-quick` row in `.agents/orchestrator.md` (defaulting to the `claude` recipe
-below; when the row names `agy` or `codex`, resolve argv with
+come from `quick-builder` if present, otherwise `builder-quick` in `.agents/orchestrator.md`.
+On Orca or Herdr stop if that row selects `omp`: this is not a quick ticket. Use the
+recipe below only for `claude`. For `agy` or `codex`, resolve argv with
 `scripts/astra-launch.py quick-builder --argv-only` and launch via `dispatch-ticket-agy` or
-`dispatch-ticket-codex` with brief-by-file).
+`dispatch-ticket-codex` with brief-by-file.
 
 ```bash
 # Herdr: a new tab labelled quick-builder at the repo root, then
