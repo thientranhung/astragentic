@@ -41,7 +41,7 @@ class OmpUpgradeTests(unittest.TestCase):
         # Cache hit with a local tag for discovery. No network, publication or commits.
         package = self.cache / version
         package.mkdir(parents=True)
-        for name in ('install.sh', 'astragentic.sh', 'get.sh', 'README.md', 'check-requirements.sh'):
+        for name in ('install.sh', 'astragentic.sh', 'get.sh', 'README.md', 'check-requirements.sh', 'verify-release.py'):
             shutil.copy2(ROOT / name, package)
         for name in ('harness', 'prompts'):
             shutil.copytree(ROOT / name, package / name, ignore=shutil.ignore_patterns('__pycache__'))

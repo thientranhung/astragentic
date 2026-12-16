@@ -92,7 +92,7 @@ class DistributionTests(unittest.TestCase):
     def test_common_stage_routes_without_owner_runtime_flag(self):
         for name in ('harness', 'prompts'):
             shutil.copytree(ROOT / name, self.source / name)
-        for name in ('README.md', 'check-requirements.sh'):
+        for name in ('README.md', 'check-requirements.sh', 'verify-release.py'):
             shutil.copy2(ROOT / name, self.source / name)
         # Exercise real stage checks; skip recursive legacy selftest inside installer.
         self.env['ASTRALER_IN_SELFTEST'] = '1'

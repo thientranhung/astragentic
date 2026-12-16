@@ -1,3 +1,18 @@
+# Astragentic 9.1.10
+
+**Faster Claude and OMP updates for verified releases.** Native Codex staging is unchanged.
+
+| change | số đo | nguồn |
+|---|---|---|
+| Avoid replaying the upstream suite on every plan, stage and apply when the official release and tested tree match | Nizzy spent 8 minutes in a single active apply selftest; 343 staging cases on 9.1.9 | `docs/audit/2026-12-16-9110-field-incidents.md` #1 |
+| Keep local reachability, docs, ledger index and rules checks plus runtime smoke and project arbitration | 4 staging checks | `install.sh` run_selfcheck |
+
+By hand: use current `get.sh` normally. On cache mismatch use a fresh empty cache outside the project.
+Do not set selftest recursion variables. Adapt, review the complete diff and restart as before.
+Offline or unverified direct installs run the full regression gate. A verified release is not project approval.
+
+---
+
 # Astragentic 9.1.9
 
 **Nizzy: cross-runtime handbacks on Orca.** Source: `docs/audit/2026-12-16-919-field-incidents.md`.

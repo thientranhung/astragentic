@@ -60,6 +60,7 @@ if [ "$VERSION" = "latest" ]; then
   [ -n "$VERSION" ] || { echo "get.sh: could not list release tags at $REPO" >&2; exit 1; }
 fi
 VERSION="${VERSION#v}"
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'get.sh: expected a numeric release version' >&2; exit 2; }
 
 DEST="$CACHE/$VERSION"
 if [ ! -f "$DEST/install.sh" ]; then
@@ -92,5 +93,17 @@ if [ "$GOT" != "$VERSION" ]; then
   exit 1
 fi
 
+# Verify before executing a shared cached installer. Never use a project's own Git root.
+if [ "$REPO" = https://github.com/thientranhung/astragentic.git ]; then
+  oid="$(git ls-remote --refs "$REPO" "refs/tags/v$VERSION" | awk '{print $1}')"
+  if [ -z "$oid" ] || [ ! -d "$DEST/.git" ] || [ -L "$DEST" ] ||
+     [ "$(git -C "$DEST" rev-parse HEAD)" != "$oid" ] ||
+     ! git -C "$DEST" diff --quiet --no-ext-diff HEAD -- ||
+     ! extras="$(git -C "$DEST" ls-files --others --exclude-standard)" || [ -n "$extras" ]; then
+    echo "get.sh: unverified cache for v$VERSION; retry with a fresh ASTRAGENTIC_CACHE" >&2
+    exit 1
+  fi
+  unset ASTRALER_IN_SELFTEST ASTRALER_SELFTEST_RUNTIME
+fi
 echo "get.sh: running v$VERSION install.sh against $TARGET ${PASS[*]:-}"
 exec bash "$DEST/install.sh" "$TARGET" ${PASS[@]+"${PASS[@]}"}

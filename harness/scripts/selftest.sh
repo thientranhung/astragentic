@@ -899,10 +899,10 @@ if bash "$ROOT/install.sh" "$T1" >/dev/null 2>&1 && [ -d "$T1/.astraler/releases
   fi
   # Field splitting broke all four staging checks on a valid checkout.
   SP="$TMP/Astraler Repo"; mkdir -p "$SP"
-  cp -R "$ROOT/harness" "$ROOT/install.sh" "$ROOT/VERSION" "$ROOT/README.md" \
+  cp -R "$ROOT/harness" "$ROOT/install.sh" "$ROOT/verify-release.py" "$ROOT/VERSION" "$ROOT/README.md" \
         "$ROOT/RELEASE-NOTES.md" "$ROOT/check-requirements.sh" "$ROOT/prompts" "$ROOT/astragentic.sh" "$SP/" 2>/dev/null
   T3="$TMP/spaced-target"; mkdir -p "$T3"; ( cd "$T3" && git init -q . ) >/dev/null 2>&1
-  ( cd "$SP" && bash install.sh "$T3" ) >/dev/null 2>&1 && [ -d "$T3/.astraler/releases/$V" ] \
+  ( cd "$SP" && ASTRAGENTIC_REPO="$SP" bash install.sh "$T3" ) >/dev/null 2>&1 && [ -d "$T3/.astraler/releases/$V" ] \
     && ok "stages from a path containing a space" \
     || bad "spaced path" "a repository path with a space refused a valid install"
 

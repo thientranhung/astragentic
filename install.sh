@@ -356,6 +356,7 @@ cp "$HARNESS_ROOT/VERSION"            "$STAGING_DIR/VERSION"
 # BY HAND because there was nothing to run. An instruction that names a file the release does
 # not ship is the class commit 037c847 was written to close, arriving one directory over.
 cp "$HARNESS_ROOT/install.sh"         "$STAGING_DIR/install.sh"
+cp "$HARNESS_ROOT/verify-release.py"  "$STAGING_DIR/verify-release.py"
 # Templates are optional: 1.0.0 ships none, because the adaptation agent derives project
 # docs from the repo itself rather than scaffolding them. Staged when a later version adds
 # them, so this line needs no revisit then.
@@ -397,6 +398,7 @@ run_selfcheck() {  # $1 = label, rest = argv
     SELFCHECK_FAIL=1
   fi
 }
+echo "Astragentic $VERSION: checking staged files, documentation and ledger ($RUNTIME)" >&2
 run_selfcheck check-reachability python3 "$HARNESS_ROOT/harness/scripts/check-reachability.py" "$HARNESS_ROOT"
 run_selfcheck docs-staleness     bash    "$HARNESS_ROOT/harness/scripts/docs-staleness-audit.sh" "$HARNESS_ROOT"
 # These two run against the STAGED tree: it is what a project receives, and it differs from the
@@ -407,11 +409,30 @@ run_selfcheck ledger-rules       python3 "$STAGING_DIR/harness/scripts/ledger-ru
 # that stage releases, so it invokes this script. Without the guard below that is unbounded
 # recursion, which is what the first attempt did: install.sh -> selftest -> install.sh, until a
 # timeout. The comment warning about nesting was already written when I wrote the bug.
-if [ -z "${ASTRALER_IN_SELFTEST:-}" ]; then
-  ASTRALER_IN_SELFTEST=1 ASTRALER_SELFTEST_RUNTIME="$RUNTIME" run_selfcheck selftest bash "$HARNESS_ROOT/harness/scripts/selftest.sh"
-  if [ "$RUNTIME" = omp ]; then
-    echo "OMP setup: Claude plugin validation not run. Shared release checks still apply."
-  fi
+if [ -z "${ASTRALER_IN_SELFTEST:-}" ] && [ "$SELFCHECK_FAIL" -eq 0 ]; then
+  proof=0
+  python3 "$HARNESS_ROOT/verify-release.py" "$STAGING_DIR" "$VERSION" || proof=$?
+  case "$proof" in
+    0)
+      echo "Astragentic $VERSION: verified upstream regression coverage; checking local $RUNTIME runtime" >&2
+      run_selfcheck launcher python3 "$STAGING_DIR/harness/scripts/astra-launch.py" --help
+      if [ "$RUNTIME" = omp ]; then
+        run_selfcheck omp omp --version
+        run_selfcheck extension node --check "$STAGING_DIR/harness/scripts/hook-omp.mjs"
+      else
+        run_selfcheck plugin claude plugin validate "$STAGING_DIR/harness/.claude/skills/astragentic-dispatch"
+        for hook in session.start session.receive turn.complete 'tool.call{tool=Bash}'; do
+          if ! grep -Fq "$hook" <<<"$_out"; then
+            echo "ERROR: Claude plugin missing $hook" >&2
+            SELFCHECK_FAIL=1
+          fi
+        done
+      fi ;;
+    3)
+      echo "Astragentic $VERSION: no verified upstream result; running full selftest (may take several minutes)" >&2
+      ASTRALER_IN_SELFTEST=1 ASTRALER_SELFTEST_RUNTIME="$RUNTIME" run_selfcheck selftest bash "$HARNESS_ROOT/harness/scripts/selftest.sh" ;;
+    *) exit "$proof" ;;
+  esac
 fi
 [ "$SELFCHECK_FAIL" -eq 0 ] || {
   echo >&2
@@ -420,6 +441,7 @@ fi
   exit 1
 }
 
+echo "Astragentic $VERSION: comparing release and project files" >&2
 if [ -d "$RELEASE_DIR" ]; then
   if diff -qr "$STAGING_DIR" "$RELEASE_DIR" >/dev/null 2>&1; then
     echo "Astraler release $VERSION is already staged and unchanged."
