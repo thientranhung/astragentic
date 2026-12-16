@@ -495,18 +495,20 @@ class AstraLaunchTests(unittest.TestCase):
             orch = '.agents/orchestrator.md'
             report = '.astraler/state/ADAPTATION-REPORT.md'
             payload = 'scripts/demo.py'
-            release = '.astraler/releases/2.0.0/'
+            adapter = '.agents/agents/thomas/agent.md'
+            release = '.astraler/releases/9.1.6/'
             put('.gitignore', '.astraler/releases/')
-            put(applied, '1.0.0')
-            put(candidate, '1.0.0')
+            put(applied, '9.1.3')
+            put(candidate, '9.1.3')
             put(orch, 'old\n| thomas | omp |')
             put(report, 'old')
             put(payload, 'old')
+            put(adapter, 'old description')
             git('add', '.')
             git('-c', 'user.name=test', '-c', 'user.email=t@example.invalid',
                 '-c', 'commit.gpgsign=false', 'commit', '-qm', 'before')
             for path in (candidate, applied, release + 'VERSION'):
-                put(path, '2.0.0')
+                put(path, '9.1.6')
             put(release + 'harness/' + payload, 'new')
             put(payload, 'new')
             put(report, 'applied')
@@ -517,7 +519,7 @@ const d = await commit.draft();
 const paths = PATHS;
 await d.only(...paths);
 for (const path of paths) await d.take(path);
-await d.commit("chore(harness): upgrade astragentic to 2.0.0");
+await d.commit("chore(harness): upgrade astragentic to 9.1.6");
 }'''.replace('PATHS', json.dumps(paths, separators=(',', ':')))
             def blocked(code=cell, role='thomas', kind='main', **extra):
                 env = dict(os.environ, CELL=code, KIND=kind, HARNESS_HOOK_LOG=os.devnull)
@@ -533,8 +535,8 @@ await d.commit("chore(harness): upgrade astragentic to 2.0.0");
             self.assertTrue(blocked(ASTRA_REX_WORKER='worker'))
             self.assertTrue(blocked(cell + ';await sh("true")'))
             self.assertTrue(blocked(cell.replace(payload, '**')))
-            self.assertTrue(blocked(cell.replace('2.0.0', '1.0.0')))
-            for path, text in [(candidate, '1.0.0'), (payload, 'local'), (orch, '| thomas | claude |'),
+            self.assertTrue(blocked(cell.replace('9.1.6', '9.1.3')))
+            for path, text in [(candidate, '9.1.3'), (payload, 'local'), (orch, '| thomas | claude |'),
                                ('app.py', 'user work'), ('.astraler/state/apply-incomplete', 'conflict')]:
                 with self.subTest(path=path):
                     file = root / path
@@ -545,6 +547,45 @@ await d.commit("chore(harness): upgrade astragentic to 2.0.0");
                         file.unlink()
                     else:
                         file.write_bytes(previous)
+            def with_path(extra):
+                return cell.replace(json.dumps(paths, separators=(',', ':')),
+                                    json.dumps(sorted([*paths, extra]), separators=(',', ':')))
+            for unexpected in ('.agents/agents/thomas/hooks.json', '.agents/agents/new/agent.md'):
+                put(unexpected, 'new')
+                put(release + 'harness/' + unexpected, 'new')
+                self.assertTrue(blocked(with_path(unexpected)))
+                (root / unexpected).unlink()
+            # Pending 9.1.5: no intermediate commit. The adapter stays dirty even
+            # though the next installer only updates the hook and pointers.
+            prior = '.astraler/releases/9.1.5/'
+            for path in (candidate, applied, prior + 'VERSION'):
+                put(path, '9.1.5')
+            put(orch, 'old\n| thomas | omp |')
+            put(report, 'pending 9.1.5')
+            for path, text in [(adapter, 'new description'), (payload, 'previous hook')]:
+                put(path, text)
+                put(prior + 'harness/' + path, text)
+            paths.remove(orch)
+            cell = cell.replace('"' + orch + '",', '')
+            complete = with_path(adapter)
+            stale = complete.replace('9.1.6', '9.1.5')
+            self.assertFalse(blocked(stale))
+            for path in (candidate, applied):
+                put(path, '9.1.6')
+            put(report, 'updated 9.1.6')
+            put(payload, 'new')
+            self.assertTrue(blocked(complete))  # missing from release
+            put(release + 'harness/' + adapter, 'new description')
+            self.assertFalse(blocked(complete))
+            self.assertTrue(blocked(stale))
+            self.assertTrue(blocked(complete.replace('"' + report + '",', '')))
+            self.assertTrue(blocked(cell))  # omitted tracked adapter
+            put(adapter, 'local edit')
+            self.assertTrue(blocked(complete))
+            put(adapter, 'new description')
+            git('add', adapter)
+            self.assertTrue(blocked(complete))
+            git('restore', '--staged', '--worktree', '--', adapter)
             git('add', payload)
             self.assertTrue(blocked())
 

@@ -1,3 +1,14 @@
+# Astragentic 9.1.6
+
+**Inception: OMP Thomas can include tracked role adapters in an upgrade commit.** Only modified `.agents/agents/<role>/agent.md` files matching the staged release byte for byte qualify. Native Codex permissions are unchanged.
+
+| change | số đo | nguồn |
+|---|---|---|
+| Include the Thomas adapter without dropping earlier changes | 29/29 paths committed in the direct fixture; 30/30 including the report after an uncommitted 9.1.5 apply | `docs/audit/2026-12-16-916-field-incidents.md` #1 |
+
+By hand: pause dispatch. If 9.1.5 is applied but uncommitted, review the entire diff against HEAD and stop on unrelated work or conflicts. Plan and apply 9.1.6 with project approval. Update the adaptation report and restart Thomas with the newly installed launcher. Follow `astragentic-update-install` § OMP Thomas: upgrade commit with separate approval for the full cumulative diff, not just the last installer’s UPDATED list. Verify the commit and rerun `--adapted` before dispatch.
+
+---
 # Astragentic 9.1.5
 
 **Inception: OMP policy-only Thomas can use the required session checklist.** No new Git or file permissions. Native Codex permissions unchanged.

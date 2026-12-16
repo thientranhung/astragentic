@@ -144,6 +144,8 @@ await d.commit("chore(harness): upgrade astragentic to VERSION");
 ```
 
 Only a new, complete file baseline matching CANDIDATE and the staged release is eligible.
-Scripts, role and skill files must match that release. Only version pointers, the adaptation
+Include tracked `.agents/agents/<role>/agent.md` updates in the full path list. Never omit
+an adapter to satisfy an older guard. Scripts, roles, skills and tracked adapters must
+match the staged release byte for byte. Only version pointers, the adaptation
 report and orchestrator prose may differ. Verify committed paths and rerun `--adapted`
 before dispatch. If OMP cannot attribute changes, hand off the reviewed diff to the owner.

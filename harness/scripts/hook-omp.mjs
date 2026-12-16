@@ -83,10 +83,12 @@ function upgradeCommit(cwd, code) {
     const paths = git('status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none')
         .split('\0').filter(Boolean);
     const selected = [];
+    let hasPayload = false;
     for (const entry of paths) {
         const path = entry.slice(3);
         if (![' M ', '?? '].includes(entry.slice(0, 3)) || !/^[\w./-]+$/.test(path)) return false;
-        const isPayload = /^(scripts|\.agents\/(roles|skills)|\.claude\/skills)\//.test(path);
+        const trackedAdapter = entry.startsWith(' M ') && /^\.agents\/agents\/[a-z][a-z0-9-]*\/agent\.md$/.test(path);
+        const isPayload = trackedAdapter || /^(scripts|\.agents\/(roles|skills)|\.claude\/skills)\//.test(path);
         if (!isPayload && ![candidate, applied, report, orch].includes(path)) return false;
         const bytes = read(path);
         if (path === orch) {
@@ -95,11 +97,10 @@ function upgradeCommit(cwd, code) {
         } else if (isPayload && !bytes.equals(read(`${release}/harness/${path}`))) {
             return false;
         }
+        hasPayload ||= isPayload;
         selected.push(path);
     }
-    if (!selected.includes(applied) || git('diff', '--summary', 'HEAD') ||
-        !selected.some(path => path.startsWith('scripts/') || path.startsWith('.agents/roles/') ||
-            path.includes('/skills/'))) return false;
+    if (!hasPayload || !selected.includes(applied) || git('diff', '--summary', 'HEAD')) return false;
     const list = JSON.stringify(selected.sort());
     const expected = `{
 const d = await commit.draft();
