@@ -280,7 +280,7 @@ export default function (pi) {
                         if (!fullOmpPolicy(realpathSync(ctx.cwd), command, pin, true)) return stop;
                     } catch { return stop; }
                 } else if (!/^git (status(?: --porcelain=v1 -uall)?|diff (?:HEAD|--cached) -- \.agents\/orchestrator\.md|rev-parse (?:HEAD\^?|HEAD:\.agents\/orchestrator\.md|origin\/(?:main|master))|hash-object --no-filters \.agents\/orchestrator\.md|show --stat HEAD|fetch origin|ls-remote origin refs\/heads\/(?:main|master))$/.test(command)) return stop;
-            } else if (!['read', 'grep', 'glob', 'eval'].includes(toolName)) return stop;
+            } else if (!['read', 'grep', 'glob', 'todo', 'eval'].includes(toolName)) return stop;
         }
         // OMP's eval sh() runs outside the bash tool, without a nested tool_call.
         if (toolName === 'eval') {

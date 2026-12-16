@@ -1,3 +1,14 @@
+# Astragentic 9.1.5
+
+**Inception: OMP policy-only Thomas can use the required session checklist.** No new Git or file permissions. Native Codex permissions unchanged.
+
+| change | số đo | nguồn |
+|---|---|---|
+| Allow `todo` for the main policy session | 1 initialization before Git, 4 completions, 1 selective commit and local push with remote SHA readback; 2/2 out-of-policy commands refused | `docs/audit/2026-12-16-915-field-incidents.md` #1 |
+
+By hand: if 9.1.4 stopped before Git, do not resume it. Before staging or applying anything, fetch 9.1.5 with `get.sh 9.1.5 --runtime omp --plan` in a fresh cache. Verify the tag, original owner approval, unchanged base, unstaged diff and blob. Start a fresh Thomas from the verified package per `astragentic-update-install` § OMP Thomas: Full OMP policy. Keep the policy commit separate from the upgrade.
+
+---
 # Astragentic 9.1.4
 
 **Orca OMP Builders and Full OMP reviews — shared harness, not native Codex.** Measurements and sources: `docs/audit/2026-12-16-914-field-incidents.md`.

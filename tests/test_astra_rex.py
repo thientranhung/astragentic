@@ -339,19 +339,32 @@ for (const event of JSON.parse(process.env.EVENTS)) results.push(Boolean((await 
 console.log(JSON.stringify(results));
 '''
         def blocked(*commands, token=approved, kind='main', role='thomas', **extra):
-            events = [dict(toolName='eval', input=dict(language='js', code=cmd)) if cmd.startswith('{')
-                      else dict(toolName='bash', input=dict(command=cmd)) for cmd in commands]
+            events = []
+            for cmd in commands:
+                if isinstance(cmd, dict):
+                    events.append(cmd)
+                elif cmd.startswith('{'):
+                    events.append(dict(toolName='eval', input=dict(language='js', code=cmd)))
+                else:
+                    events.append(dict(toolName='bash', input=dict(command=cmd)))
             env = dict(self.env, ASTRA_FULL_OMP_POLICY=token, KIND=kind, EVENTS=json.dumps(events), **extra)
             env.pop('ASTRA_DISPATCH', None)
             return json.loads(subprocess.check_output(['node', '--input-type=module', '-e', script, '--',
                 SCRIPT.with_name('hook-omp.mjs'), '--agent-name', role], env=env, cwd=self.base, text=True))
         push = 'git push origin master'
+        checklist = dict(toolName='todo', input=dict(op='init', items=['Verify policy']))
+        done = dict(toolName='todo', input=dict(op='done', task='Verify policy'))
+        self.assertEqual(blocked(checklist, cell, done, dict(toolName='task', input={}),
+                                 dict(toolName='write', input=dict(path=path, content=new))),
+                         [False, False, False, True, True])
+        self.assertEqual(blocked(checklist, kind='sub'), [True])
+        self.assertEqual(blocked(checklist, role='builder'), [True])
         self.assertEqual(blocked(cell, 'git diff HEAD -- ' + path, 'git add ' + path, push,
                                  cell + ';await sh("true")'), [False, False, True, True, True])
         for opts in [dict(kind='sub'), dict(role='builder'), dict(token=''), dict(ASTRA_REX_WORKER='worker')]:
             self.assertEqual(blocked(cell, **opts), [True])
         self.orch.write_text(new.replace('Keep QA.', 'Drift.'))
-        self.assertEqual(blocked(cell), [True])
+        self.assertEqual(blocked(checklist, cell), [False, True])
         for changed in (new.replace('demo/model', 'other'), new.replace('omp |', 'claude |'),
                         new.replace('spec | no | no', 'spec | yes | no'), new.replace('Keep.', 'Change.'),
                         new.replace('Keep QA.', '| extra | no | no |')):
