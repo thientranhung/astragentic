@@ -450,15 +450,19 @@ class AstraLaunchTests(unittest.TestCase):
             function session(role = 'thomas', overrides = {}) {
                 process.argv[process.argv.indexOf('--agent-name') + 1] = role;
                 const pi = new EventEmitter(), commands = new Map(), notices = [];
+                const inbox = [];
+                pi.sendMessage = (msg, opts) => inbox.push({msg,opts});
                 pi.registerCommand = (name, spec) => commands.set(name, spec);
                 let widget = '', status = '', wake;
                 const ctx = {
                     cwd: process.cwd(), hasUI: true, mode: 'tui', agent: {kind:'main', name:role},
+                    isIdle: () => true, hasPendingMessages: () => false,
                     sessionManager: {getSessionId: () => 'session-1'},
                     ui: {
                         setWidget(_, lines) { widget = (lines ?? []).join('\n'); wake?.(); },
                         setStatus(_, text) { status = text ?? ''; },
                         notify(text) { notices.push(text); },
+                        getEditorText: () => '',
                     }, ...overrides,
                 };
                 install(pi);
@@ -476,7 +480,7 @@ class AstraLaunchTests(unittest.TestCase):
                     clearTimeout(timer);
                     wake = undefined;
                 }
-                return {commands, notices, ctx, emit, run, render, guard: pi.listeners('tool_call')[0],
+                return {commands, notices, inbox, ctx, emit, run, render, guard: pi.listeners('tool_call')[0],
                         widget: () => widget, status: () => status};
             }
             const row = {id:'ab1234567890', key:'DEMO-17', role:'builder', kind:'full', host:'rex',
@@ -547,14 +551,16 @@ print(Path('data').read_text())
             const next = {...row, turn:2};
             snapshot(next);
             await s.render('refresh', /reply|answered/i);
-            assert.equal(s.notices.length, 1);
+            assert.equal(s.notices.length, 2);
+            assert.match(s.notices[0], /asking/);
+            assert.match(s.notices[1], /Reply received/);
             snapshot(next, {...row, id:'cd1234567890', key:'DEMO-28', state:'running'});
             await s.render('refresh', /DEMO-28/);
-            assert.equal(s.notices.length, 1);
+            assert.equal(s.notices.length, 2);
             writeFileSync('data', 'PRIVATE-ERROR');
             await s.render('refresh', /stale/i);
             assert.doesNotMatch(s.widget() + s.status() + s.notices.join(''), /PRIVATE-/);
-            assert.equal(s.notices.length, 1);
+            assert.equal(s.notices.length, 2);
             await s.run();
             assert.equal(s.widget(), '');
             snapshot({...row, turn:3});
@@ -562,7 +568,49 @@ print(Path('data').read_text())
             assert.equal(s.widget(), '');
             assert.equal(s.status(), '');
             assert.deepEqual(calls(), Array(5).fill('snapshot'));
-            assert.equal(s.notices.length, 1);
+            assert.equal(s.notices.length, 2);
+        ''')
+
+    @unittest.skipUnless(shutil.which('node'), 'Node required to exercise OMP extension callbacks')
+    def test_omp_inbox_recovery_focus_filter_and_idle_wake(self):
+        self.run_omp_board(r'''
+            const s = session();
+            const other = {...row, id:'bb1234', key:'qa:DEMO-18', state:'running'};
+            const builder = {...row, workflow:{build:'answered', review:'missing',qa:'pending',next:'dispatch review'}};
+            snapshot(builder, other);
+            await s.emit('session_start');
+            await s.render('inspect DEMO-17', /dispatch review/);
+            assert.doesNotMatch(s.widget(), /DEMO-18/);
+            assert.equal(s.inbox.length, 0);
+            snapshot(builder, {...other, state:'blocked'});
+            await s.render('refresh', /dispatch review/);
+            assert.equal(s.inbox.length, 1);
+            assert.equal(s.inbox[0].opts.triggerTurn, false);
+            assert.equal(s.inbox[0].msg.attribution, 'agent');
+            assert.match(s.inbox[0].msg.content, /DEMO-18/);
+            assert.doesNotMatch(s.inbox[0].msg.content, /PRIVATE/);
+            await s.render('attention', /blocked/);
+            await s.run('wake on');
+            await s.render('refresh', /wake on/);
+            snapshot({...other,state:'asking',turn:2,epoch:1});
+            await s.render('refresh', /asking/);
+            assert.equal(s.inbox.length, 1);
+            s.ctx.ui.getEditorText = () => 'owner draft';
+            snapshot({...other,state:'answered',turn:2});
+            await s.render('refresh', /answered/);
+            assert.equal(s.inbox.length, 1);
+            s.ctx.ui.getEditorText = () => '';
+            s.ctx.isIdle = () => false;
+            await s.render('refresh', /answered/);
+            assert.equal(s.inbox.length, 1);
+            s.ctx.isIdle = () => true;
+            await s.render('refresh', /answered/);
+            assert.equal(s.inbox.length, 2);
+            assert.equal(s.inbox[1].opts.triggerTurn, true);
+            await s.emit('session_switch');
+            await s.render('', /wake off/);
+            assert.equal(s.inbox.length, 2);
+            await s.emit('session_shutdown');
         ''')
 
     @unittest.skipUnless(shutil.which('node'), 'Node required to exercise OMP extension callbacks')

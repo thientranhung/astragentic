@@ -109,7 +109,9 @@ brief: `UX: <prd path> — UJ-n, …` or `UX: n/a — <why>` (required by mod, 5
 
 **Dispatch** via `dispatch-ticket`. On Rex follow § Rex workers. On Orca with an `omp`
 ticket row follow § Orca OMP Builders, not a runtime adapter. Neither result is a gate
-receipt. For other supported rows follow the interactive adapter. One ticket, one
+receipt. On OMP follow `dispatch-ticket` § OMP Thomas inbox for structured worker
+actions and same-pane recovery. Check each alert against current evidence before acting.
+For other supported rows follow the interactive adapter. One ticket, one
 Builder, one pane, one worktree. Builders run Build &
 Verify (`builder.md` + `builder-<runtime>.md`, no mandatory RED-first ceremony).
 

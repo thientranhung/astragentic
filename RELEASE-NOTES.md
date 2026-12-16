@@ -1,3 +1,16 @@
+# Astragentic 9.1.8
+
+**OMP Thomas: worker inbox, same-pane recovery and structured dispatch.** Source: `docs/audit/2026-12-16-916-omp-native-design.md` § Post-9.1.7. Native Codex permissions unchanged.
+
+| change | số đo | nguồn |
+|---|---|---|
+| Inbox stays active with the board hidden; `/astra attention` and `/astra inspect KEY` show evidence and next steps | 0 automatic turns before opt-in, 1 after wake in a PTY | Thomas PTY experiment |
+| `astra_worker` handles supervised dispatch, readback, citation and close across Thomas restarts | 6 actions, 2 Builder turns, 1 linked checkout | paired OMP experiment with simulated Rex host |
+| Guard review and QA against stale Builder handbacks, respecting the project PR gate | 75 targeted tests including both gate settings | same audit, targeted suites |
+
+By hand: preserve pending work and review the entire upgrade diff. Apply normally, restart Thomas in the same pane using the usual project launcher, and rerun `--adapted` after committing. Recover with `astra_worker` snapshot before dispatch. `/astra wake on` opts into additional model turns for this session only; `/astra wake off` disables them. Ask remains owner-only. Workflow hints do not replace provider or merge checks. No new bootstrap or global settings.
+
+---
 # Astragentic 9.1.7
 
 **OMP worker visibility and scoped handoffs.** Sources: `docs/audit/2026-12-16-917-field-incidents.md` and `docs/audit/2026-12-16-916-omp-native-design.md`. Native Codex permissions unchanged.

@@ -5,6 +5,7 @@ from contextlib import ExitStack
 import fcntl
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -102,7 +103,7 @@ def owned_rows(lanes, host, dispatcher):
             continue
         try:
             row = load(folder)
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
             continue  # Unprovable identity: never attribute the record to this pane.
         if row.get('host') == host and row.get('dispatcher') == dispatcher:
             yield row
@@ -119,27 +120,142 @@ def questions(lanes, host, dispatcher):
     return pending
 
 
-def snapshot(lanes, host, dispatcher):
+PRIORITY = ('asking', 'blocked', 'failed', 'unknown', 'running', 'starting', 'answered')
+STAGES = {'ticket': 'builder', 'review': 'pr-reviewer', 'qa': 'qa'}
+
+
+def observed_state(lanes, row):
     # Never call current(): reading the board must not create a lease or retire a lane.
-    rows = []
-    priority = ('asking', 'blocked', 'failed', 'unknown', 'running', 'starting', 'answered')
-    for row in owned_rows(lanes, host, dispatcher):
-        state = row.get('state')
-        if state not in priority or type(row.get('turn')) is not int or row['turn'] < 0:
+    state = row.get('state')
+    if (state not in PRIORITY or type(row.get('turn')) is not int or row['turn'] < 0
+            or type(row.get('open', False)) is not bool):
+        return 'unknown'
+    if not row.get('open'):
+        return state
+    lease = lanes / row['id'] / 'terminal.lock'
+    if lease.is_symlink() or not lease.is_file():
+        return 'unknown'
+    try:
+        with lease.open('rb') as stream:
+            fcntl.flock(stream, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return state
+    except OSError:
+        pass
+    return 'unknown'
+
+
+def ticket_key(key):
+    if isinstance(key, str):
+        match = re.fullmatch(r'(ticket|review|qa):([A-Za-z0-9][A-Za-z0-9_.-]*)', key)
+        if match:
+            return match.groups()
+    return None, None
+
+
+def index_stage(groups, row, state):
+    stage, ticket = ticket_key(row.get('key'))
+    if not ticket:
+        return
+    stages = groups.setdefault(ticket, {})
+    stamp = row.get('dispatched_at')
+    if type(stamp) not in (float, int) or not 0 < stamp < math.inf:
+        # An unordered record could supersede any other round.
+        stamp, state = math.inf, 'unknown'
+    if stage in stages:
+        previous = stages[stage]['dispatched_at']
+        if previous > stamp:
+            return
+        if previous == stamp:
             state = 'unknown'
-        if row.get('open'):
-            lease = lanes / row['id'] / 'terminal.lock'
-            if lease.is_symlink() or not lease.is_file():
-                state = 'unknown'
-            else:
-                try:
-                    with lease.open('rb') as stream:
-                        fcntl.flock(stream, fcntl.LOCK_SH | fcntl.LOCK_NB)
-                        state = 'unknown'  # No supervisor holds the exclusive lease.
-                except BlockingIOError:
-                    pass
-                except OSError:
-                    state = 'unknown'
+    if row.get('role') != STAGES[stage]:
+        state = 'unknown'
+    completed = row.get('handed_back_at', stamp)
+    if type(completed) not in (float, int) or not stamp <= completed < math.inf:
+        completed, state = math.inf, 'unknown'
+    # Leave the live reservation intact even when proof is unusable.
+    stages[stage] = dict(state=state, dispatched_at=stamp, completed=completed, head=row.get('head'),
+                         base_head=row.get('base_head'), qa_required=row.get('qa_required'),
+                         answer=row.get('answer') if stage != 'ticket' else None)
+
+
+def gate_label(row, sha, after, review):
+    if not row:
+        return 'missing'
+    if row['state'] == 'unknown':
+        return 'unknown'
+    if row['dispatched_at'] <= after or row.get('base_head') != sha:
+        return 'stale'
+    if row['state'] != 'answered':
+        return row['state']
+    if row.get('head') != sha:
+        return 'stale'
+    answer = row.get('answer')
+    if not isinstance(answer, str) or re.search(r'^[ \t]*(?:```|~~~|BLOCKED\b|[>*]+[ \t*]*(?:Verdict|Reviewed):)', answer, re.M | re.I):
+        return 'unknown'
+    verdicts = re.findall(r'^[ \t]*Verdict:[ \t]*(.*)$', answer, re.M | re.I)
+    reviewed = re.findall(r'^[ \t]*Reviewed:[ \t]*(.*)$', answer, re.M | re.I)
+    if reviewed and reviewed != [sha]:
+        return 'stale'
+    if review and not reviewed:
+        return 'unknown'
+    allowed = ('approve', 'changes') if review else ('PASS', 'CONCERNS', 'FAIL')
+    return verdicts[0] if len(verdicts) == 1 and verdicts[0] in allowed else 'unknown'
+
+
+def pr_required(base):
+    if not (base / '.astraler/project/review-gate').exists():
+        return False
+    return runpy.run_path(str(SCRIPT.with_name('hook-role-overlay.py')))['review_gate_on'](base)
+
+
+def workflow(stages, require_review):
+    # Handbacks guide the next check. They are not GitHub reviews or QA receipts.
+    result = dict(build='missing', review='missing', qa='missing', next='inspect')
+    builder = stages.get('ticket')
+    if not builder:
+        return result
+    result['build'] = builder['state']
+    if builder['state'] != 'answered':
+        return result
+    sha = builder.get('head')
+    mode = builder.get('qa_required')
+    if not isinstance(sha, str) or not re.fullmatch('[0-9a-f]{40}', sha) or mode not in ('none', 'walk', 'probe', 'verify'):
+        result['build'] = 'unknown'
+        return result
+    review = stages.get('review') if require_review else None
+    result['review'] = gate_label(review, sha, builder['completed'], True) if require_review else 'off'
+    result['qa'] = 'none' if mode == 'none' else gate_label(
+        stages.get('qa'), sha, max(builder['completed'], (review or builder)['completed']), False)
+    if result['review'] in ('missing', 'stale'):
+        result['next'] = 'review'
+    elif result['review'] == 'changes':
+        result['next'] = 'builder'
+    elif result['review'] in ('approve', 'off'):
+        if result['qa'] in ('missing', 'stale'):
+            result['next'] = 'qa'
+        elif result['qa'] in ('none', 'PASS'):
+            result['next'] = 'verify'
+        elif result['qa'] == 'FAIL':
+            result['next'] = 'builder'
+    return result
+
+
+def snapshot(lanes, host, dispatcher, inspect=None):
+    rows, groups = [], {}
+    exact = inspect and re.fullmatch('[0-9a-f]{32}', inspect)
+    if inspect is not None and not re.fullmatch(r'(?:[a-z-]+:)?[A-Za-z0-9][A-Za-z0-9_.-]*', inspect):
+        raise ValueError('invalid inspection key')
+    scope = (ticket_key(inspect)[1] or inspect) if inspect else None
+    for row in owned_rows(lanes, host, dispatcher):
+        key = row.get('key')
+        ticket = ticket_key(key)[1]
+        if inspect and not exact and key != inspect and ticket != scope:
+            continue
+        state = observed_state(lanes, row)
+        index_stage(groups, row, state)
+        if (exact and row['id'] != inspect) or (inspect and inspect.startswith(('qa:', 'review:')) and key != inspect):
+            continue
         item = dict(state=state, open=row.get('open') is True)
         for field in ('id', 'key', 'role', 'kind', 'host', 'runtime', 'model', 'effort', 'head'):
             value = row.get(field)
@@ -148,8 +264,12 @@ def snapshot(lanes, host, dispatcher):
             value = row.get(field)
             item[field] = value if type(value) is int and value >= 0 else None
         rows.append(item)
-    rows.sort(key=lambda r: (not r['open'], priority.index(r['state']), r['id']))
-    return dict(observedAt=time.time(), rows=rows[:64], truncated=len(rows) > 64)
+    rows.sort(key=lambda r: (not r['open'], PRIORITY.index(r['state']), r['id']))
+    visible = rows[:64]
+    required = pr_required(lanes.parents[3]) if groups else False
+    for item in visible:
+        item['workflow'] = workflow(groups.get(ticket_key(item['key'])[1], {}), required)
+    return dict(observedAt=time.time(), rows=visible, truncated=len(rows) > 64)
 
 
 def publish_questions(lanes, dispatcher):
@@ -173,6 +293,10 @@ def save(folder, record, **changes):
     notify_states = ('asking', 'blocked')
     was_pending = record.get('state') in notify_states
     record.update(changes)
+    if changes.get('state') in ('answered', 'blocked'):
+        record['handed_back_at'] = time.time()
+    elif changes.get('state') == 'running':
+        record.pop('handed_back_at', None)
     asking = record.get('state') == 'asking'
     if not asking:
         record.pop('count', None)
@@ -185,13 +309,25 @@ def save(folder, record, **changes):
 
 def load(folder):
     row = json.loads((folder / 'record.json').read_text())
-    if row['id'] != folder.name:
+    if not isinstance(row, dict) or row.get('id') != folder.name:
         raise ValueError('dispatch identity mismatch')
     return row
 
 
-def current(folder):
+def resident_record(folder):
+    if (folder.resolve() != folder or (folder / 'record.json').is_symlink()
+            or not (folder / 'record.json').is_file() or (folder.parent / '.lock').is_symlink()
+            or (folder / 'terminal.lock').is_symlink() or (folder / 'record.tmp').is_symlink()):
+        raise ValueError('unsafe lane record')
     row = load(folder)
+    host = 'orca' if os.getenv('ORCA_PANE_KEY') else 'rex'
+    if row.get('host') != host or row.get('dispatcher') != host_identity(row):
+        raise ValueError('not this dispatcher')
+    return row
+
+
+def current(folder, reader=load):
+    row = reader(folder)
     if not row.get('open'):
         return row
     with (folder / 'terminal.lock').open('a') as lease:
@@ -199,7 +335,7 @@ def current(folder):
             fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return row
-        row = load(folder)
+        row = reader(folder)
         if row.get('open'):
             row['open'] = False
             if row['state'] in ACTIVE:
@@ -327,13 +463,31 @@ def dispatch(base, lanes, args):
     lanes.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (lanes / '.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        live = []
+        live, groups = [], {}
+        gate = args.role in ('pr-reviewer', 'qa')
+        ticket = args.key.partition(':')[2]
         for path in lanes.glob('*/record.json'):
-            previous = current(path.parent)
+            if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
+                raise ValueError('unsafe lane record')
+            previous = load(path.parent)
+            if not isinstance(previous.get('state'), str) or not isinstance(previous.get('key'), str):
+                raise ValueError('damaged lane record')
+            if (gate and previous.get('host') == row['host'] and previous.get('dispatcher') == parent
+                    and ticket_key(previous['key'])[1] == ticket):
+                index_stage(groups, previous, observed_state(lanes, previous))
+            elif previous.get('open'):
+                previous = current(path.parent)
             if 'manual_claim' in row and previous.get('manual_claim', {}).get('readbackId') == row['manual_claim']['readbackId']:
                 raise ValueError('Jira readback already used; read the claim again')
             if previous['state'] in ACTIVE or previous.get('open'):
                 live.append(previous)
+        stages = groups.get(ticket, {})
+        if 'ticket' in stages:
+            projection = workflow(stages, pr_required(base))
+            if projection['build'] != 'answered' or stages['ticket'].get('head') != row['base_head']:
+                raise ValueError('blocked, incomplete or stale Builder handback')
+            if args.role == 'qa' and projection['review'] not in ('approve', 'off'):
+                raise ValueError('QA requires current review approval on the Builder SHA')
         for r in live:
             if r['key'] == args.key or r['workspace'] == str(ws):
                 raise ValueError('active dispatch: ' + r['id'])
@@ -394,6 +548,8 @@ def reference(base, row, turn, ref):
             or not row.get('open') or row.get('state') != 'blocked' or row['turn'] != turn
             or not row['answer'].startswith('BLOCKED: REFERENCE\n')):
         raise ValueError('expected a matching open BLOCKED: REFERENCE turn')
+    if not isinstance(ref, str):
+        raise ValueError('expected a document citation')
     match = re.fullmatch(r'(docs/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.md):([1-9][0-9]{0,5})', ref)
     if not match or len(ref) > 240:
         raise ValueError('expected docs/path.md:LINE')
@@ -682,7 +838,8 @@ def main():
     reply.add_argument('--turn', type=int, required=True)
     reply.add_argument('--ref', required=True, metavar='docs/path.md:LINE')
     commands.add_parser('questions', help='List pending Ask and BLOCKED items without form data')
-    commands.add_parser('snapshot', help='Read this dispatcher’s worker states without changing them')
+    board = commands.add_parser('snapshot', help='Read this dispatcher’s worker states without changing them')
+    board.add_argument('--inspect', metavar='KEY_OR_ID')
     qa = commands.add_parser('qa-cell', help='Print the next verified Rex QA evidence or marker JS cell')
     qa.add_argument('id')
     close = commands.add_parser('close', help='Retire an idle worker after collecting its last turn')
@@ -701,14 +858,15 @@ def main():
     if args.command == 'qa-cell':
         print(qa_cell(base, lanes, args.id))
         return 0
-    if args.command in ('questions', 'snapshot', 'reply'):
+    if args.command in ('questions', 'snapshot', 'reply', 'result', 'close'):
         orca, rex = os.getenv('ORCA_PANE_KEY'), os.getenv('REX_BLOCK')
         if (bool(orca) == bool(rex) or os.getenv('ASTRA_REX_WORKER') or os.getenv('ASTRA_FULL_OMP_POLICY')
                 or os.getenv('ASTRA_DISPATCH') or git(base, 'rev-parse', '--absolute-git-dir') != str(base / '.git')):
             raise ValueError(f'{args.command} requires a single resident dispatcher at the base')
-        if args.command != 'reply':
-            reader = questions if args.command == 'questions' else snapshot
-            print(json.dumps(reader(lanes, 'orca' if orca else 'rex', orca or rex)))
+        if args.command in ('questions', 'snapshot'):
+            identity = (lanes, 'orca' if orca else 'rex', orca or rex)
+            data = questions(*identity) if args.command == 'questions' else snapshot(*identity, args.inspect)
+            print(json.dumps(data))
             return 0
     if args.command == 'dispatch':
         row = dispatch(base, lanes, args)
@@ -721,13 +879,11 @@ def main():
         if args.command == '_worker':
             with ExitStack() as resources:
                 return worker(base, folder, resources)
-        row = load(folder)
-        if row['dispatcher'] != host_identity(row) or (args.command == 'reply' and row.get('host') not in ('orca', 'rex')):
-            raise ValueError('not this dispatcher')
+        row = resident_record(folder)
         if args.command in ('close', 'reply'):
             with (lanes / '.lock').open('a') as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
-                row = current(folder)
+                row = current(folder, resident_record)
                 if (not row.get('interactive') or not row.get('open') or row['state'] in ACTIVE
                         or args.turn != row['turn'] or row['block'] == row['dispatcher']):
                     raise ValueError('expected an open idle worker at the collected turn')
@@ -757,23 +913,23 @@ def main():
                         if time.monotonic() >= deadline:
                             raise ValueError('terminal has not exited; keep the checkout')
                         time.sleep(0.1)
-            row = current(folder)
+            row = current(folder, resident_record)
         elif row.get('interactive'):
-            row = current(folder)
+            row = current(folder, resident_record)
             deadline = time.monotonic() + args.wait
             while row['state'] != 'asking' and (row['state'] in ACTIVE or (row.get('open') and row['turn'] <= args.after)):
                 left = deadline - time.monotonic()
                 if left <= 0:
                     break
                 time.sleep(min(0.25, left))
-                row = current(folder)
+                row = current(folder, resident_record)
             if args.after and row['turn'] <= args.after and row['state'] in ('answered', 'blocked'):
                 row.pop('answer', None)
                 row['state'] = 'waiting' if row.get('open') else 'closed'
         elif args.wait > 0 and row['state'] in ACTIVE:
             subprocess.run(['rex', 'wait', '-s', row['dispatcher'], row['block'], '--for', f'{args.wait}s', '--json'],
                            stdout=subprocess.DEVNULL)
-            row = load(folder)
+            row = resident_record(folder)
     print(json.dumps(row, ensure_ascii=False))
     return (row.get('exit_code') or 1) if row['state'] == 'failed' else 0
 

@@ -1,7 +1,7 @@
 // Loaded explicitly by astra-launch.py. OMP rebinds the extension in subagents;
 // their ctx.agent.name changes, but the launch role still governs their calls.
 import { execFile, execFileSync } from 'node:child_process';
-import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { lstatSync, readFileSync, realpathSync, watch } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { createServer } from 'node:net';
 import { basename, dirname, relative, resolve, sep } from 'node:path';
@@ -270,6 +270,159 @@ function evidenceCommit(cwd) {
         && destination(resolve(cwd, entry.slice(3))) === resolve(cwd, entry.slice(3)));
 }
 
+// Native transport for Thomas. Keep the supervisor authoritative for claims, gates,
+// worker identity and turn checks; never expose its private records or stderr.
+function installDispatcherTools(pi, role) {
+    const name = 'astra_worker';
+    const env = process.env;
+    const { REX_BLOCK: rex, ORCA_PANE_KEY: orca } = env;
+    const host = rex ? 'rex' : 'orca';
+    const supervisor = fileURLToPath(new URL('./astra-rex.py', import.meta.url));
+    const prefixes = { builder: 'ticket', shaper: 'spec', 'pr-reviewer': 'review', qa: 'qa',
+        dev: 'dev', 'quick-builder': 'quick-builder' };
+    const fields = {
+        snapshot: [], inspect: ['target'], result: ['id', 'after'],
+        dispatch: ['role', 'key', 'workspace', 'brief', 'kind', 'claimReadback'],
+        reply: ['id', 'turn', 'ref'], close: ['id', 'turn'],
+    };
+    const matches = (value, pattern) => typeof value === 'string' && pattern.test(value);
+    const dispatchId = value => matches(value, /^[0-9a-f]{32}$/);
+    const path = value => matches(value, /^(?!-)[^\x00-\x1f\x7f]{1,4096}$/) && value.trim();
+    let session, focused = true;
+    function resident() {
+        const flag = process.argv.indexOf('--agent-name');
+        return role === 'thomas' && flag >= 0 && process.argv[flag + 1] === role && !!rex !== !!orca &&
+            env.REX_BLOCK === rex && env.ORCA_PANE_KEY === orca && env.HERDR_ENV !== '1' &&
+            !env.ASTRA_FULL_OMP_POLICY && !env.ASTRA_REX_WORKER && !env.ASTRA_DISPATCH &&
+            !env.ASTRA_REX_EVENTS && !env.ASTRA_REX_CONTROL && !env.GIT_DIR && !env.GIT_WORK_TREE && !env.GIT_INDEX_FILE;
+    }
+    function eligible(ctx) {
+        return resident() && ctx.agent?.kind === 'main' && ctx.agent.name === role &&
+            (ctx.mode === 'print' || ctx.mode === 'json' || (ctx.mode === 'tui' && ctx.hasUI)) &&
+            realpathSync(ctx.cwd) === base && lstatSync(resolve(base, '.git'), { throwIfNoEntry: false })?.isDirectory();
+    }
+    function current(ctx) {
+        return session && focused && session.cwd === ctx.cwd && session.mode === ctx.mode &&
+            session.id === ctx.sessionManager.getSessionId() && eligible(ctx);
+    }
+    function argv(input) {
+        if (!input || typeof input.action !== 'string' || !Object.hasOwn(fields, input.action) ||
+            Object.keys(input).some(k => k !== 'action' && !fields[input.action].includes(k))) return;
+        const { action, target, id, turn, after, ref, role, key, workspace, brief, kind, claimReadback } = input;
+        if (action === 'snapshot') return ['snapshot'];
+        if (action === 'inspect') {
+            if (matches(target, /^(?:ticket:)?[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/)) return ['snapshot', '--inspect', target];
+            return;
+        }
+        if (action === 'dispatch') {
+            if (typeof role !== 'string' || !Object.hasOwn(prefixes, role) ||
+                !matches(key, /^[a-z-]+:[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/) || !key.startsWith(prefixes[role] + ':') ||
+                !path(workspace) || !path(brief) || (orca && (role !== 'builder' || !kind)) ||
+                (kind !== undefined && (role !== 'builder' || !['quick', 'full'].includes(kind))) ||
+                (claimReadback !== undefined && (role !== 'builder' || !path(claimReadback)))) return;
+            const args = ['dispatch', role, key, '--workspace', workspace, '--brief', brief];
+            if (orca) args.push('--orca');
+            if (kind) args.push('--kind', kind);
+            if (claimReadback) args.push('--claim-readback', claimReadback);
+            return args;
+        }
+        if (!dispatchId(id)) return;
+        if (action === 'result') {
+            if (after === undefined) return ['result', id];
+            if (Number.isSafeInteger(after) && after >= 0) return ['result', id, '--after', String(after)];
+            return;
+        }
+        if (!Number.isSafeInteger(turn) || turn < 1) return;
+        if (action === 'close') return ['close', id, '--turn', String(turn)];
+        if (matches(ref, /^docs\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.md:[1-9][0-9]{0,5}$/) &&
+            ref.length <= 240) return ['reply', id, '--turn', String(turn), '--ref', ref];
+    }
+
+    function check(toolName, input, parentToolCallId, ctx) {
+        if (toolName === name && (parentToolCallId !== undefined || !current(ctx) || !argv(input)))
+            return { block: true, reason: 'Requires a direct resident Thomas call and exact worker arguments.' };
+    }
+    if (!resident() || !pi.zod || !pi.registerTool) return check;
+    const base = realpathSync(process.cwd());
+    // A replacement session must not inherit the original registration.
+    const retire = () => { session = null; };
+    pi.on('session_switch', retire);
+    pi.on('session_shutdown', retire);
+    pi.on('agent_view_changed', ({ agentId }) => { focused = agentId === undefined; });
+    pi.on('session_start', (_, ctx) => {
+        if (session !== undefined || !eligible(ctx)) return;
+        const id = ctx.sessionManager.getSessionId();
+        if (!id) return;
+        session = { cwd: ctx.cwd, mode: ctx.mode, id };
+        const z = pi.zod;
+        pi.registerTool({
+            name, label: 'Astra worker', loadMode: 'essential',
+            description: 'Resident Thomas only. action: snapshot; inspect(target=ticket or dispatch ID); ' +
+                'result(id,after?=last completed turn) returns metadata, not handback or gate proof; ' +
+                'dispatch(role,key,workspace,brief,kind?,claimReadback?) after dispatch-ticket checks, paths only, ' +
+                'Orca requires builder + tracker kind; reply(id,turn,ref=docs/path.md:LINE) only to BLOCKED: REFERENCE; ' +
+                'close(id,turn) only after collecting that idle turn. Never answer owner Ask or retry blindly.',
+            parameters: z.object({
+                action: z.enum(Object.keys(fields)), target: z.string().optional(), id: z.string().optional(),
+                after: z.number().optional(), turn: z.number().optional(), ref: z.string().optional(),
+                role: z.enum(Object.keys(prefixes)).optional(), key: z.string().optional(),
+                workspace: z.string().optional(), brief: z.string().optional(), kind: z.enum(['quick', 'full']).optional(),
+                claimReadback: z.string().optional(),
+            }),
+            async execute(_callId, input, signal, _update, ctx) {
+                const args = argv(input);
+                if (!args || !current(ctx) || signal?.aborted) throw new Error('Invalid Astra worker call or session.');
+                const { action, id, turn, ref } = input;
+                const failure = new Error('Worker operation unavailable or refused. Inspect state before retrying.');
+                const data = await new Promise((accept, reject) => {
+                    execFile('python3', ['-I', supervisor, ...args], { cwd: base, signal,
+                        timeout: action === 'dispatch' ? 45000 : 20000, maxBuffer: 512 * 1024 }, (error, stdout) => {
+                        try {
+                            const row = JSON.parse(stdout);
+                            // result and close can report a failed worker with a nonzero exit.
+                            if (error && !(Number.isInteger(error.code) && ['result', 'close'].includes(action) &&
+                                row.state === 'failed')) return reject(failure);
+                            accept(row);
+                        } catch { reject(failure); }
+                    });
+                });
+                if (!current(ctx) || signal?.aborted || !data) throw failure;
+                let result;
+                if (args[0] === 'snapshot') {
+                    // The supervisor already projects the public, scoped workflow rows.
+                    const { observedAt, rows, truncated } = data;
+                    if (!Number.isFinite(observedAt) || !Array.isArray(rows) || rows.length > 64 ||
+                        rows.some(row => row.host !== host || !dispatchId(row.id))) throw failure;
+                    result = { observedAt, rows, truncated };
+                } else if (action === 'reply') {
+                    if (data.id !== id || data.turn !== turn || typeof data.submitted !== 'string' ||
+                        !/^[0-9a-f]{40}:/.test(data.submitted) || data.submitted.slice(41) !== ref) throw failure;
+                    result = { id, turn, submitted: data.submitted };
+                } else {
+                    if (data.host !== host || data.dispatcher !== (rex || orca) || !dispatchId(data.id) ||
+                        (id && id !== data.id) || (action === 'close' && data.turn !== turn) ||
+                        !Number.isSafeInteger(data.turn) || data.turn < 0 ||
+                        !['starting', 'running', 'asking', 'blocked', 'answered', 'failed', 'waiting', 'closed'].includes(data.state))
+                        throw failure;
+                    result = { id: data.id, host, state: data.state, turn: data.turn,
+                        open: typeof data.open === 'boolean' ? data.open : null };
+                    for (const key of ['key', 'role', 'kind', 'runtime', 'model', 'effort']) {
+                        if (matches(data[key], /^[\w:@.+-]{1,128}(?:\/[\w:@.+-]+)?$/)) result[key] = data[key];
+                    }
+                    for (const key of ['base_head', 'head']) {
+                        if (matches(data[key], /^[0-9a-f]{40}$/)) result[key] = data[key];
+                    }
+                    if (action === 'result') result.referenceRequested = data.state === 'blocked' && data.open === true &&
+                        data.role === 'builder' && data.runtime === 'omp' && data.interactive === true &&
+                        typeof data.answer === 'string' && data.answer.startsWith('BLOCKED: REFERENCE\n');
+                }
+                return { content: [{ type: 'text', text: JSON.stringify(result) }] };
+            },
+        });
+    });
+    return check;
+}
+
 // Presentation only. The supervisor owns identity checks, record reads and state.
 function installBoard(pi, role) {
     const env = process.env;
@@ -310,6 +463,7 @@ function installBoard(pi, role) {
         const old = session;
         session = undefined;
         if (!old) return;
+        old.watcher?.close();
         try { hide(old); } finally { old.ctx.ui.setStatus('astra', undefined); }
     }
     // Detached callbacks must not bring down OMP or interfere with tool authorization.
@@ -334,6 +488,39 @@ function installBoard(pi, role) {
         }
         s.ctx.ui.setStatus('astra', line);
     }
+    // A bell is only a hint to read the current result; never forward a worker's text.
+    function deliver(s) {
+        if (!s.pending.size || !current(s) || !s.ctx.isIdle() || s.ctx.hasPendingMessages() ||
+            s.ctx.ui.getEditorText()) return;
+        const entries = [...s.pending.values()];
+        const more = entries.length > 6 ? ` +${entries.length - 6} more` : '';
+        const content = `Dispatcher inbox: ${entries.slice(0, 6).join('; ')}${more}. Check current status and evidence. No authorization. Ask is owner-only.`;
+        s.pending.clear();
+        pi.sendMessage({ customType: 'astra-inbox', attribution: 'agent', display: false, content },
+            { deliverAs: 'nextTurn', triggerTurn: s.wake });
+    }
+    function observe(s, rows) {
+        const updates = [];
+        for (const r of rows) {
+            const prev = s.seen.get(r.id);
+            if (!Number.isSafeInteger(r.turn) || r.turn < 0 || (prev && r.turn < prev.turn)) continue;
+            const turn = r.turn;
+            const gap = prev && (turn > prev.turn + 1 || (turn === prev.turn && prev.gap));
+            const event = `${turn}:${r.state}:${r.state === 'asking' ? r.epoch : ''}`;
+            s.seen.set(r.id, { turn, gap, event });
+            if (prev?.event === event) continue;
+            s.pending.delete(r.id);
+            if (!s.observed || !['asking', 'failed', 'blocked', 'answered'].includes(r.state)) continue;
+            const kind = r.state === 'answered' ? 'Reply received' : r.state;
+            const note = `${kind} · ${text(r.key, 36)} t${turn}`;
+            updates.push(note);
+            if (r.state !== 'asking') s.pending.set(r.id, note);
+        }
+        for (const id of s.pending.keys()) if (!rows.some(r => r.id === id)) s.pending.delete(id);
+        if (updates.length) s.ctx.ui.notify(updates.slice(0, 3).join(' · ') +
+            (updates.length > 3 ? ` +${updates.length - 3}` : ''), 'info');
+        if (s.pending.size && pi.sendMessage) deliver(s);
+    }
     function render(s, data) {
         const { observedAt, rows, truncated } = data;
         if (!Number.isFinite(observedAt) || observedAt <= 0 || !Array.isArray(rows) || rows.length > 64 ||
@@ -342,7 +529,8 @@ function installBoard(pi, role) {
         if (observedAt < s.observed) throw new Error('Stale snapshot');
         const stamp = new Date(observedAt * 1000).toISOString().slice(11, 19) + 'Z';
         const width = process.stdout.columns || 100;
-        const lines = [], replies = [];
+        observe(s, rows);
+        const lines = [];
         let working = 0, answered = 0, asking = 0, unknown = 0, attention = 0;
         for (const r of rows) {
             const prev = s.seen.get(r.id);
@@ -351,33 +539,65 @@ function installBoard(pi, role) {
             const state = valid && states.has(r.state) ? r.state : 'unknown';
             const gap = valid && prev && (turn > prev.turn + 1 || (turn === prev.turn && prev.gap));
             const ticket = text(r.key, width < 70 ? 12 : 22);
-            if (state === 'answered') {
-                answered++;
-                if (s.observed && (!prev || turn > prev.reply)) replies.push(`${ticket} t${turn}`);
-            } else if (state === 'asking') asking++;
+            if (state === 'answered') answered++;
+            else if (state === 'asking') asking++;
             else if (state === 'unknown') unknown++;
             else if (state === 'blocked' || state === 'failed') attention++;
             else working++;
-            if (valid) s.seen.set(r.id, { turn, gap, reply: state === 'answered' ? turn : prev?.reply ?? -1 });
+            if (s.inspect && r.id !== s.inspect && r.key !== s.inspect && r.key?.split(':').at(-1) !== s.inspect) continue;
+            if (s.view === 'attention' && !['asking', 'blocked', 'failed', 'unknown'].includes(state) &&
+                !(state === 'answered' && r.open)) continue;
             if (lines.length >= 8) continue;
             const tab = r.open === true ? 'open' : r.open === false ? 'closed' : '?';
             let line = `${text(r.role, 12)} ${ticket} t${turn ?? '?'} ${state}${gap ? ' (gap)' : ''}`;
             if (width >= 70) line += ` · ${tab} · ${text(r.runtime, 8)}`;
             if (width >= 94) line += ` ${text(r.model, 25)} ${text(r.effort, 8)}`;
             lines.push(line);
+            if (s.inspect) {
+                const safe = v => typeof v === 'string' && /^[\w .:()/-]{1,72}$/.test(v) ? v : 'unknown';
+                const flow = r.workflow || {};
+                lines.push(`  ${text(r.id, 32)} · SHA ${text(r.head, 12)}`,
+                    `  Build ${safe(flow.build)} · Review ${safe(flow.review)} · QA ${safe(flow.qa)}`,
+                    `  Next: ${safe(flow.next)}`);
+            } else if (r.workflow?.next && /^[\w .:()/-]{1,72}$/.test(r.workflow.next) && width > 100) {
+                lines[lines.length - 1] += ` · ${r.workflow.next}`;
+            }
         }
         s.observed = observedAt;
-        s.summary = `${label} · ${working} working ${asking} asking ${answered} replies ${attention} blocked/failed ${unknown} unknown · observed ${stamp}${truncated ? ' (partial)' : ''}`;
+        s.summary = `${label} · ${working} working ${asking} asking ${answered} replies ${attention} blocked/failed ${unknown} unknown · ${stamp}${truncated ? ' (partial)' : ''}${s.wake ? ' · wake on' : ''}`;
         status(s);
-        if (!lines.length) lines.push('No workers recorded');
-        if (truncated || rows.length > 8) lines.push('Truncated · use snapshot for more');
-        s.ctx.ui.setWidget('astra', [`Observed ${stamp} · evidence not checked${width >= 94 ? ' · launch model/effort' : ''}`, ...lines]);
-        for (const reply of replies) s.ctx.ui.notify(`Reply received · ${reply}`, 'info');
+        if (!s.visible) return;
+        if (!lines.length) lines.push(s.view === 'attention' ? 'No open items need attention' : 'No matching workers recorded');
+        if (truncated || lines.length >= 8) lines.push('Limited view · use snapshot --inspect KEY for details');
+        const title = s.inspect ? `Inspect ${s.inspect}` : s.view === 'attention' ? 'Attention' : 'Workers';
+        s.ctx.ui.setWidget('astra', [`${title} · ${stamp} · wake ${s.wake ? 'on' : 'off'} · not a gate`, ...lines]);
     }
-    // Sample only while visible. One read per window coalesces atomic replacements
-    // without recursive filesystem watches following untrusted lane directories.
+    // Atomic record replacements wake the inbox even when the widget is hidden.
+    // Keep one read in flight, with a slower reconciliation tick for missed events.
+    function schedule(s, delay) {
+        clearTimeout(s.timer);
+        s.timer = setTimeout(safely(() => refresh(s)), delay);
+        s.timer.unref();
+    }
+    function listen(s) {
+        if (s.watcher || s.noWatch) return;
+        const lanes = resolve(s.cwd, '.astraler/state/lanes/rex');
+        try {
+            if (realpathSync(lanes) !== lanes) return;
+            const watcher = watch(lanes, { recursive: true, persistent: false }, safely((_, filename) => {
+                if (!current(s) || (filename && !filename.endsWith('record.json'))) return;
+                if (s.child) s.dirty = true;
+                else schedule(s, 180);
+            }));
+            s.watcher = watcher;
+            watcher.on('error', safely(() => { watcher.close(); s.watcher = undefined; s.noWatch = true; }));
+        } catch (err) {
+            if (err.code !== 'ENOENT') s.noWatch = true;
+        }
+    }
     function refresh(s) {
-        if (!current(s) || !s.visible || s.child) return;
+        if (!current(s) || s.child) return;
+        listen(s);
         clearTimeout(s.timer);
         let child;
         const finish = safely((error, stdout) => {
@@ -385,15 +605,16 @@ function installBoard(pi, role) {
             s.child = undefined;
             try {
                 if (error) throw error;
-                render(s, JSON.parse(stdout));
+                const data = JSON.parse(stdout);
+                render(s, data);
             } catch {
                 const last = s.observed ? new Date(s.observed * 1000).toISOString() : 'never';
                 s.summary = `${label} · stale · last observed ${last}`;
                 status(s);
-                s.ctx.ui.setWidget('astra', [`Snapshot unavailable · stale · last observed ${last}`]);
+                if (s.visible) s.ctx.ui.setWidget('astra', [`Snapshot unavailable · stale · last observed ${last}`]);
             }
-            s.timer = setTimeout(safely(() => refresh(s)), 3000);
-            s.timer.unref();
+            schedule(s, s.dirty ? 180 : s.visible || s.pending.size ? 3000 : s.watcher ? 30000 : 5000);
+            s.dirty = false;
         });
         try {
             if (!lstatSync(supervisor).isFile()) throw new Error('Invalid supervisor');
@@ -407,8 +628,27 @@ function installBoard(pi, role) {
         const s = session;
         if (!s || !current(s, ctx)) return;
         const action = args.trim();
-        if (action && action !== 'refresh') return ctx.ui.notify('Use /astra or /astra refresh', 'info');
-        if (!action && s.visible) return hide(s);
+        if (action === 'wake on' || action === 'wake off') {
+            s.wake = action === 'wake on';
+            ctx.ui.notify(`Thomas automatic turns ${s.wake ? 'enabled for this session' : 'disabled'}`, 'info');
+            if (s.visible) refresh(s);
+            return;
+        }
+        const inspect = /^inspect ([A-Za-z0-9][\w.:-]{0,127})$/.exec(action);
+        if (action && !inspect && !['attention', 'refresh', 'all'].includes(action))
+            return ctx.ui.notify('/astra [all | attention | inspect KEY | refresh | wake on|off]', 'info');
+        if (!action && s.visible) {
+            hide(s);
+            s.inspect = undefined;
+            schedule(s, 250);
+            return;
+        }
+        if (action !== 'refresh') {
+            s.child?.kill();
+            s.child = undefined;
+            s.view = action;
+            s.inspect = inspect?.[1];
+        }
         if (!s.visible) ctx.ui.setWidget('astra', ['Reading snapshot…']);
         s.visible = true;
         refresh(s);
@@ -417,9 +657,10 @@ function installBoard(pi, role) {
         reset();
         if (!eligible(ctx)) return;
         session = { ctx, id: ctx.sessionManager.getSessionId(), cwd: ctx.cwd, focused: true,
-            observed: 0, seen: new Map() };
+            observed: 0, seen: new Map(), pending: new Map(), wake: false };
+        if (!worker) schedule(session, 200);
         if (!worker && !registered) {
-            pi.registerCommand('astra', { description: 'Toggle worker snapshot or refresh', handler: command });
+            pi.registerCommand('astra', { description: 'Workers · attention · inspect KEY · refresh · wake on|off', handler: command });
             registered = true;
             // OMP 19.7 resolves late commands but caches suggestions before session_start.
             // Otherwise Enter on /astra can run an unrelated fuzzy-matched skill instead.
@@ -455,7 +696,11 @@ function installBoard(pi, role) {
         if (!s.focused) {
             hide(s);
             s.ctx.ui.setStatus('astra', undefined);
-        } else if (current(s, ctx)) status(s);
+        } else if (current(s, ctx)) {
+            status(s);
+            s.inspect = undefined;
+            if (!worker) refresh(s);
+        }
     }));
     pi.on('session_shutdown', safely(reset));
 }
@@ -465,6 +710,7 @@ export default function (pi) {
     const role = process.argv[flag + 1];
     if (flag < 0 || !role) throw new Error('Missing Astragentic launch role');
     try { installBoard(pi, role); } catch { /* Optional UI must not disable the guard. */ }
+    const checkDispatcherTool = installDispatcherTools(pi, role);
 
     if (process.env.ASTRA_REX_WORKER && process.env.ASTRA_REX_EVENTS) {
         const [python, ...args] = JSON.parse(process.env.ASTRA_REX_EVENTS);
@@ -550,7 +796,9 @@ export default function (pi) {
         });
     }
 
-    pi.on('tool_call', async ({ toolName, input }, ctx) => {
+    pi.on('tool_call', async ({ toolName, input, parentToolCallId }, ctx) => {
+        const refusal = checkDispatcherTool(toolName, input, parentToolCallId, ctx);
+        if (refusal) return refusal;
         const pin = process.env.ASTRA_FULL_OMP_POLICY;
         if (pin) {
             const stop = {block:true, reason:'Policy-only session: verify the pinned diff, selective commit and named base push only.'};

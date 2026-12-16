@@ -66,10 +66,32 @@ Replace the example with the actual reference. Submission is not delivery proof:
 for the next turn, never repeat blindly. No free text, Ask response or scope changes.
 Leave busy tabs and unsent edits alone. Other blockers need an authorized new brief.
 
-In interactive OMP Thomas use `/astra` to toggle the board and `/astra refresh` to
-refresh. In the primary checkout `python3 scripts/astra-rex.py snapshot` gives the same
-scoped metadata to other dispatchers. Only this host and pane's records are shown, up to
-64 with open rows first. Unknown or stale state needs inspection; an answer is not a gate.
+### OMP Thomas inbox
+
+On Rex or Orca in the primary checkout, use the native `astra_worker` tool directly.
+Use `snapshot` to recover after restarting in the **same** pane, `inspect` with target
+(ticket or dispatch ID) for the latest stage evidence, and `result` with id and optional
+after for metadata. Read the full handback via the existing result CLI. Never infer
+approval from a bell. Do not adopt another pane's records or dispatch duplicates.
+
+After the usual checks below, `dispatch` takes role, key, workspace and brief paths,
+plus kind and claimReadback when applicable. Use `reply` with id, turn and ref only
+for the document request above; `close` takes id and the last collected turn. On a
+refusal or timeout inspect current state; never retry a side effect blindly.
+
+`/astra` toggles the widget; `/astra all`, `/astra attention`, `/astra inspect KEY` and
+`/astra refresh` are read-only. The inbox stays active when hidden. A restart recovers
+current records, not a replay of past notifications. The first read is silent. New Ask
+forms notify the owner only. Replies, failures and blockers can reach Thomas on the
+next turn. Only the owner should use `/astra wake on` to allow extra model turns when
+idle; `/astra wake off` or a new session restores passive delivery. A worker cannot
+approve an action. Recheck the latest state before acting.
+
+`python3 scripts/astra-rex.py snapshot --inspect KEY` filters this dispatcher's records
+before the 64-row limit. For a matching Builder, detach review and QA at its handed-back
+SHA. With the PR gate enabled, require an independent current `approve` handback before
+QA. `off` refers only to that PR gate, not native review. The projected next step is a
+hint; verify the provider, report and merge requirements separately.
 
 ## Rex workers
 

@@ -219,6 +219,95 @@ console.log(Boolean(result?.block));
         self.assertTrue(board['truncated'])
         self.assertEqual(len(board['rows']), 64)
         self.assertEqual(board['rows'][0]['id'], stale.name)
+        last = record(90, key='ticket:TRA-123', role='builder', dispatched_at=1,
+                      head='a' * 40, qa_required='none')
+        for scope in ('TRA-123', 'ticket:TRA-123', last.name):
+            detail = self.cli('snapshot', '--inspect', scope)
+            self.assertEqual([r['id'] for r in detail['rows']], [last.name])
+            self.assertFalse(detail['truncated'])
+            self.assertEqual(detail['rows'][0]['workflow']['qa'], 'none')
+        self.assertEqual(self.cli('snapshot', '--inspect', last.name, REX_BLOCK='other')['rows'], [])
+
+    def test_resident_scope_precedes_reconciliation(self):
+        job = self.dispatch()
+        lane = self.base / '.astraler/state/lanes/rex' / job['id']
+        record = lane / 'record.json'
+        job.update(interactive=True, open=True, state='running')
+        for host in (None, 'orca'):
+            record.write_text(json.dumps(dict(job, host=host)))
+            self.assertIn('not this dispatcher', self.cli('result', job['id'], code=1))
+        record.write_text(json.dumps(job))
+        self.assertIn('not this dispatcher', self.cli('result', job['id'], REX_BLOCK='other', code=1))
+        record.rename(self.base / 'outside')
+        record.symlink_to(self.base / 'outside')
+        for cmd in [('result',), ('close', '--turn', '0'), ('reply', '--turn', '0', '--ref', 'docs/a.md:1')]:
+            self.assertIn('unsafe lane', self.cli(cmd[0], job['id'], *cmd[1:], code=1))
+        self.assertFalse((lane / 'terminal.lock').exists())
+        self.assertEqual(json.loads(record.read_text()), job)
+
+    def test_ticket_projection_and_gate_dispatch_share_latest_owned_proof(self):
+        sha = self.git('rev-parse', 'HEAD')
+        lanes = self.base / '.astraler/state/lanes/rex'
+        with self.orch.open('a') as out:
+            out.write('| pr-reviewer | omp | demo/model | high | |\n')
+
+        def record(n, **changes):
+            folder = lanes / f'{n:032x}'
+            folder.mkdir(parents=True, exist_ok=True)
+            row = dict(host='rex', dispatcher='parent', id=folder.name, state='answered', turn=1,
+                       key='ticket:A-1', role='builder', head=sha, qa_required='verify',
+                       dispatched_at=n, open=False, answer='PRIVATE')
+            row.update(changes)
+            (folder / 'record.json').write_text(json.dumps(row))
+            return folder.name
+
+        def project(scope='A-1'):
+            board = self.cli('snapshot', '--inspect', scope)
+            self.assertNotIn('PRIVATE', json.dumps(board))
+            return board['rows'][0]['workflow']
+
+        record(9, dispatcher='other', state='blocked')
+        record(8, host='orca', state='blocked')
+        record(1, state='blocked')
+        self.assertIn('Builder', self.dispatch('pr-reviewer', 'review:A-1', code=1))
+        record(1, head='b' * 40)
+        self.assertIn('Builder', self.dispatch(code=1))
+        builder = record(1)
+        self.assertEqual(project(), dict(build='answered', review='off', qa='missing', next='qa'))
+        self.assertEqual(self.dispatch()['key'], 'qa:A-1')
+        self.work()
+        gate = self.base / '.astraler/project/review-gate'
+        gate.parent.mkdir(parents=True, exist_ok=True)
+        gate.write_text('pr\n')
+        record(1, dispatched_at=time.time())
+        self.assertEqual(project(), dict(build='answered', review='missing', qa='stale', next='review'))
+        self.assertIn('approval', self.dispatch(code=1))
+        proof = f'Verdict: approve\nReviewed: {sha}'
+        self.brief.write_text(proof)
+        self.dispatch('pr-reviewer', 'review:A-1')
+        self.work()
+        self.assertEqual(project(builder)['qa'], 'stale')
+        self.assertEqual(project(builder)['next'], 'qa')
+        self.brief.write_text('Verdict: PASS')
+        self.dispatch()
+        self.work()
+        self.assertEqual(project(), dict(build='answered', review='approve', qa='PASS', next='verify'))
+        for answer, label in [('looks approved', 'unknown'), ('Verdict: approve', 'unknown'),
+                              (proof + '\nVerdict: changes', 'unknown'),
+                              (proof.replace(sha, 'b' * 40), 'stale'), (proof.replace('approve', 'changes'), 'changes')]:
+            record(2, role='pr-reviewer', key='review:A-1', base_head=sha,
+                   dispatched_at=time.time() + 1, answer=answer)
+            self.assertEqual(project()['review'], label)
+            self.assertIn('approval', self.dispatch(code=1))
+        # A later handback on the same lane invalidates the earlier review, even at the same SHA.
+        record(1, handed_back_at=time.time() + 2, turn=2)
+        self.assertEqual(project()['review'], 'stale')
+        self.assertIn('approval', self.dispatch(code=1))
+        record(3, dispatched_at=time.time() + 2)
+        self.assertEqual(project()['review'], 'stale')
+        record(4, dispatched_at=[], head={}, state=['answered'])
+        self.assertEqual(project()['build'], 'unknown')
+        self.assertIn('damaged lane record', self.dispatch(code=1))
 
     @unittest.skipUnless(shutil.which('node'), 'requires Node')
     def test_reply_is_one_pinned_reference_only_for_idle_requesting_builder(self):

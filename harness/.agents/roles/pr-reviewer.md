@@ -59,6 +59,8 @@ session, QA after the Approve when owed.
 5. **A later round reads only the delta**, `git diff <last Reviewed>..HEAD`, plus anything it
    touches. Two rounds; a later one only when Thomas orders it, to read the last fixes.
 6. **End your turn after the verdict** (and write the handback file if your brief names one).
+   On Rex, after posting, repeat the exact plain `Verdict:` and `Reviewed:` lines once in
+   the final answer. Never report `approve` if posting failed. Thomas checks the PR itself.
    Thomas routes `changes` to the Builder, and on `approve` merges directly for `QA: none` or
    dispatches QA for `QA: walk|probe|verify`.
 
