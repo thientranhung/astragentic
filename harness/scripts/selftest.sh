@@ -2208,7 +2208,7 @@ const [,, modDir, root, tsPath, mode] = process.argv
 const isPane = mode === 'pane' || mode === 'qapane' || mode === 'qagate' || mode === 'reviewpane' || mode === 'orcapane' || mode === 'shaperpane' || mode === 'lensoff' || mode === 'recordpane'
 const isOrca = mode === 'orcapane'
 const isOrcaResume = String(mode).startsWith('orcaresume')  // 6.1.9: a pane Orca restored with a bare `claude --resume`
-const isOrcaHost = isOrca || mode === 'orcadisp' || isOrcaResume  // 6.1.1: a dispatcher at the root of an Orca-hosted session
+const isOrcaHost = isOrca || mode === 'orcadisp' || mode === 'orcaask' || isOrcaResume  // 6.1.1: a dispatcher at the root of an Orca-hosted session
 const ts = require(tsPath)
 const src = fs.readFileSync(path.join(modDir, 'hooks/register.tsx'), 'utf8')
 const js = ts.transpileModule(src, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React, jsxFactory: 'h', jsxFragmentFactory: 'Fragment' } }).outputText
@@ -2266,6 +2266,41 @@ const rows = async () => (await engine.read($, { id: 'astragentic-dispatch.board
 const leaves = n => n == null || n === false ? [] : Array.isArray(n) ? n.flatMap(leaves) : typeof n === 'object' ? leaves(n.children) : [String(n)]
 const band = async () => leaves(await fire('ui.render', { component: 'AbovePrompt', props: {} }, async () => null)).join('').replace(/\s+/g, ' ').trim()
 ;(async () => {
+  if (mode === 'orcaask') {
+    const assert = require('node:assert/strict')
+    const dir = path.join(root, '.astraler/state/lanes/rex')
+    const record = path.join(root, '.astraler/state/dispatch-record.json')
+    fs.unlinkSync(record) // Orca OMP workers have no Claude record
+    fs.mkdirSync(dir, { recursive: true })
+    const ask = { id: 'a'.repeat(32), key: 'ticket:AB-5', turn: 2, count: 1, epoch: 1, text: 'PRIVATE' }
+    const bells = []
+    $.prompt.submit = async p => { bells.push(p.text) }
+    fs.writeFileSync(path.join(dir, '.questions-tab6:leaf6'), JSON.stringify([{ ...ask, key: 'ticket:OTHER' }]))
+    await fire('session.start', { cwd: root }, async () => ({}))
+    await every()
+    const marker = path.join(dir, '.questions-tab5:leaf5')
+    fs.writeFileSync(marker, '{'); await every()
+    fs.writeFileSync(marker, JSON.stringify([null, ...[{ key: 'ticket:X\nPRIVATE' }, { count: '1' }, { turn: -1 }, { id: 'bad' }, { epoch: 1.5 }].map(p => ({ ...ask, ...p }))]))
+    await every()
+    assert.equal(bells.length, 0)
+    fs.writeFileSync(marker, JSON.stringify([ask])); await every(); await every()
+    assert.equal(bells.length, 1)
+    assert.match(bells[0], /ticket:AB-5.*turn 2.*Owner action required: open that worker tab/i)
+    assert.doesNotMatch(bells[0], /PRIVATE|TURN-END|RECEIVED/)
+    fs.unlinkSync(marker); await every()
+    fs.writeFileSync(marker, JSON.stringify([{ ...ask, epoch: 2 }]))
+    await every(); await every()
+    assert.equal(bells.length, 2)
+    fs.writeFileSync(marker, JSON.stringify([{ ...ask, blocked: true, epoch: 2 }]))
+    await every(); await every()
+    assert.equal(bells.length, 3)
+    assert.match(bells[2], /BLOCKED.*result a{32}/)
+    assert.doesNotMatch(bells[2], /PRIVATE|Owner action required/)
+    assert.equal(fs.existsSync(record), false)
+    assert.equal(orcaCalls.some(argv => argv.includes('send')), false)
+    console.log('Orca Ask replay passed')
+    return
+  }
   if (mode === 'tracker') {
     // 4.4.0: the tracker is read on events, never on the band's 30 s tick
     const calls = () => { try { return fs.readFileSync(path.join(root, 'tracker-calls'), 'utf8').length } catch { return 0 } }
@@ -2469,8 +2504,23 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
     const cmdOf = async (command) => { let ran = false; const r = await fire('tool.call', { tool: 'Bash', command }, async () => { ran = true; return {} }); return `${r?.deny ? 'deny' : 'pass'}:${ran ? 'ran' : 'held'}:${String(r?.deny ?? '').includes('pass it literally') ? 'literal' : '-'}` }
     const closeSubst = await cmdOf('cd /p && orca terminal close --terminal $(python3 -c "import json;print(json.load(open(\'x\'))[\'AB-1\'][\'terminal\'])") --tab --json')
     const closeBacktick = await cmdOf('orca terminal close --terminal `cat h` --tab')
+    // Nizzy: the pipeline succeeded but the loop hid both targets from the record hook.
+    const closeFlow = [
+      await cmdOf('echo "mine=$ORCA_TERMINAL_HANDLE" && for t in term_one term_two; do orca terminal close --terminal $t 2>&1 | tail -2; done'),
+      await cmdOf('if true; then /usr/local/bin/orca terminal close --terminal="${t}"; fi'),
+      await cmdOf('if false; then :; else orca terminal close --terminal term_$suffix; fi'),
+      await cmdOf('echo "for t in term_one; do orca terminal close --terminal $t; done"'),
+      await cmdOf('cat <<\'EOF\'\nfor t in term_one; do orca terminal close --terminal $t; done\nEOF'),
+    ]
+    const beforeLiteral = JSON.parse(fs.readFileSync(recPath, 'utf8'))['AB-1']
+    const closeUntouched = beforeLiteral?.terminal === 'term_dead' && !beforeLiteral.tab_closed_at
     const closeLiteral = await cmdOf('orca terminal close --terminal term_dead --tab --json')
     const closeLiteralReaped = !('AB-1' in JSON.parse(fs.readFileSync(recPath, 'utf8')))
+    fs.writeFileSync(recPath, JSON.stringify({ 'AB-1': { ...beforeLiteral, worktree: root }, 'AB-2': { ...beforeLiteral, terminal: 'term_busy' } }))
+    const closeThen = await cmdOf('if true; then orca terminal close --terminal="term_dead"; fi')
+    await cmdOf('if false; then orca terminal close --terminal term_busy; fi')
+    const afterThen = JSON.parse(fs.readFileSync(recPath, 'utf8'))
+    const closeTracked = Boolean(afterThen['AB-1']?.tab_closed_at) && afterThen['AB-2']?.terminal === 'term_busy' && !afterThen['AB-2'].tab_closed_at
     // `git worktree remove` on an entry whose Orca terminal shows orphaned + connected (nizzy
     // 2026-11-10: two live Builders no UI pane hosted) keeps the entry with worktree_removed_at;
     // one whose terminal shows connected: false (closed) goes with the worktree
@@ -2566,6 +2616,8 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
     // 8.1.0 — self-close guard: refusing to close THIS session's own ORCA_TERMINAL_HANDLE
     // even inside a chained command, while allowing a worker's handle
     selfOrca = 'term_SELF'
+    const closeSelfLoop = await cmdOf('for i in 1; do orca terminal close --terminal term_SELF; done')
+    console.log(JSON.stringify({ closeFlow, closeUntouched, closeThen, closeTracked, closeSelfLoop }))
     const selfCloseOrcaChained = await (async () => {
       let ran = false
       const r = await fire('tool.call', { tool: 'Bash', command: 'git push origin main; orca terminal close --terminal term_SELF --json; echo after' }, async () => { ran = true; return {} })
@@ -3519,6 +3571,12 @@ DRVEOS
     echo '{"AB-1":{"role":"builder","pane_id":"p1","tab_id":"t1","session_name":"builder-ab-1-32","registered_at":1,"branch":"feat/ab-1","start_sha":"abc"}}' > "$TMP/mod-drive-repo/.astraler/state/dispatch-record.json"
     SELFTEST_SCRIPTS="$S" node "$TMP/mod-drive.cjs" "$1" "$TMP/mod-drive-repo" "$TSC_PKG" "${2:-}" 2>&1
   }
+  out="$(mod_drive "$MOD" orcaask)"
+  if says "$out" 'Orca Ask replay passed'; then
+    ok 'Orca Ask: owner-only notification once per episode, no raw text, unrelated polls or Claude receipts'
+  else
+    bad 'mod Orca Ask' "$out"
+  fi
   # 6.1.8 — the mod's refusal lines go where HARNESS_HOOK_LOG says, never to the machine's live
   # log. Counted in files: before/after this run in the suite's own log, and, planted, a mod
   # that never reads the variable writes under a temp HOME's default path instead.
@@ -3738,6 +3796,11 @@ EOS
     bad "mod orca pane" "$out"
   fi
   out="$(mod_drive "$MOD" orcadisp)"
+  if says "$out" '"closeFlow":["deny:held:literal","deny:held:literal","deny:held:literal","pass:ran:-","pass:ran:-"],"closeUntouched":true,"closeThen":"pass:ran:-","closeTracked":true,"closeSelfLoop":"deny:held:-"'; then
+    ok "Orca close: refuse expanded loop and branch targets before execution, track confirmed literal closes only, preserve self-close and ignore quoted text and heredocs"
+  else
+    bad "mod Orca close in control flow" "$out"
+  fi
   if says "$out" '"closeSubst":"deny:held:literal","closeBacktick":"deny:held:literal","closeLiteral":"pass:ran:-","closeLiteralReaped":true,"orphanLiveKept":true,"disconnectedReaped":true,"removedThenErrReaped":true,"closedGoneReaped":"true:true:true","createClaim":"true,true,true","claimLoop":"deny:held","claimLoopNoEntry":true,"bareKey":"deny:held,deny:held,pass:ran","paneHome":"deny:held,deny:held,deny:held,pass:ran","paneHomeNoClaim":true,"restartBell":"1:true:true","goneMidTurn":"pass,deny,pass:removed,deny:kept","selfCloseOrcaChained":"deny:held:self","selfCloseOrcaWorker":"pass:ran"'; then
     ok "orca dispatcher (6.1.1 / 8.1.0): a terminal close with a substituted --terminal is refused and told to pass the literal handle; a literal close on an entry whose worktree is gone removes the entry; at git worktree remove an orphaned-but-connected terminal keeps its entry and a disconnected one goes; the session that creates a pane claims its entry as dispatcher; a create or a worktree activate that names a ticket checkout is refused and claims nothing, the base form runs (6.1.12); a pending turn end whose dispatcher socket is gone (both restarted, 6.1.9) rings once here and the entry stays; a mid-turn entry whose terminal shows connected: false is closed and its worktree removed, a connected one is refused; closing this session's own ORCA_TERMINAL_HANDLE (including in a chained command) is refused while closing a worker's handle is allowed (8.1.0)"
   else

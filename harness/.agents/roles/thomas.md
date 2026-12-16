@@ -128,7 +128,9 @@ far; its `dev/<slug>` branch is evidence, never the fix.
 do.** Return unlabelled tickets unsent. A `quick` ticket owes no marker at merge. If a Builder
 reports work outgrew `quick`, relabel `full` and re-brief — never steer.
 
-**Steer** Builders via SendMessage. Pane status is a bell; the verdict is diff and tests. A
+**Steer** only on routes supporting SendMessage. For an interactive OMP Builder use
+`dispatch-ticket` § Interactive OMP questions; never send terminal input. Pane status
+is a bell; the verdict is diff and tests. On the Claude mod route, a
 TURN-END waiting on agents while `Agents:` shows 0 running is parked: send it on. Junior panes
 (`dispatch-junior`) belong to the Builder; commits arrive trailered `Implemented-by:`.
 

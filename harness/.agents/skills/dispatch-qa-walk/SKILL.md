@@ -101,11 +101,11 @@ the path is `.scratch/qa/<key>-<mode>-<sha>.md`: a walk and a probe on one SHA a
 temp folder and were gone after a reboot.
 
 ```bash
-KEY="<artifact-key>"; SHA="<reviewed-sha>"
+KEY="<artifact-key>"; SHA="<reviewed-sha>"; MODE="<mode>"
 if [ -x .astraler/project/qa-report-path.sh ]; then
-  REPORT="$(.astraler/project/qa-report-path.sh "$KEY" "$SHA")"
+  REPORT="$(.astraler/project/qa-report-path.sh "$KEY" "$SHA" "$MODE")"
 else
-  REPORT=".scratch/qa/$KEY-$SHA.md"
+  REPORT=".scratch/qa/$KEY-$MODE-$SHA.md"
 fi
 test -n "$REPORT"
 ! git check-ignore -q "$REPORT"
@@ -113,8 +113,10 @@ test -n "$REPORT"
 
 **After the pane reports, before any cleanup:**
 
-1. Collect `$GATE_FILE` as `dispatch-ticket/GATE.md` §3 says: non-empty, copied, source removed.
-2. Copy it to `$REPORT` in the base checkout and commit it alone. That commit changes nothing
+1. Collect `$GATE_FILE` as `dispatch-ticket/GATE.md` §3 says. Verify the history copy before removing the source.
+2. Copy the verified history file to `$REPORT` in the base checkout and commit it alone.
+   For OMP Thomas collecting Rex OMP QA, read **OMP evidence cells** below before committing.
+   That commit changes nothing
    else, so the tree QA walked is intact beneath it.
 3. **Read the trace matrix.** Plan item, coverage (covered, partial or none), result. Then the
    verdict: PASS, CONCERNS or FAIL. Then COVERAGE GAPS, which tell you what the run did not
@@ -151,6 +153,36 @@ Findings route as every gate's do: QA advises, **you classify**, the Builder fix
 design-level blocker goes to the owner, in Thomas's pane, as a dated decision. A finding that is a product
 decision, two labels that disagree because the concepts differ, is the owner's, not a bug to
 assign.
+
+## OMP evidence cells
+
+For a resident OMP Thomas on the original Rex block, use the primary `main`/`master`
+checkout. Collect all four files before the first commit: the default full-SHA `$REPORT`,
+the identical gate-history copy (first nine SHA characters), the byte-identical
+`.astraler/state/lanes/qa-<key>.md` and the SHA-headed verified-clean list. Require a
+fresh detached `answered` QA dispatch after review. Inspect the matrix and reconcile
+all findings. The lane copy is not the ignored `lanes/rex/` directory. Never exclude
+it to work around a refusal. Redirected paths, unrelated changes and staged work stop
+this route. A different owner decision or a new QA run requires fresh evidence.
+
+With the owner's explicit approval of the evidence and **empty marker**, read
+`help://eval/commit` then run `python3 scripts/astra-rex.py qa-cell <qa-dispatch-id>`.
+This prints one JS eval cell; it does not commit. Review the paths, hashes, mode and
+verdict. Use the cell verbatim including its first line. Verify the new parent, changed
+paths and bytes after each step; rerun the same Python command for the next cell. In order:
+
+1. The new report alone, unless already committed at HEAD.
+2. Remaining matching copies and clean list only. If the report, history and clean
+   list already landed together, resume with the missing lane copy; never rewrite HEAD.
+3. Only on a clean tree, the `qa(walk)` marker. Verify the parent and marker tree IDs
+   are identical and all four trailers match. Stop here. A receipt of CONCERNS or FAIL
+   does not upgrade the verdict. Approval, PR freshness and merge checks still apply.
+
+For a pending collection on an older launcher, before staging an upgrade use a verified
+published package outside the repo. Start its `harness/scripts/astra-launch.py thomas`
+from the primary checkout in the original Rex block. Read its copy of this skill and
+invoke its absolute `harness/scripts/astra-rex.py` for the cells. Never run a candidate,
+force staging, invoke shell commits, edit a guard or change verdict text to recover.
 
 ## Cleanup: ordered, and different from the read-only gates
 

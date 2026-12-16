@@ -2,6 +2,7 @@
 import json
 import os
 import pty
+import select
 from pathlib import Path
 import shutil
 import subprocess
@@ -86,6 +87,205 @@ exit "${FAIL:-0}"''',
                               capture_output=True, text=True)
         self.assertEqual(done.returncode, code, done.stderr + done.stdout)
 
+    def qa_collection(self, mode='verify', verdict='CONCERNS'):
+        self.git('branch', '-M', 'main')
+        sha = self.git('rev-parse', 'HEAD')
+        self.git('config', 'user.name', 'Test')
+        self.git('config', 'user.email', 'fixture@example.invalid')
+        self.git('config', 'commit.gpgsign', 'false')
+        with (self.base / '.git/info/exclude').open('a') as stream:
+            stream.write('\n/.astraler/state/lanes/rex/\n')
+        job = self.cli('dispatch', 'qa', 'qa:A-1', '--workspace', self.ws, '--brief', self.brief)
+        self.record = self.base / '.astraler/state/lanes/rex' / job['id'] / 'record.json'
+        job.update(state='answered', head=sha, answer='Verdict: ' + verdict, turn=1, open=False)
+        self.record.write_text(json.dumps(job))
+        self.lane = '.astraler/state/lanes/qa-A-1.md'
+        self.report = f'.scratch/qa/A-1-{mode}-{sha}.md'
+        self.history = f'.astraler/state/gate-history/A-1-{mode}-{sha[:9]}.md'
+        self.clean = '.astraler/state/qa-verified-clean.md'
+        self.trace = f'Mode: {mode}\nReviewed: {sha}\n\nSample matrix\nVerdict: {verdict}\n'
+        for rel in (self.lane, self.report, self.history, self.clean):
+            path = self.base / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(self.trace if rel != self.clean else f'# {sha} — A-1\n')
+        return job['id']
+
+    @unittest.skipUnless(shutil.which('node'), 'requires Node')
+    def test_qa_report_lane_recovery_and_empty_marker(self):
+        dispatch = self.qa_collection()
+        def cell(**env):
+            return self.cli('qa-cell', dispatch, **env) if env.get('code') else subprocess.check_output(
+                [sys.executable, SCRIPT, 'qa-cell', dispatch], cwd=self.base, env=self.env, text=True).strip()
+        def denied(code, role='thomas', **env):
+            source = '''
+import {pathToFileURL} from 'node:url';
+let call;
+(await import(pathToFileURL(process.argv[1]))).default({on(n,f){if(n==='tool_call')call=f}});
+const result=await call({toolName:'eval',input:{language:'js',code:process.env.CELL}},
+    {cwd:process.cwd(),agent:{kind:process.env.KIND}});
+console.log(Boolean(result?.block));
+'''
+            return json.loads(subprocess.check_output(['node','--input-type=module','-e', source, '--',
+                SCRIPT.with_name('hook-omp.mjs'), '--agent-name', role], text=True, cwd=self.base,
+                env={**self.env, 'KIND':'main', 'CELL':code, **env}))
+        first = cell()
+        self.assertFalse(denied(first))
+        self.assertIn(self.report, first)
+        self.assertNotIn(self.lane, first)
+        self.assertTrue(denied(first, role='builder'))
+        self.assertTrue(denied(first, KIND='sub'))
+        self.assertTrue(denied(first, REX_BLOCK='other'))
+        self.assertTrue(denied(first, ASTRA_FULL_OMP_POLICY='policy'))
+        (self.base / self.lane).write_text(self.trace.replace('CONCERNS', 'PASS'))
+        self.assertTrue(denied(first))
+        (self.base / self.lane).write_text(self.trace)
+        self.git('add', self.report, self.clean, self.history)
+        self.assertTrue(denied(first))
+        self.git('commit', '-qm', 'fixture: report and history already recorded')
+        lane = cell()
+        self.assertFalse(denied(lane))
+        self.assertTrue(denied(first))
+        self.assertIn(self.lane, lane)
+        self.assertNotIn(self.report, lane)
+        self.git('add', self.lane)
+        self.git('commit', '-qm', 'fixture: lane only')
+        marker = cell()
+        self.assertIn('qa(walk): A-1 — CONCERNS', marker)
+        self.assertFalse(denied(marker))
+        for bad in (marker.replace('CONCERNS', 'PASS'), marker.replace('allowEmpty:true', 'allowEmpty:true,noVerify:true'),
+                    marker.replace('verify', 'walk'), marker + ';await sh("true")'):
+            self.assertTrue(denied(bad))
+        (self.base / 'other').touch()
+        self.assertTrue(denied(marker))
+        (self.base / 'other').unlink()
+        self.git('commit', '--allow-empty', '-qm', 'fixture: already collected')
+        self.assertTrue(denied(marker))
+        self.assertIn('intervening', cell(code=1))
+
+    def test_qa_collection_rejects_duplicate_fields_stale_or_redirected_evidence(self):
+        dispatch = self.qa_collection('probe', 'FAIL')
+        for text in (self.trace + 'Verdict: PASS\n', self.trace.replace('Reviewed: ', 'Reviewed: 0'),
+                     self.trace.replace('FAIL', 'PASS')):
+            for path in (self.lane, self.report, self.history):
+                (self.base / path).write_text(text)
+            self.cli('qa-cell', dispatch, code=1)
+        for path in (self.lane, self.report, self.history):
+            (self.base / path).write_text(self.trace)
+        lane = self.base / self.lane
+        os.utime(lane, (1, 1))
+        self.assertIn('stale', self.cli('qa-cell', dispatch, code=1))
+        lane.unlink()
+        lane.symlink_to(self.base / self.report)
+        self.assertIn('unsafe', self.cli('qa-cell', dispatch, code=1))
+        lane.unlink()
+        lane.write_text(self.trace)
+        newer = self.record.parent.parent / ('b'*32)
+        newer.mkdir()
+        row = json.loads(self.record.read_text())
+        row.update(id=newer.name, dispatched_at=row['dispatched_at']+1)
+        (newer / 'record.json').write_text(json.dumps(row))
+        self.assertIn('superseded', self.cli('qa-cell', dispatch, code=1))
+
+    def test_snapshot_is_private_read_only_and_bounded(self):
+        lanes = self.base / '.astraler/state/lanes/rex'
+        self.assertEqual(self.cli('snapshot')['rows'], [])
+        self.assertFalse(lanes.exists())
+        def record(n, **changes):
+            folder = lanes / f'{n:032x}'
+            folder.mkdir(parents=True)
+            row = dict(host='rex', dispatcher='parent', id=folder.name, state='answered', turn=1,
+                       key='qa:A', answer='PRIVATE', manual_claim='PRIVATE', open=False)
+            row.update(changes)
+            (folder / 'record.json').write_text(json.dumps(row))
+            return folder
+        record(1, host='orca')
+        record(2, dispatcher='foreign')
+        record(3, host=None)
+        stale = record(4, state='running', open=True, key='qa:A\x1bPRIVATE')
+        record(5, state='bad')
+        (record(6) / 'record.json').write_text('{')
+        (lanes / ('f' * 32)).symlink_to(stale)
+        before = (stale / 'record.json').read_bytes()
+        rows = self.cli('snapshot')['rows']
+        self.assertEqual([(r['id'], r['state']) for r in rows], [(f'{n:032x}', 'unknown') for n in (4, 5)])
+        self.assertNotIn('PRIVATE', json.dumps(rows))
+        self.assertFalse((stale / 'terminal.lock').exists())
+        self.assertEqual((stale / 'record.json').read_bytes(), before)
+        for extra in [dict(ORCA_PANE_KEY='p'), dict(ASTRA_DISPATCH='qa:A'), dict(ASTRA_FULL_OMP_POLICY='pin')]:
+            self.assertIn('single resident', self.cli('snapshot', code=1, **extra))
+        for n in range(7, 72):
+            record(n)
+        board = self.cli('snapshot')
+        self.assertTrue(board['truncated'])
+        self.assertEqual(len(board['rows']), 64)
+        self.assertEqual(board['rows'][0]['id'], stale.name)
+
+    @unittest.skipUnless(shutil.which('node'), 'requires Node')
+    def test_reply_is_one_pinned_reference_only_for_idle_requesting_builder(self):
+        self.git('-C', str(self.ws), 'switch', '-qc', 'builder/A-1')
+        doc = self.ws / 'docs/spec.md'
+        doc.parent.mkdir()
+        doc.write_text('Original rule.\n')
+        doc.with_name('link.md').symlink_to(doc)
+        self.git('-C', str(self.ws), 'add', 'docs')
+        self.git('-C', str(self.ws), '-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid',
+                 'commit', '-qm', 'fixture rule')
+        self.brief.write_text('QA: verify — CLI')
+        job = self.cli('dispatch', 'builder', 'ticket:A-1', '--workspace', self.ws, '--brief', self.brief)
+        exe = self.base.parent / 'omp'
+        exe.write_text('''#!/usr/bin/env node
+const handlers = {}, ctx = {agent:{kind:'main'},hasUI:true,cwd:process.cwd(),isIdle:()=>true,
+    hasPendingMessages:()=>false,ui:{getEditorText:()=>require('fs').existsSync('draft')?'draft':''}};
+const respond = text => handlers.agent_end({messages:[{role:'assistant',stopReason:'stop',content:[{type:'text',text}]}]},ctx);
+(async()=>{
+ const ext = await import(process.argv[process.argv.indexOf('--trusted-extension')+1]);
+ ext.default({on(n,fn){handlers[n]=fn},sendMessage(m,opts){
+   console.log(JSON.stringify([m,opts]));
+   handlers.agent_start({},ctx); respond('received');
+ }});
+ handlers.session_start({},ctx); handlers.agent_start({},ctx);
+ respond('BLOCKED: REFERENCE\\nWhich rule?');
+ process.stdin.resume();
+})()
+''')
+        master, slave = pty.openpty()
+        os.set_blocking(master, True)
+        proc = subprocess.Popen((self.base.parent / 'argv').read_text().splitlines(), cwd=self.ws,
+            env={**self.env, 'REX_BLOCK':'child'}, stdin=slave, stdout=slave, stderr=slave)
+        os.close(slave)
+        try:
+            row = self.cli('result', job['id'], '--wait', '6')
+            self.assertEqual(row['state'], 'blocked', row)
+            self.assertTrue(self.cli('questions')[0]['blocked'])
+            self.assertEqual(self.cli('snapshot')['rows'][0]['state'], 'blocked')
+            def reply(ref='docs/spec.md:1', turn='1', **env):
+                return self.cli('reply', job['id'], '--turn', turn, '--ref', ref, **env)
+            for ref in ('docs/spec.md:2', 'docs/../spec.md:1', 'docs/link.md:1', 'owner says yes'):
+                reply(ref, code=1)
+            reply(turn='0', code=1)
+            reply(REX_BLOCK='other', code=1)
+            (self.ws / 'draft').touch()
+            self.assertIn('busy', reply(code=1))
+            (self.ws / 'draft').unlink()
+            doc.write_text('PRIVATE\n')
+            receipt = reply()
+            self.assertEqual(receipt['submitted'], job['base_head'] + ':docs/spec.md:1')
+            self.assertTrue(select.select([master], [], [], 5)[0])
+            message, options = json.loads(os.read(master, 4096))
+            self.assertEqual(message['attribution'], 'agent')
+            self.assertIn(receipt['submitted'], message['content'])
+            self.assertNotIn('PRIVATE', str(message))
+            self.assertTrue(options['triggerTurn'])
+            answer = self.cli('result', job['id'], '--after', '1', '--wait', '5')
+            self.assertEqual((answer['turn'], answer['answer']), (2, 'received'))
+            self.assertEqual(self.cli('questions'), [])
+            reply(code=1)
+            reply(turn='2', code=1)
+        finally:
+            proc.terminate()
+            proc.wait(timeout=6)
+            os.close(master)
+
     def test_interactive_turns_are_delivered_before_exit(self):
         job = self.cli('dispatch', 'qa', 'qa:A-1', '--workspace', self.ws, '--brief', self.brief)
         self.check_turns(job, 'REX_BLOCK')
@@ -129,7 +329,16 @@ identity = 'ORCA_PANE_KEY' if 'ORCA_PANE_KEY' in os.environ else 'REX_BLOCK'
 if identity == 'ORCA_PANE_KEY': assert 'CLAUDE_CONFIG_DIR' not in os.environ
 cmd = json.loads(os.environ['ASTRA_REX_EVENTS'])
 for i in [1, 2]:
-    subprocess.run([*cmd, 'start'], check=True)
+    assert subprocess.check_output([*cmd, 'start'], text=True).strip() == str(i)
+    def questions(turn, count, host='child'):
+        return subprocess.run([*cmd, 'questions'], text=True, stderr=subprocess.DEVNULL,
+                              env={**os.environ, identity:host},
+                              input=json.dumps(dict(turn=turn, count=count, html='PRIVATE'))).returncode
+    assert questions(i, 1, 'foreign') != 0 and questions(i-1, 1) != 0
+    assert questions(i, 1) == 0
+    assert os.read(0, 1) == b'q'
+    assert questions(i, 0) == 0
+    os.write(1, b'!')
     assert subprocess.run([*cmd, 'end'], input='{}', text=True, stderr=subprocess.DEVNULL,
                           env={**os.environ, identity:'foreign'}).returncode != 0
     subprocess.run([*cmd, 'end'], input=json.dumps({'stop':'stop', 'answer':str(i)}), text=True, check=True)
@@ -144,8 +353,30 @@ for i in [1, 2]:
         proc = subprocess.Popen(cmd, cwd=self.base if identity == 'ORCA_PANE_KEY' else self.ws,
                                 env={**self.env, identity: 'child'}, stdin=slave, stdout=slave)
         try:
+            marker = self.base / '.astraler/state/lanes/rex/.questions-parent'
             for n in [1, 2]:
                 row = self.cli('result', job['id'], '--wait', '5', '--after', str(n-1))
+                self.assertEqual((row['state'], row['turn']), ('asking', n))
+                self.assertNotIn('answer', row)
+                self.assertNotIn('PRIVATE', json.dumps(row))
+                pending = [dict(id=job['id'], key=job['key'], turn=n, count=1, epoch=n)]
+                self.assertEqual(self.cli('questions'), pending)
+                self.assertEqual(self.cli('snapshot')['rows'][0]['state'], 'asking')
+                self.assertIn('open idle worker', self.cli('reply', job['id'], '--turn', str(n),
+                              '--ref', 'docs/spec.md:1', code=1))
+                self.assertEqual(self.cli('questions', **{identity: 'foreign'}), [])
+                self.assertIn('single resident', self.cli('questions', ASTRA_REX_WORKER='child', code=1))
+                if identity == 'ORCA_PANE_KEY':
+                    self.assertEqual(json.loads(marker.read_text()), pending)
+                else:
+                    self.assertFalse(marker.exists())
+                self.assertIn('open idle worker', self.cli('close', job['id'], '--turn', str(n), code=1))
+                os.write(master, b'q')
+                self.assertTrue(select.select([master], [], [], 5)[0])
+                self.assertEqual(os.read(master, 1), b'!')
+                row = self.cli('result', job['id'], '--wait', '5', '--after', str(n-1))
+                self.assertEqual(self.cli('questions'), [])
+                self.assertFalse(marker.exists())
                 self.assertEqual(row['state'], 'answered', row)
                 self.assertTrue(row['open'])
                 self.assertEqual((row['answer'], row['turn']), (str(n), n))
@@ -160,6 +391,41 @@ for i in [1, 2]:
             if proc.poll() is None:
                 proc.terminate()
                 proc.wait(timeout=5)
+
+    @unittest.skipUnless(shutil.which('node'), 'requires Node')
+    def test_ask_bridge_overlapping_calls_and_cancel(self):
+        job = self.cli('dispatch', 'qa', 'qa:A-1', '--workspace', self.ws, '--brief', self.brief)
+        folder = self.base / '.astraler/state/lanes/rex' / job['id']
+        record = folder / 'record.json'
+        row = json.loads(record.read_text())
+        row.update(open=True, state='running', turn=1)
+        record.write_text(json.dumps(row))
+        script = '''
+import {readFileSync} from 'node:fs';
+import {pathToFileURL} from 'node:url';
+const handlers = {};
+(await import(pathToFileURL(process.argv[1]))).default({on(n,fn){handlers[n]=fn}});
+const ctx = {agent:{kind:'main'}, hasUI:true, cwd:process.cwd()};
+const trace = [];
+for (const [name,id] of [['agent_start'],['tool_execution_start','a'],['tool_execution_start','a'],
+        ['tool_execution_start','b'],['tool_execution_end','a'],['tool_execution_end','b'],
+        ['tool_execution_start','c'],['agent_end']]) {
+    await handlers[name]({toolName:'ask',toolCallId:id,args:{html:'PRIVATE'},messages:[]},ctx);
+    const row = JSON.parse(readFileSync(process.env.RECORD));
+    trace.push([row.state,row.count,row.epoch]);
+}
+console.log(JSON.stringify(trace));
+'''
+        env = dict(self.env, ASTRA_REX_WORKER=job['id'], REX_BLOCK='child', RECORD=str(record),
+                   ASTRA_REX_EVENTS=json.dumps([sys.executable, str(SCRIPT), '_event', job['id'], str(self.base)]))
+        trace = subprocess.check_output(['node', '--input-type=module', '-e', script, '--',
+                                         SCRIPT.with_name('hook-omp.mjs'), '--agent-name', 'qa'],
+                                        env=env, cwd=self.ws, text=True)
+        self.assertEqual(json.loads(trace), [['running', None, None], ['asking', 1, 1], ['asking', 1, 1],
+                         ['asking', 2, 2], ['asking', 1, 2], ['running', None, 2], ['asking', 1, 3],
+                         ['failed', None, 3]])
+        self.assertEqual(self.cli('questions'), [])
+        self.assertNotIn('PRIVATE', record.read_text())
 
     def test_handback_requires_identity_and_single_delivery(self):
         job = self.dispatch()

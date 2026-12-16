@@ -102,12 +102,15 @@ test -s "$GATE_FILE"                                          # exists and non-e
 GATE_HISTORY="$(git rev-parse --show-toplevel)/.astraler/state/gate-history"
 mkdir -p "$GATE_HISTORY"
 DEST="$GATE_HISTORY/<artifact-key>-<mode>-<short-sha>.md"   # mode: walk | probe | verify | arm — two QA modes on one SHA are two runs
+# Rex OMP QA uses the first nine characters of the full Reviewed SHA here.
 [ -e "$DEST" ] && { echo "STOP: $DEST exists, a concurrent gate on the same artifact, mode AND SHA; take it to the owner"; exit 1; }
 cp "$GATE_FILE" "$DEST"
 test -s "$DEST"                                               # MUST pass before cleanup
+cmp "$GATE_FILE" "$DEST"
 # For Rex, Agy or Codex, also publish the report where the merge gate reads it:
 mkdir -p "$(git rev-parse --show-toplevel)/.astraler/state/lanes"
 cp "$GATE_FILE" "$(git rev-parse --show-toplevel)/.astraler/state/lanes/qa-<artifact-key>.md"
+cmp "$DEST" "$(git rev-parse --show-toplevel)/.astraler/state/lanes/qa-<artifact-key>.md"
 rm -f "$GATE_FILE"                                            # only what THIS dispatch made
 ```
 

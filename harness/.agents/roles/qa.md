@@ -170,10 +170,10 @@ open is not a clean item.
 
 ## Where the report lives
 
-**The report is committed in the repo at `.scratch/qa/<key>-<sha>.md`**, never left in a temp
+**The report is committed in the repo at `.scratch/qa/<key>-<mode>-<sha>.md`**, never left in a temp
 directory. Measured: one adopter's walk reports sat under the system temp folder and were gone
 after a reboot. A project may redirect the path with the plug
-`.astraler/project/qa-report-path.sh <key> <sha>`, which prints one path. Thomas resolves it and
+`.astraler/project/qa-report-path.sh <key> <sha> <mode>`, which prints one path. Thomas resolves it and
 names it in your brief.
 
 You write the full report to the absolute `$GATE_FILE` Thomas names, outside every checkout,

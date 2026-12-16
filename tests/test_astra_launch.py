@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -366,6 +367,8 @@ class AstraLaunchTests(unittest.TestCase):
                         self.assertEqual('KIND: quick —' in prompt, role == 'builder-quick')
                     if role == 'quick-builder':
                         self.assertNotIn('builder-omp.md', prompt)
+                    if agent == 'shaper':
+                        self.assertIn((contracts / 'shaper-omp.md').read_text().strip(), prompt)
             quick = launch('builder', project=base, kind='quick')
             self.assertIn('KIND: quick —', quick['argv'][quick['argv'].index('--append-system-prompt') + 1])
 
@@ -436,6 +439,156 @@ class AstraLaunchTests(unittest.TestCase):
             self.assertIn('git add', decisions[1]['reason'])
             self.assertIn('pr-reviewer', decisions[2]['reason'])
 
+    def run_omp_board(self, scenario):
+        callbacks = r'''
+            import assert from 'node:assert/strict';
+            import {EventEmitter} from 'node:events';
+            import {existsSync, readFileSync, writeFileSync} from 'node:fs';
+            import {pathToFileURL} from 'node:url';
+            const {default: install} = await import(pathToFileURL(process.argv[1]));
+            const calls = () => existsSync('calls') ? readFileSync('calls', 'utf8').trim().split('\n') : [];
+            function session(role = 'thomas', overrides = {}) {
+                process.argv[process.argv.indexOf('--agent-name') + 1] = role;
+                const pi = new EventEmitter(), commands = new Map(), notices = [];
+                pi.registerCommand = (name, spec) => commands.set(name, spec);
+                let widget = '', status = '', wake;
+                const ctx = {
+                    cwd: process.cwd(), hasUI: true, mode: 'tui', agent: {kind:'main', name:role},
+                    sessionManager: {getSessionId: () => 'session-1'},
+                    ui: {
+                        setWidget(_, lines) { widget = (lines ?? []).join('\n'); wake?.(); },
+                        setStatus(_, text) { status = text ?? ''; },
+                        notify(text) { notices.push(text); },
+                    }, ...overrides,
+                };
+                install(pi);
+                const emit = async (name, event = {}) => {
+                    for (const fn of pi.listeners(name)) await fn({type:name, ...event}, ctx);
+                };
+                const run = (args = '', context = ctx) => commands.get('astra').handler(args, context);
+                async function render(args, expected) {
+                    const updated = new Promise(resolve => {
+                        wake = () => { if (expected.test(widget)) resolve(); };
+                    });
+                    const timer = setTimeout(() => assert.fail(`Expected ${expected}; saw ${widget}`), 4000);
+                    await run(args);
+                    await updated;
+                    clearTimeout(timer);
+                    wake = undefined;
+                }
+                return {commands, notices, ctx, emit, run, render, guard: pi.listeners('tool_call')[0],
+                        widget: () => widget, status: () => status};
+            }
+            const row = {id:'ab1234567890', key:'DEMO-17', role:'builder', kind:'full', host:'rex',
+                         runtime:'omp', model:'vendor/model', effort:'high', turn:1, state:'answered',
+                         open:true, head:null, epoch:1, answer:'PRIVATE-ANSWER'};
+            function snapshot(...rows) {
+                writeFileSync('data', JSON.stringify({observedAt:Date.now()/1000, rows, truncated:false}));
+            }
+        '''
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            scripts = root / 'trusted scripts'
+            scripts.mkdir()
+            extension = shutil.copy(SCRIPT.with_name('hook-omp.mjs'), scripts)
+            (scripts / 'astra-rex.py').write_text('''
+from pathlib import Path
+import sys
+with Path('calls').open('a') as log:
+    print(' '.join(sys.argv[1:]), file=log)
+assert sys.flags.isolated and Path(sys.argv[0]).is_absolute() and sys.argv[1:] == ['snapshot']
+print(Path('data').read_text())
+''')
+            proc = subprocess.run(['node', '--input-type=module', '-e', callbacks + scenario, '--',
+                                   extension, '--agent-name', 'thomas'], cwd=root, capture_output=True,
+                                  text=True, timeout=20, env=dict(PATH=os.environ['PATH'], HOME=tmp, REX_BLOCK='parent'))
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    @unittest.skipUnless(shutil.which('node'), 'Node required to exercise OMP extension callbacks')
+    def test_omp_board_restricted_sessions_cannot_read_dispatcher_snapshot(self):
+        self.run_omp_board(r'''
+            snapshot(row);
+            for (const [role, context, env] of [
+                ['thomas', {}, {ASTRA_FULL_OMP_POLICY:'pinned'}],
+                ['builder', {}, {ASTRA_REX_WORKER:'child', ASTRA_DISPATCH:'ticket'}],
+                ['thomas', {}, {ASTRA_REX_WORKER:'child'}],
+                ['thomas', {}, {ASTRA_DISPATCH:'ticket'}],
+                ['thomas', {}, {ORCA_PANE_KEY:'ambiguous'}],
+                ['thomas', {}, {REX_BLOCK:''}],
+                ['thomas', {agent:{kind:'sub', name:'thomas'}}, {}],
+                ['thomas', {hasUI:false, mode:'print', ui:undefined}, {}],
+            ]) {
+                Object.assign(process.env, env);
+                const s = session(role, context);
+                await s.emit('session_start');
+                assert.equal(s.commands.has('astra'), false, JSON.stringify([role, context, env]));
+                if (env.ASTRA_FULL_OMP_POLICY) {
+                    const result = await s.guard({toolName:'bash', input:{command:'python3 astra-rex.py snapshot'}}, s.ctx);
+                    assert.equal(result.block, true);
+                }
+                await s.emit('session_shutdown');
+                for (const key of Object.keys(env)) delete process.env[key];
+                process.env.REX_BLOCK = 'parent';
+            }
+            assert.deepEqual(calls(), []);
+        ''')
+
+    @unittest.skipUnless(shutil.which('node'), 'Node required to exercise OMP extension callbacks')
+    def test_omp_board_silent_baseline_reply_identity_stale_and_hide(self):
+        self.run_omp_board(r'''
+            const s = session();
+            await s.emit('session_start');
+            snapshot(row);
+            await s.render('', /DEMO-17/);
+            assert.deepEqual(s.notices, []);
+            assert.doesNotMatch(s.widget(), /PRIVATE-ANSWER/);
+            snapshot({...row, state:'asking', turn:2});
+            await s.render('refresh', /asking/i);
+            const next = {...row, turn:2};
+            snapshot(next);
+            await s.render('refresh', /reply|answered/i);
+            assert.equal(s.notices.length, 1);
+            snapshot(next, {...row, id:'cd1234567890', key:'DEMO-28', state:'running'});
+            await s.render('refresh', /DEMO-28/);
+            assert.equal(s.notices.length, 1);
+            writeFileSync('data', 'PRIVATE-ERROR');
+            await s.render('refresh', /stale/i);
+            assert.doesNotMatch(s.widget() + s.status() + s.notices.join(''), /PRIVATE-/);
+            assert.equal(s.notices.length, 1);
+            await s.run();
+            assert.equal(s.widget(), '');
+            snapshot({...row, turn:3});
+            await s.emit('session_shutdown');
+            assert.equal(s.widget(), '');
+            assert.equal(s.status(), '');
+            assert.deepEqual(calls(), Array(5).fill('snapshot'));
+            assert.equal(s.notices.length, 1);
+        ''')
+
+    @unittest.skipUnless(shutil.which('node'), 'Node required to exercise OMP extension callbacks')
+    def test_omp_board_rechecks_dispatcher_and_focus_on_refresh(self):
+        self.run_omp_board(r'''
+            snapshot(row);
+            for (const change of [
+                s => { process.env.REX_BLOCK = 'foreign'; },
+                s => { process.env.ASTRA_FULL_OMP_POLICY = 'pinned'; },
+                s => { s.ctx.sessionManager.getSessionId = () => 'replacement'; },
+                s => s.emit('agent_view_changed', {agentId:'child'}),
+            ]) {
+                const s = session();
+                await s.emit('session_start');
+                await s.render('', /DEMO-17/);
+                const before = calls();
+                await change(s);
+                await s.run('refresh');
+                assert.equal(s.widget(), '');
+                await s.emit('session_shutdown');
+                assert.deepEqual(calls(), before);
+                process.env.REX_BLOCK = 'parent';
+                delete process.env.ASTRA_FULL_OMP_POLICY;
+            }
+        ''')
+
     @unittest.skipUnless(shutil.which('node'), 'Node required to exercise OMP extension callbacks')
     def test_omp_selective_commit_only_accepts_literal_arguments_for_builder(self):
         script = '''
@@ -468,6 +621,87 @@ class AstraLaunchTests(unittest.TestCase):
                     SCRIPT.with_name('hook-omp.mjs'), '--agent-name', role], cwd=worker, text=True,
                     env=dict(os.environ, CELLS=json.dumps(cells), HARNESS_HOOK_LOG=str(Path(tmp)/'log')))
                 self.assertEqual(json.loads(out), [role != 'builder'] + [True] * (len(cells)-1))
+
+    @unittest.skipUnless(shutil.which('node'), 'requires Node')
+    def test_shaper_adoption_requires_exact_linked_drafts(self):
+        script = '''
+            import {pathToFileURL} from 'node:url';
+            const ext = await import(pathToFileURL(process.argv[1]));
+            let hook;
+            ext.default({on(name, fn) { if (name === 'tool_call') hook = fn; }});
+            const input = {language:process.env.LANGUAGE, code:process.env.CELL};
+            const result = await hook({toolName:'eval',input},
+                {cwd:process.cwd(),agent:{kind:process.env.KIND}});
+            console.log(Boolean(result?.block));
+        '''
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            worker = root / 'spec'
+            env = {k:v for k,v in os.environ.items() if not k.startswith(('ASTRA_', 'GIT_'))}
+            env.update(ASTRA_REX_WORKER='worker', ASTRA_DISPATCH='spec:A', ASTRA_REX_BRANCH='spec/A',
+                       ASTRA_REX_BASE='main', HARNESS_HOOK_LOG=os.devnull, LANGUAGE='js', KIND='main')
+            def git(*args, cwd=root):
+                return subprocess.check_output(['git', *args], cwd=cwd, env=env, text=True).strip()
+            git('init', '-q', '-b', 'main')
+            paths = ['docs/prd.md', 'docs/services/design.md']
+            (root / 'docs').mkdir()
+            (root / paths[0]).write_text('base\n')
+            git('add', 'docs')
+            git('-c', 'user.name=test', '-c', 'user.email=t@example.invalid',
+                '-c', 'commit.gpgsign=false', 'commit', '-qm', 'base')
+            git('worktree', 'add', '-q', '-b', 'spec/A', worker)
+            head = git('rev-parse', 'HEAD')
+            first, second = [worker / p for p in paths]
+            first.write_text('edited\n')
+            second.parent.mkdir()
+            second.write_text('new\n')
+            def cell(names=paths):
+                pins = [[p, hashlib.sha256((worker / p).read_bytes()).hexdigest()] for p in names]
+                return '''{
+const d = await commit.draft();
+const head = "HEAD";
+const drafts = PINS;
+await d.only(...drafts.map(([path]) => path));
+for (const [path] of drafts) await d.take(path,{grep:"^"});
+await d.commit("docs: adopt reviewed Shaper drafts");
+}'''.replace('HEAD', head).replace('PINS', json.dumps(pins, separators=(',', ':')))
+            approved = cell()
+            def blocked(code=approved, role='shaper', cwd=worker, **extra):
+                result = subprocess.check_output(['node', '--input-type=module', '-e', script, '--',
+                    SCRIPT.with_name('hook-omp.mjs'), '--agent-name', role], cwd=cwd,
+                    env=dict(env, CELL=code, **extra), text=True)
+                return result.strip() == 'true'
+            self.assertFalse(blocked())
+            for change in (dict(role='builder'), dict(role='thomas'), dict(KIND='sub'), dict(LANGUAGE='py'),
+                           dict(ASTRA_REX_BRANCH='spec/B'), dict(ASTRA_DISPATCH='ticket:A'), dict(ASTRA_REX_WORKER=''),
+                           dict(GIT_INDEX_FILE=str(root / 'index')), dict(cwd=root)):
+                with self.subTest(change=change):
+                    self.assertTrue(blocked(**change))
+            for code in (approved.replace(head, '0'*40), cell(paths[::-1]), cell(paths[:1]),
+                         approved + ';await sh("id")', approved.replace('draft()', 'draft({repo:".."})'),
+                         approved.replace('drafts");', 'drafts",{noVerify:true});')):
+                self.assertTrue(blocked(code))
+            second.write_text('drift\n')
+            self.assertTrue(blocked())
+            second.write_text('new\n')
+            attrs = root / '.git/info/attributes'
+            attrs.write_text('docs/** filter=draft\n')
+            self.assertTrue(blocked())
+            attrs.unlink()
+            second.chmod(0o755)
+            self.assertTrue(blocked())
+            second.chmod(0o644)
+            extra = worker / 'docs/third.md'
+            extra.write_text('extra\n')
+            self.assertTrue(blocked())
+            extra.unlink()
+            second.unlink()
+            second.symlink_to(first)
+            self.assertTrue(blocked(cell()))
+            second.unlink()
+            second.write_text('new\n')
+            git('add', paths[0], cwd=worker)
+            self.assertTrue(blocked())
 
     @unittest.skipUnless(shutil.which('node'), 'requires Node')
     def test_thomas_commit_is_bound_to_applied_upgrade(self):

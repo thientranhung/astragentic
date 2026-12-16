@@ -1091,11 +1091,42 @@ async function refreshBoard($: any, root: string | null, sends: Map<string, numb
   }
 }
 
+// Orca OMP workers never write Claude turn ends. The supervisor publishes a separate
+// snapshot per dispatcher. It is a notification only; never forward question text.
+const rungAsks = new Set<string>()
+async function wakeFromQuestions($: {
+  env: { get(name: string): Promise<string | undefined> }
+  fs: { read(path: string): Promise<string> }
+}, root: string, bell: (text: string) => void): Promise<void> {
+  let questions: unknown
+  try {
+    const pane = await $.env.get('ORCA_PANE_KEY')
+    if (!pane || !/^[A-Za-z0-9:_-]{1,128}$/.test(pane)) return
+    questions = JSON.parse(await $.fs.read(`${root}/.astraler/state/lanes/rex/.questions-${pane}`))
+  } catch { return } // no pending questions or a transient read failure
+  if (!Array.isArray(questions)) return
+  for (const q of questions) {
+    if (typeof q?.id !== 'string' || !/^[0-9a-f]{32}$/.test(q.id) ||
+        typeof q.key !== 'string' || !/^ticket:[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(q.key) ||
+        !Number.isSafeInteger(q.turn) || q.turn < 1 || !Number.isSafeInteger(q.count) || q.count < 1 ||
+        !Number.isSafeInteger(q.epoch) || q.epoch < 1) continue
+    const episode = `${q.id}:${q.turn}:${q.epoch}:${q.blocked === true}`
+    if (rungAsks.has(episode)) continue
+    rungAsks.add(episode)
+    if (q.blocked === true) {
+      bell(`${MARK} Orca OMP ${q.key}, turn ${q.turn}: BLOCKED. Read scripts/astra-rex.py result ${q.id} and follow dispatch-ticket. No permission or scope change.`)
+      continue
+    }
+    bell(`${MARK} Orca OMP ${q.key}, turn ${q.turn}: ${q.count} pending question(s). Owner action required: open that worker tab and answer there. Do not send terminal input or relay an answer.`)
+  }
+}
+
 // The second delivery path for a turn end (see turn.complete on the dispatched side): an entry
 // whose pane could not send its TURN-END has it in the record, and the dispatcher's own mod
 // submits the same prompt from there, once. Measured latency bound: the 30 s poll.
 let recordBadTicks = 0
 async function wakeFromRecord($: any, root: string, bell: (text: string) => void): Promise<void> {
+  await wakeFromQuestions($, root, bell)
   const rec = await readRecord($, root)
   if (rec === null) {
     // Once per break, on the second tick, so a file caught mid-repair rings nobody.
@@ -2271,18 +2302,30 @@ export const register: Register = on => {
   }
   const WAIT_FIX = 'Key the wait on the pid you launched: `cmd & pid=$!; while kill -0 $pid 2>/dev/null; do sleep 10; done; wait $pid`, or run it in the foreground with a timeout.'
 
+  // Self-close and record checks must see the same commands, including loop and branch bodies.
+  // Skip quoted examples before their internal separators can start a spurious command.
+  const quotedText = String.raw`'[^']*'|"(?:\\.|[^"\\$]|\$(?!\())*"`
+  const orcaCloseRe = new RegExp(
+    quotedText + '|' + AT_COMMAND + String.raw`(?:(?:do|then|else)\s+)*(?:[^\s;&|()'"]*/)?orca(?=\s)` +
+    String.raw`(?:${quotedText}|[^\n;&|'"])*?\sterminal\s+close\b[^\n;&|]*?\s--terminal[\s=]+([^\s;&|)<>]+)`, 'g',
+  )
+  function* orcaCloseHandles(cmd: string) {
+    if (!cmd.includes('orca') || !cmd.includes('close')) return
+    for (const match of cmd.matchAll(orcaCloseRe)) {
+      if (match[1]) yield match[1].replace(/['"]/g, '')
+    }
+  }
+
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     const cmd = runnable(e.command)
 
     // 1. Self-close guard (8.1.0): never let a session close its own Orca handle or Herdr tab/pane.
-    const orcaCloseRe = new RegExp(AT_COMMAND + String.raw`(?:(?:do|then|else)\s+)*(?:\S*/)?orca\b[^\n;&|]*?\sterminal\s+close\b[^\n;&|]*?--terminal[\s=]+['"]?([A-Za-z0-9:_-]+)`, 'g')
     const herdrCloseRe = new RegExp(AT_COMMAND + String.raw`(?:(?:do|then|else)\s+)*(?:\S*/)?herdr\b[^\n;&|]*?\s(tab|pane)\s+close\s+(?:-[A-Za-z0-9-]+\s+)*['"]?([A-Za-z0-9:_-]+)`, 'g')
-    const orcaMatches = [...cmd.matchAll(orcaCloseRe)]
+    const orcaMatches = [...orcaCloseHandles(cmd)]
     if (orcaMatches.length > 0) {
       const myOrca = (await $.env.get('ORCA_TERMINAL_HANDLE'))?.trim() || ''
       if (myOrca) {
-        for (const m of orcaMatches) {
-          const handle = m[1]
+        for (const handle of orcaMatches) {
           if (handle === myOrca) {
             if (me && root) await logRefusal($, root, me.key, 'self-close', `orca terminal close --terminal ${handle}`)
             return {
@@ -2545,16 +2588,14 @@ export const register: Register = on => {
     // `--terminal $(python3 -c …record…)` arrives as `$(`, matches no entry, and the mid-turn
     // guard and the record's tab_closed_at both miss (inception, 2026-11-09: 7 of 8 closes, six
     // entries left behind). Same rule as `git worktree remove`: pass the literal handle.
-    const orcaCloseUnexpanded = cmd.match(new RegExp(AT_COMMAND + String.raw`(?:\S*/)?orca\s+terminal\s+close\b[^\n;&|]*?--terminal[\s=]+['"]?[$\x60]`))
-    if (orcaCloseUnexpanded) {
+    const terminals = [...orcaCloseHandles(cmd)]
+    if (terminals.some(handle => /[$`]/.test(handle))) {
       return { deny: `astragentic-dispatch: the --terminal handle is expanded by the shell after this check runs, so the mod cannot tell which pane this closes (mid-turn guard, record). Read the handle from .astraler/state/dispatch-record.json first, then pass it literally: orca terminal close --terminal term_… --tab --json` }
     }
-    const orcaClose = cmd.match(new RegExp(AT_COMMAND + String.raw`(?:\S*/)?orca\s+terminal\s+close\b[^\n;&|]*?--terminal[\s=]+['"]?(term_[A-Za-z0-9-]+)`))
-    const close = orcaClose
-      ? [orcaClose[0], 'terminal', orcaClose[1]]
-      : cmd.match(new RegExp(AT_COMMAND + String.raw`herdr\s+(tab|pane|workspace)\s+close\s+['"]?([A-Za-z0-9:_-]+)`))
-    if (close) {
-      const [, kind, id] = close
+    const herdrClose = terminals.length ? null : cmd.match(new RegExp(AT_COMMAND + String.raw`herdr\s+(tab|pane|workspace)\s+close\s+['"]?([A-Za-z0-9:_-]+)`))
+    const kind = herdrClose ? herdrClose[1] : 'terminal'
+    const ids = herdrClose ? [herdrClose[2]] : terminals
+    for (const id of ids) {
       // A resident pane is never mid-turn in the record (it gets no brief), and it is the pane
       // with the most context to lose, so it is refused while it is recorded at all.
       const hit = Object.entries(rec).find(([, entry]) =>
@@ -2569,10 +2610,16 @@ export const register: Register = on => {
             : `astragentic-dispatch: ${entry.role} ${key} is mid-turn in ${kind} ${id} (brief received, no TURN-END since). Closing it kills a working agent. Wait for its TURN-END, or ask the owner.`,
         }
       }
+    }
+    if (ids.length) {
       const ran = await next(e)
       if (ran.deny === undefined && !ran.isError && (kind === 'tab' || kind === 'terminal')) {
+        // A skipped branch or a pipeline with a successful tail can also return zero.
+        const verifyClose = kind === 'terminal' && /[\n;&|()]/.test(cmd.trim())
         for (const [key, entry] of Object.entries(rec)) {
-          if ((kind === 'tab' ? entry?.tab_id : entry?.terminal) !== id) continue
+          const target = kind === 'tab' ? entry?.tab_id : entry?.terminal
+          if (!target || !ids.includes(target)) continue
+          if (verifyClose && !(await isOrcaPaneGone($, entry))) continue
           if (entry.worktree && (await exists($, entry.worktree))) await patchRecord($, root, key, { tab_closed_at: await $.clock.now() })
           else await deleteRecordKey($, root, key)
         }

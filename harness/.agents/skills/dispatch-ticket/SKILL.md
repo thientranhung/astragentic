@@ -38,6 +38,39 @@ opens a visible tab and supplies the brief once. Use `result` and `close` from t
 pane as below; no direct terminal send, headless mode, Rex CLI or inherited Rex YOLO.
 If startup stalls inspect the tab; leave trust and permission prompts to the owner.
 
+### Interactive OMP questions (Orca and Rex)
+
+`result ID --wait 60` returns early on `asking`. From the original dispatcher in the
+base checkout, `python3 scripts/astra-rex.py questions` lists pending Ask calls by ID,
+key, turn, count and epoch. The Claude Orca dispatcher mod checks its own pane's
+notification snapshot on its regular poll. Do not rely on a bell alone: recheck
+`result` and inspect the named tab. Older workers, trust dialogs and tool approvals
+may still look `running`. `asking` is active: keep the lane and checkout, never close
+or redispatch it. Do not spin on `result` while waiting for the owner.
+
+An OMP Ask form is for the **owner in the worker tab**, even if addressed to Thomas.
+Notify the owner which ticket and tab need input. Never send keys, relay permission,
+select a default or infer authorization from a timeout. After the owner responds,
+collect the same turn without incrementing `--after` past the last completed turn.
+
+For Thomas, a Builder returns `BLOCKED` instead. Inspect `result ID`: blocked is not
+a successful handback. Only for an open interactive `BLOCKED: REFERENCE` request,
+verify a regular Markdown document at `base_head` and cite one line in the same session:
+
+```bash
+python3 scripts/astra-rex.py reply "$id" --turn "$turn" --ref docs/spec.md:42
+python3 scripts/astra-rex.py result "$id" --after "$turn" --wait 60
+```
+
+Replace the example with the actual reference. Submission is not delivery proof: wait
+for the next turn, never repeat blindly. No free text, Ask response or scope changes.
+Leave busy tabs and unsent edits alone. Other blockers need an authorized new brief.
+
+In interactive OMP Thomas use `/astra` to toggle the board and `/astra refresh` to
+refresh. In the primary checkout `python3 scripts/astra-rex.py snapshot` gives the same
+scoped metadata to other dispatchers. Only this host and pane's records are shown, up to
+64 with open rows first. Unknown or stale state needs inspection; an answer is not a gate.
+
 ## Rex workers
 
 OMP opens an interactive tab named for the dispatch key. The owner can inspect tools and

@@ -1,3 +1,18 @@
+# Astragentic 9.1.7
+
+**OMP worker visibility and scoped handoffs.** Sources: `docs/audit/2026-12-16-917-field-incidents.md` and `docs/audit/2026-12-16-916-omp-native-design.md`. Native Codex permissions unchanged.
+
+| change | số đo | nguồn |
+|---|---|---|
+| Nizzy: OMP Thomas `/astra`, dispatcher snapshot and Claude Orca alerts distinguish Ask from work. Only explicit reference requests accept a pinned document citation. | 8 observed records; 1 live PTY form; 2 turns in one Builder session | #1–2 and design field snapshot |
+| Reject expanded Orca close handles in shell control flow | 2 orphaned rows; 3 missed cases replayed on 9.1.6 | #3 |
+| Inception: Rex OMP QA collection and empty marker preserve the original verdict; Shaper can adopt approved drafts | 2 QA scenarios with identical marker/parent trees; 2/2 draft files | #4–6 |
+
+By hand: finish active lanes and preserve pending evidence. **If QA collection is pending, before staging an upgrade** fetch with `get.sh 9.1.7 --runtime omp --plan` into a fresh external cache, verify the tag and follow the package’s `dispatch-qa-walk` § OMP evidence cells on the original Rex block. Review and authorize each commit in the project. For normal upgrades, review the plan, preserve settings, restart Thomas and reload the Claude mod after applying. Verify `--adapted` before dispatch. Relaunch workers; old tabs do not gain events. For Shaper handover follow `shaper-omp.md` with the original approved hashes.
+
+Ask forms remain owner-only. Claude alerts use the existing poll and can miss short forms. Check the worker tab when unsure. Live paired Claude/Orca bell delivery remains unmeasured.
+
+---
 # Astragentic 9.1.6
 
 **Inception: OMP Thomas can include tracked role adapters in an upgrade commit.** Only modified `.agents/agents/<role>/agent.md` files matching the staged release byte for byte qualify. Native Codex permissions are unchanged.

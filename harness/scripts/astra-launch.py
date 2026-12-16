@@ -147,7 +147,7 @@ def build_codex_bootstrap(role_agent: str, kind: str | None, requested_role: str
 def build_omp_prompt(project: Path, agent: str, quick: bool, dispatch: str | None) -> str:
     """Use the dispatcher's contracts and project rules, never a worker branch's copies."""
     parts = [f'You are Astragentic role {agent} on OMP. Stay in this role.']
-    roles = [agent, 'builder-omp'] if agent == 'builder' else [agent]
+    roles = [agent, f'{agent}-omp'] if agent in ('builder', 'shaper') else [agent]
     for name in roles:
         contract = Path('.agents/roles') / f'{name}.md'
         body = (project / contract).read_text(encoding='utf-8').strip()
@@ -178,11 +178,13 @@ def build_omp_prompt(project: Path, agent: str, quick: bool, dispatch: str | Non
     if agent == 'quick-builder' and dispatch:
         parts.append('Use the assigned ops/* worktree. Do not create or remove it; Thomas owns cleanup.')
     if agent in ('dev', 'quick-builder', 'shaper', 'thomas'):
-        parts.append('For authorized commits read help://eval/commit first. Use JS eval exactly: '
+        parts.append('For authorized commits read help://eval/commit first. For ordinary commits use JS eval exactly: '
                      'await (await commit.draft()).commit("subject","Pass: validation and result") '
                      'with literal JSON strings. No shell commits. Workers commit in their own linked checkout: '
                      'Shaper docs only, Dev dev/*, Quick Builder ops/*. Thomas uses this for QA evidence only; '
-                     'for an approved upgrade follow astragentic-update-install instead.')
+                     'for an approved upgrade follow astragentic-update-install instead. '
+                     'Exceptions: for approved Shaper draft adoption use shaper-omp.md; '
+                     'for Rex QA collection Thomas follows dispatch-qa-walk § OMP evidence cells.')
     parts.append(
         'Use the project skills under .agents/skills/ and the OMP runtime instructions. '
         'If a required gate or permission is unavailable, report the blocker; never bypass it or invent evidence. '

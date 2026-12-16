@@ -3,6 +3,7 @@
 import argparse
 from contextlib import ExitStack
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -20,7 +21,7 @@ import uuid
 SCRIPT = Path(__file__).resolve()
 PREFIX = {'builder': 'ticket', 'shaper': 'spec', 'pr-reviewer': 'review', 'qa': 'qa',
           'dev': 'dev', 'quick-builder': 'quick-builder'}
-ACTIVE = {'starting', 'running'}
+ACTIVE = {'starting', 'running', 'asking'}
 
 
 def git(path, *args):
@@ -89,11 +90,97 @@ def validate(base, brief, role):
     return qa[1].lower()
 
 
+def owned_rows(lanes, host, dispatcher):
+    if lanes.resolve() != lanes:
+        raise ValueError('unsafe lane directory')
+    if not lanes.exists():
+        return
+    for folder in lanes.iterdir():
+        path = folder / 'record.json'
+        if (not re.fullmatch('[0-9a-f]{32}', folder.name) or folder.is_symlink()
+                or path.is_symlink() or not path.is_file()):
+            continue
+        try:
+            row = load(folder)
+        except (OSError, ValueError, KeyError, TypeError):
+            continue  # Unprovable identity: never attribute the record to this pane.
+        if row.get('host') == host and row.get('dispatcher') == dispatcher:
+            yield row
+
+
+def questions(lanes, host, dispatcher):
+    pending = []
+    for row in owned_rows(lanes, host, dispatcher):
+        if row.get('open') and row.get('state') in ('asking', 'blocked'):
+            item = {k: row.get(k) for k in ('id', 'key', 'turn', 'count', 'epoch')}
+            if row['state'] == 'blocked':
+                item.update(blocked=True, count=1, epoch=row['turn'])
+            pending.append(item)
+    return pending
+
+
+def snapshot(lanes, host, dispatcher):
+    # Never call current(): reading the board must not create a lease or retire a lane.
+    rows = []
+    priority = ('asking', 'blocked', 'failed', 'unknown', 'running', 'starting', 'answered')
+    for row in owned_rows(lanes, host, dispatcher):
+        state = row.get('state')
+        if state not in priority or type(row.get('turn')) is not int or row['turn'] < 0:
+            state = 'unknown'
+        if row.get('open'):
+            lease = lanes / row['id'] / 'terminal.lock'
+            if lease.is_symlink() or not lease.is_file():
+                state = 'unknown'
+            else:
+                try:
+                    with lease.open('rb') as stream:
+                        fcntl.flock(stream, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                        state = 'unknown'  # No supervisor holds the exclusive lease.
+                except BlockingIOError:
+                    pass
+                except OSError:
+                    state = 'unknown'
+        item = dict(state=state, open=row.get('open') is True)
+        for field in ('id', 'key', 'role', 'kind', 'host', 'runtime', 'model', 'effort', 'head'):
+            value = row.get(field)
+            item[field] = value if isinstance(value, str) and re.fullmatch(r'[\w.:/@+-]{1,128}', value) else None
+        for field in ('turn', 'epoch'):
+            value = row.get(field)
+            item[field] = value if type(value) is int and value >= 0 else None
+        rows.append(item)
+    rows.sort(key=lambda r: (not r['open'], priority.index(r['state']), r['id']))
+    return dict(observedAt=time.time(), rows=rows[:64], truncated=len(rows) > 64)
+
+
+def publish_questions(lanes, dispatcher):
+    # Derived bell input only. The lane record remains authoritative; never copy form data.
+    if not re.fullmatch(r'[A-Za-z0-9:_-]{1,128}', dispatcher):
+        return
+    target = lanes / ('.questions-' + dispatcher)
+    with (lanes / '.questions.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        pending = questions(lanes, 'orca', dispatcher)
+        if pending:
+            tmp = lanes / ('.questions.' + uuid.uuid4().hex)
+            with tmp.open('x') as stream:
+                json.dump(pending, stream)
+            tmp.replace(target)
+        else:
+            target.unlink(missing_ok=True)
+
+
 def save(folder, record, **changes):
+    notify_states = ('asking', 'blocked')
+    was_pending = record.get('state') in notify_states
     record.update(changes)
+    asking = record.get('state') == 'asking'
+    if not asking:
+        record.pop('count', None)
     tmp = folder / 'record.tmp'
     tmp.write_text(json.dumps(record, ensure_ascii=False) + '\n')
     tmp.replace(folder / 'record.json')
+    if (was_pending or record.get('state') in notify_states) and record.get('host') == 'orca':
+        publish_questions(folder.parent, record['dispatcher'])
 
 
 def load(folder):
@@ -116,8 +203,9 @@ def current(folder):
         if row.get('open'):
             row['open'] = False
             if row['state'] in ACTIVE:
-                row.update(state='failed', error='worker supervisor lost')
-            save(folder, row)
+                save(folder, row, state='failed', error='worker supervisor lost')
+            else:
+                save(folder, row)
     return row
 
 
@@ -301,6 +389,26 @@ def host_identity(row):
     return os.getenv('REX_BLOCK')
 
 
+def reference(base, row, turn, ref):
+    if (row.get('role') != 'builder' or row.get('runtime') != 'omp' or not row.get('interactive')
+            or not row.get('open') or row.get('state') != 'blocked' or row['turn'] != turn
+            or not row['answer'].startswith('BLOCKED: REFERENCE\n')):
+        raise ValueError('expected a matching open BLOCKED: REFERENCE turn')
+    match = re.fullmatch(r'(docs/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.md):([1-9][0-9]{0,5})', ref)
+    if not match or len(ref) > 240:
+        raise ValueError('expected docs/path.md:LINE')
+    ws = Path(row['workspace'])
+    if git(ws, 'rev-parse', 'HEAD') != row['head'] or not valid_handback(base, ws, row, row['head']):
+        raise ValueError('worker checkout changed')
+    path, line = match.groups()
+    sha = row['base_head']
+    if not re.fullmatch('[0-9a-f]{40}', sha) or not git(ws, 'ls-tree', sha, '--', path).startswith('100644 blob '):
+        raise ValueError('not a regular document at the dispatch SHA')
+    if int(line) > len(git(ws, 'show', f'{sha}:{path}').splitlines()):
+        raise ValueError('line outside document')
+    return f'{sha}:{ref}'
+
+
 def turn_event(base, folder, event):
     with (folder.parent / '.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -308,15 +416,26 @@ def turn_event(base, folder, event):
         if (not row.get('open') or row['block'] != host_identity(row)
                 or row['id'] != os.environ.get('ASTRA_REX_WORKER') or str(Path.cwd()) != row['workspace']):
             raise ValueError('foreign or retired worker')
+        if event == 'reference':
+            data = json.load(sys.stdin)
+            print(reference(base, row, data['turn'], data['ref']))
+            return 0
         if event == 'start':
             for key in ('answer', 'head', 'error', 'exit_code'):
                 row.pop(key, None)
             save(folder, row, state='running', turn=row['turn'] + 1)
             print(row['turn'])
             return 0
-        if not row['turn'] or row['state'] != 'running':
+        if not row['turn'] or row['state'] not in ('running', 'asking'):
             raise ValueError('no active turn')
         data = json.load(sys.stdin)
+        if event == 'questions':
+            count = data.get('count')
+            if data.get('turn') != row['turn'] or type(count) is not int or count < 0:
+                raise ValueError('invalid question update or stale turn')
+            epoch = row.get('epoch', 0) + int(count > row.get('count', 0))
+            save(folder, row, state='asking' if count else 'running', count=count, epoch=epoch)
+            return 0
         text = data.get('answer', '').strip()
         if data.get('stop') != 'stop' or not text:
             save(folder, row, state='failed', error=data.get('stop') or 'no final answer')
@@ -326,7 +445,8 @@ def turn_event(base, folder, event):
         if not valid_handback(base, ws, row, head):
             save(folder, row, state='failed', error='worker checkout changed')
             return 0
-        save(folder, row, state='answered', answer=text, head=head)
+        blocked = row['role'] == 'builder' and re.match(r'^BLOCKED\b', text)
+        save(folder, row, state='blocked' if blocked else 'answered', answer=text, head=head)
     return 0
 
 
@@ -349,9 +469,8 @@ def interactive_worker(base, folder, argv, env):
         with (folder.parent / '.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             row = load(folder)
-            if row['state'] in ACTIVE:
-                row.update(state='failed', error='terminal exited before handback')
-            save(folder, row, open=False, exit_code=code if code is not None else 1)
+            failure = dict(state='failed', error='terminal exited before handback') if row['state'] in ACTIVE else {}
+            save(folder, row, open=False, exit_code=code if code is not None else 1, **failure)
     return code
 
 
@@ -396,7 +515,8 @@ def worker(base, folder, resources):
         else:
             argv += ['--output-format', 'json', (folder / 'brief.md').read_text()]
         env = dict(os.environ, ASTRA_REX_WORKER=row['id'], ASTRA_DISPATCH=row['key'],
-                   ASTRA_REX_BRANCH=row['branch'], ASTRA_REX_BASE=git(base, 'branch', '--show-current'))
+                   ASTRA_REX_KIND=row.get('kind') or '', ASTRA_REX_BRANCH=row['branch'],
+                   ASTRA_REX_BASE=git(base, 'branch', '--show-current'))
         env.pop('ASTRA_OMP_YOLO_SCOPE', None)
         env.pop('ASTRA_REX_EVENTS', None)
         if row.get('host') == 'orca':
@@ -417,12 +537,128 @@ def worker(base, folder, resources):
         head = git(ws, 'rev-parse', 'HEAD')
         if not answer or not valid_handback(base, ws, row, head):
             raise ValueError('empty answer or changed checkout')
-        save(folder, row, state='answered', answer=answer, head=head, exit_code=0)
+        blocked = row['role'] == 'builder' and re.match(r'^BLOCKED\b', answer)
+        save(folder, row, state='blocked' if blocked else 'answered', answer=answer, head=head, exit_code=0)
         print(answer)
         return 0
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
         save(folder, load(folder), open=False, state='failed', error=str(exc))
         raise
+
+
+def qa_cell(base, lanes, dispatch_id):
+    """Render, never execute, the next selective evidence commit for a Rex QA result."""
+    dispatcher = os.getenv('REX_BLOCK')
+    if (not dispatcher or os.getenv('ORCA_PANE_KEY') or os.getenv('ASTRA_REX_WORKER')
+            or os.getenv('ASTRA_DISPATCH') or os.getenv('ASTRA_FULL_OMP_POLICY')
+            or any(os.getenv(k) for k in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE'))
+            or not re.fullmatch('[0-9a-f]{32}', dispatch_id)
+            or git(base, 'rev-parse', '--absolute-git-dir') != str(base / '.git')
+            or git(base, 'branch', '--show-current') not in ('main', 'master')
+            or (base / '.astraler/state/apply-incomplete').exists()):
+        raise ValueError('QA collection requires resident Rex Thomas on the primary base')
+    folder = lanes / dispatch_id
+    if folder.resolve() != folder or (folder / 'record.json').is_symlink() or not (folder / 'record.json').is_file():
+        raise ValueError('unsafe QA dispatch')
+    row = load(folder)
+    key = row['key'].removeprefix('qa:')
+    sha = row.get('head', '')
+    if (row.get('host') != 'rex' or row.get('dispatcher') != dispatcher or row.get('role') != 'qa'
+            or row.get('runtime') != 'omp' or row.get('state') != 'answered' or row.get('branch')
+            or row['key'] != 'qa:' + key or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', key)
+            or not re.fullmatch('[0-9a-f]{40}', sha) or sha != row.get('base_head')):
+        raise ValueError('expected independent answered QA on its dispatched SHA')
+    if (git(base, 'rev-parse', '--verify', sha + '^{commit}') != sha or
+            any((base / '.git' / name).exists() for name in ('MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD',
+                                                            'rebase-apply', 'rebase-merge', 'sequencer'))):
+        raise ValueError('missing reviewed commit or unfinished Git operation')
+    builder = None
+    for other in lanes.glob('*/record.json'):
+        if other.parent == folder:
+            continue
+        if other.is_symlink() or other.parent.is_symlink():
+            raise ValueError('unsafe lane record')
+        later = load(other.parent)
+        if later['key'] in (row['key'], 'ticket:' + key) and later['dispatched_at'] >= row['dispatched_at']:
+            raise ValueError('superseded QA evidence')
+        if later['key'] == 'ticket:' + key and (not builder or later['dispatched_at'] > builder['dispatched_at']):
+            builder = later
+
+    def read(path):
+        file = base / path
+        if file.resolve() != file or not file.is_file():
+            raise ValueError(f'missing or unsafe evidence: {path}')
+        return file.read_bytes()
+
+    def field(text, name):
+        values = re.findall(rf'^[ \t>*]*{name}:[ \t*]*([^\n]*)$', text, re.M | re.I)
+        if len(values) != 1:
+            raise ValueError(f'expected one {name} field')
+        return values[0].strip()
+
+    lane = f'.astraler/state/lanes/qa-{key}.md'
+    raw = read(lane)
+    text = raw.decode()
+    mode, verdict = field(text, 'Mode'), field(text, 'Verdict')
+    if (mode not in ('walk', 'probe', 'verify') or verdict not in ('PASS', 'CONCERNS', 'FAIL')
+            or field(text, 'Reviewed') != sha or field(row['answer'], 'Verdict') != verdict):
+        raise ValueError('QA mode, SHA or verdict mismatch')
+    if builder and (builder.get('state') != 'answered' or builder.get('head') != sha
+                    or builder.get('qa_required') not in (mode, 'none')):
+        raise ValueError('QA does not match latest Builder handback')
+    if (base / lane).stat().st_mtime < row['dispatched_at']:
+        raise ValueError('stale QA lane')
+    report = f'.scratch/qa/{key}-{mode}-{sha}.md'
+    history = f'.astraler/state/gate-history/{key}-{mode}-{sha[:9]}.md'
+    clean = '.astraler/state/qa-verified-clean.md'
+    clean_bytes = read(clean)
+    if read(report) != raw or read(history) != raw or sha not in clean_bytes.partition(b'\n')[0].decode():
+        raise ValueError('QA report, lane, history or clean-list SHA mismatch')
+    allowed = {lane, history, clean, report}
+    status = subprocess.check_output(['git', 'status', '--porcelain=v1', '-zuall', '--ignore-submodules=none'], cwd=base)
+    changed = {}
+    for item in status.decode().split('\0'):
+        if not item:
+            continue
+        if item[:3] not in (' M ', '?? ') or item[3:] not in allowed:
+            raise ValueError('staged or unrelated change during QA collection')
+        path = item[3:]
+        if (base / path).stat().st_mode & 0o111 or git(base, 'hash-object', path) != git(base, 'hash-object', '--no-filters', path):
+            raise ValueError('unexpected executable or Git filter on evidence')
+        changed[path] = item[:2]
+    if git(base, 'diff', '--summary', 'HEAD'):
+        raise ValueError('QA mode change')
+    head = git(base, 'rev-parse', 'HEAD')
+    def delta(rev):
+        if len(git(base, 'rev-list', '--parents', '-1', rev).split()) != 2:
+            raise ValueError('expected a single-parent evidence commit')
+        return set(git(base, 'diff', '--name-only', rev + '^', rev).splitlines())
+
+    if report in changed:
+        if changed[report] != '??':
+            raise ValueError('do not replace an existing QA report')
+        selected = [report]
+    else:
+        paths = delta(head)
+        if not changed and paths and paths <= allowed - {report}:
+            paths = delta(head + '^')
+        if report not in paths or not paths <= allowed:
+            raise ValueError('expected the report commit, not a marker or intervening work')
+        selected = sorted(changed)
+    for path in allowed - changed.keys():
+        if not git(base, 'ls-tree', head, '--', path).startswith('100644 blob ') or subprocess.check_output(
+                ['git', 'show', f'{head}:{path}'], cwd=base) != read(path):
+            raise ValueError(f'not committed as reviewed: {path}')
+    header = f'// astra-qa {dispatch_id} {head} {hashlib.sha256(raw).hexdigest()} {hashlib.sha256(clean_bytes).hexdigest()}'
+    if selected:
+        paths = json.dumps(selected, separators=(',', ':'))
+        return (header + '\n{\nconst d = await commit.draft();\n' + f'const paths = {paths};\n'
+                'await d.only(...paths);\nfor (const path of paths) await d.take(path, {grep:"^"});\n'
+                f'await d.commit("qa: collect {key} {mode} evidence");\n' + '}')
+    subject = f'qa(walk): {key} — {verdict}'
+    body = f'Mode: {mode}\nScope: {key} at {sha}\nVerdict: {verdict}\nReport: {report}'
+    return (header + '\nawait (await commit.draft()).commit(' + json.dumps(subject, ensure_ascii=False)
+            + ',{body:' + json.dumps(body) + ',allowEmpty:true})')
 
 
 def main():
@@ -440,7 +676,15 @@ def main():
     event = commands.add_parser('_event')
     event.add_argument('id')
     event.add_argument('base', type=Path)
-    event.add_argument('event', choices=('start', 'end'))
+    event.add_argument('event', choices=('start', 'questions', 'reference', 'end'))
+    reply = commands.add_parser('reply', help='Cite one committed document line to an idle Builder requesting a reference')
+    reply.add_argument('id')
+    reply.add_argument('--turn', type=int, required=True)
+    reply.add_argument('--ref', required=True, metavar='docs/path.md:LINE')
+    commands.add_parser('questions', help='List pending Ask and BLOCKED items without form data')
+    commands.add_parser('snapshot', help='Read this dispatcher’s worker states without changing them')
+    qa = commands.add_parser('qa-cell', help='Print the next verified Rex QA evidence or marker JS cell')
+    qa.add_argument('id')
     close = commands.add_parser('close', help='Retire an idle worker after collecting its last turn')
     close.add_argument('id')
     close.add_argument('--turn', type=int, required=True)
@@ -454,6 +698,18 @@ def main():
     args = parser.parse_args()
     base = getattr(args, 'base', Path.cwd()).resolve()
     lanes = base / '.astraler/state/lanes/rex'
+    if args.command == 'qa-cell':
+        print(qa_cell(base, lanes, args.id))
+        return 0
+    if args.command in ('questions', 'snapshot', 'reply'):
+        orca, rex = os.getenv('ORCA_PANE_KEY'), os.getenv('REX_BLOCK')
+        if (bool(orca) == bool(rex) or os.getenv('ASTRA_REX_WORKER') or os.getenv('ASTRA_FULL_OMP_POLICY')
+                or os.getenv('ASTRA_DISPATCH') or git(base, 'rev-parse', '--absolute-git-dir') != str(base / '.git')):
+            raise ValueError(f'{args.command} requires a single resident dispatcher at the base')
+        if args.command != 'reply':
+            reader = questions if args.command == 'questions' else snapshot
+            print(json.dumps(reader(lanes, 'orca' if orca else 'rex', orca or rex)))
+            return 0
     if args.command == 'dispatch':
         row = dispatch(base, lanes, args)
     else:
@@ -466,24 +722,31 @@ def main():
             with ExitStack() as resources:
                 return worker(base, folder, resources)
         row = load(folder)
-        if row['dispatcher'] != host_identity(row):
+        if row['dispatcher'] != host_identity(row) or (args.command == 'reply' and row.get('host') not in ('orca', 'rex')):
             raise ValueError('not this dispatcher')
-        if args.command == 'close':
+        if args.command in ('close', 'reply'):
             with (lanes / '.lock').open('a') as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
                 row = current(folder)
                 if (not row.get('interactive') or not row.get('open') or row['state'] in ACTIVE
                         or args.turn != row['turn'] or row['block'] == row['dispatcher']):
                     raise ValueError('expected an open idle worker at the collected turn')
+                request = f'{args.id}:{args.turn}'
+                if args.command == 'reply':
+                    citation = reference(base, row, args.turn, args.ref)
+                    request += ':' + args.ref
                 control = row['control']
             # Never type into an owner's editor or close an entire Rex window.
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
                 client.settimeout(5)
                 client.connect(control)
-                client.sendall(f'{args.id}:{args.turn}'.encode())
+                client.sendall(request.encode())
                 client.shutdown(socket.SHUT_WR)
                 if client.recv(16) != b'ok':
                     raise ValueError('worker busy, pending input or changed turn; leave tab open')
+            if args.command == 'reply':
+                print(json.dumps(dict(id=args.id, turn=args.turn, submitted=citation)))
+                return 0
             with (folder / 'terminal.lock').open('a') as lease:
                 deadline = time.monotonic() + 8
                 while True:
@@ -498,13 +761,13 @@ def main():
         elif row.get('interactive'):
             row = current(folder)
             deadline = time.monotonic() + args.wait
-            while row['state'] in ACTIVE or (row.get('open') and row['turn'] <= args.after):
+            while row['state'] != 'asking' and (row['state'] in ACTIVE or (row.get('open') and row['turn'] <= args.after)):
                 left = deadline - time.monotonic()
                 if left <= 0:
                     break
                 time.sleep(min(0.25, left))
                 row = current(folder)
-            if args.after and row['turn'] <= args.after and row['state'] == 'answered':
+            if args.after and row['turn'] <= args.after and row['state'] in ('answered', 'blocked'):
                 row.pop('answer', None)
                 row['state'] = 'waiting' if row.get('open') else 'closed'
         elif args.wait > 0 and row['state'] in ACTIVE:
