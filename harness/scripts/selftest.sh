@@ -3747,9 +3747,9 @@ DRVEOS
   python3 - "$TMP/mod-ticktracker/hooks/register.tsx" <<'EOS'
 import sys
 p = sys.argv[1]; s = open(p).read()
-old = "await refreshBoard($, at, sends)\n        await wakeFromRecord"
-assert old in s, "band tick not found"
-s = s.replace(old, "await refreshBoard($, at, sends)\n        await refreshTracker($, at)\n        await wakeFromRecord", 1)
+old = "await refreshBoard($, at, sends)"
+assert s.count(old) == 1, "expected one band tick"
+s = s.replace(old, old + "\n        await refreshTracker($, at)", 1)
 open(p, "w").write(s)
 EOS
   out="$(tracker_drive "$TMP/mod-ticktracker")"
