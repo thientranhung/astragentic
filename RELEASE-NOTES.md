@@ -1,3 +1,29 @@
+# Astragentic 9.1.11
+
+**Orca Builder cleanup, reviewed OMP recovery and multi-runtime usage.**
+
+| change | số đo | nguồn |
+|---|---|---|
+| Close the exact exited Orca Builder tab and verify its disappearance | 9 tabs reported by Nizzy; 4/4 same-title isolated Orca probes removed | `docs/audit/2026-12-17-9111-field-incidents.md` #1 and upstream Orca probes |
+| Recover explicitly reviewed edits after a failed OMP Builder, without restoring the worktree | TRA-2002: 1 test file, +15/-9 | same audit #2 |
+| Count Codex rollouts and OMP journals; keep usage metadata at worker exit, flag missing history and unknown prices | 25 historical Nizzy OMP dispatches without usage | same audit #3 |
+| Preview OMP selection before commit and recover incomplete drafts | TRA-2006: 9 Go paths in the follow-up commit; 1 live gofmt probe selected nothing | same audit #4 and OMP 19.7.0 draft preview |
+
+By hand: finish active workers, update, review the diff, adapt and restart Thomas.
+Check `tab_closed: true` on Orca before retiring any local cleanup workaround.
+For interrupted work preserve the checkout; follow `dispatch-ticket` § Interrupted
+interactive OMP Builder only with owner approval of the exact diff. Preview is a
+Builder instruction, not an enforced completeness check. No automatic provider retry.
+Deleted OMP journals cannot be reconstructed from dispatch counts.
+
+OMP compatibility (Nizzy): tested on `omp/19.7.0`, not a minimum version.
+The TRA-2002 recovery fixture committed 1 pre-existing file with `commit.draft()`,
+`only()` and `take()` in a live OMP session. Usage capture read the same CLI's
+journal with a loopback provider. Earlier versions are untested; the installer
+checks `omp --version` without enforcing a version floor (`install.sh:420`).
+
+---
+
 # Astragentic 9.1.10
 
 **Faster Claude and OMP updates for verified releases.** Native Codex staging is unchanged.

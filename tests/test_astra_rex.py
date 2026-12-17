@@ -422,6 +422,129 @@ const respond = text => handlers.agent_end({messages:[{role:'assistant',stopReas
         self.assertNotIn('PRIVATE', json.dumps(bells))
         self.assertEqual(self.cli('questions'), [])
 
+    def test_orca_close_after_exit_checks_identity_and_readback(self):
+        del self.env['REX_BLOCK']
+        self.env.update(ORCA_PANE_KEY='parent:one', ORCA_TERMINAL_HANDLE='term_self')
+        folder = self.base / '.astraler/state/lanes/rex' / ('a' * 32)
+        folder.mkdir(parents=True)
+        row = dict(id=folder.name, host='orca', dispatcher='parent:one', block='tab:leaf',
+                   terminal='term_old', role='builder', runtime='omp', open=False, interactive=True,
+                   state='answered', turn=2)
+        (folder / 'record.json').write_text(json.dumps(row))
+        host = self.base.parent / 'orca'
+        host.write_text('''#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+mode = os.getenv('CASE')
+log = Path('closed')
+p = dict(tabId='tab', leafId='leaf', handle='term_new', worktreePath=os.getcwd(), connected=False, verdict='exited')
+if sys.argv[2] == 'list':
+    if mode == 'foreign': p['worktreePath'] = '/elsewhere'
+    items = [p,p] if mode == 'split' else [] if log.exists() and mode != 'stuck' else [p]
+    result = dict(terminals=items, totalCount=len(items), truncated=mode=='partial')
+elif sys.argv[2] == 'show':
+    result = dict(terminal=dict(p, handle='term_old', connected=mode=='live', leafId='wrong' if mode=='moved' else 'leaf'))
+else:
+    assert sys.argv[2:] == ['close','--terminal','term_old','--tab','--json']
+    with log.open('a') as f: f.write('closed')
+    result = dict(close=dict(tabId='tab', closeMode='tab'))
+print(json.dumps(dict(ok=True,result=result)))
+''')
+        host.chmod(0o755)
+        args = ('close', folder.name, '--turn', '2')
+        log = self.base / 'closed'
+        for case in ('split', 'foreign', 'partial', 'live', 'moved'):
+            self.cli(*args, CASE=case, code=1)
+        self.cli(*args, ORCA_TAB_ID='tab', code=1)
+        self.cli(*args, ORCA_TERMINAL_HANDLE='term_old', code=1)
+        self.cli(*args[:-1], '1', code=1)
+        self.assertFalse(log.exists())
+        self.assertIn('not confirmed', self.cli(*args, CASE='stuck', code=1))
+        self.assertTrue(self.cli(*args)['tab_closed'])
+        self.assertEqual(log.read_text(), 'closed')
+        log.unlink()
+        self.assertTrue(self.cli(*args)['tab_closed'])
+        self.assertEqual(log.read_text(), 'closed')
+
+    def test_formatter_recovery_requires_exact_block_and_current_head(self):
+        import hashlib
+        self.git('-C', str(self.ws), 'switch', '-qc', 'builder/A-1')
+        self.brief.write_text('QA: verify — CLI')
+        args = ('dispatch', 'builder', 'ticket:A-1', '--kind', 'full', '--workspace', self.ws, '--brief', self.brief)
+        old = self.cli(*args)
+        record = self.base / '.astraler/state/lanes/rex' / old['id'] / 'record.json'
+        path = self.ws / 'example_test.go'
+        path.write_text('package demo\n')
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        head = old['base_head']
+        self.brief.write_text(f'''Adopt-Builder: {old['id']} {head} [["example_test.go","{digest}"]]
+QA: verify — CLI''')
+        marker = 'BLOCKED: INCOMPLETE DRAFT\ngofmt'
+        for answer, sha in [('BLOCKED: CLARIFY\nquestion', head), (marker, '0'*40), (marker, head)]:
+            old.update(open=False, state='blocked', turn=1, head=sha, answer=answer)
+            record.write_text(json.dumps(old))
+            if answer == marker and sha == head:
+                self.assertEqual(self.cli(*args)['adoption']['drafts'], [[path.name, digest]])
+            else:
+                self.assertIn('incomplete-draft', self.cli(*args, code=1))
+
+    def test_reviewed_builder_recovery(self):
+        import hashlib
+        self.git('-C', str(self.ws), 'switch', '-qc', 'builder/A-1')
+        self.brief.write_text('QA: verify — CLI')
+        args = ('dispatch', 'builder', 'ticket:A-1', '--kind', 'full', '--workspace', self.ws, '--brief', self.brief)
+        old = self.cli(*args)
+        record = self.base / '.astraler/state/lanes/rex' / old['id'] / 'record.json'
+        old.update(open=False, state='failed', turn=1, error='error')
+        record.write_text(json.dumps(old))
+        path = self.ws / 'test.go'
+        path.write_text('package example\n')
+        pins = json.dumps([[path.name, hashlib.sha256(path.read_bytes()).hexdigest()]], separators=(',', ':'))
+        head = old['base_head']
+        line = f"Adopt-Builder: {old['id']} {head} {pins}\nQA: verify — CLI"
+        for bad in (line.replace(head, '0'*40), line.replace(old['id'], '0'*32), line.replace('test.go', '../test.go')):
+            self.brief.write_text(bad)
+            self.assertIn('Builder', self.cli(*args, code=1))
+        self.brief.write_text(line)
+        self.assertIn('Builder', self.cli(*args, REX_BLOCK='other', code=1))
+        extra = self.ws / 'unrelated'
+        extra.write_text('owner\n')
+        self.assertIn('unstaged', self.cli(*args, code=1))
+        extra.unlink()
+        job = self.cli(*args)
+        cell = '''{
+const d = await commit.draft();
+const head = "HEAD";
+const drafts = PINS;
+await d.only(...drafts.map(([path]) => path));
+for (const [path] of drafts) await d.take(path,{grep:"^"});
+await d.commit("A-1: adopt reviewed Builder changes");
+}'''.replace('HEAD', head).replace('PINS', pins)
+        script = '''
+            const ext = await import(process.argv[1]);
+            let hook;
+            ext.default({on(name, fn) { if (name === 'tool_call') hook = fn; }});
+            const input = {language:'js', code:process.env.CELL};
+            const result = await hook({toolName:'eval',input}, {cwd:process.cwd(),agent:{kind:'main'}});
+            console.log(Boolean(result?.block));
+        '''
+        def blocked(**overrides):
+            env = dict(self.env, ASTRA_REX_WORKER=job['id'], ASTRA_REX_BRANCH=job['branch'],
+                       ASTRA_DISPATCH=job['key'], ASTRA_BUILDER_ADOPTION=json.dumps(job['adoption']), CELL=cell)
+            env.update(overrides)
+            return subprocess.check_output(['node', '--input-type=module', '-e', script, '--',
+                SCRIPT.with_name('hook-omp.mjs'), '--agent-name', 'builder'], cwd=self.ws,
+                env=env, text=True).strip() == 'true'
+        self.assertFalse(blocked())
+        for change in (dict(ASTRA_REX_WORKER='other'), dict(ASTRA_BUILDER_ADOPTION=''),
+                       dict(ASTRA_DISPATCH='ticket:B'), dict(CELL=cell + ';await sh("id")')):
+            self.assertTrue(blocked(**change))
+        path.write_text('drift\n')
+        self.assertTrue(blocked())
+        path.write_text('package example\n')
+        self.git('-C', str(self.ws), 'add', path.name)
+        self.assertTrue(blocked())
+
     def test_orca_ticket_builder(self):
         del self.env['REX_BLOCK']
         self.env.update(ORCA_PANE_KEY='parent', CLAUDE_CONFIG_DIR='foreign-profile')

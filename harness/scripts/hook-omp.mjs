@@ -213,10 +213,16 @@ function allowedEdit(role, cwd, tool, input) {
 
 // The owner authorizes the handoff, not the checksum. Regenerate the entire
 // cell here; no user code or filesystem access is needed in the eval kernel.
-async function shaperAdoption(cwd, code) {
+async function reviewedAdoption(role, cwd, code) {
     const env = process.env;
-    if (!env.ASTRA_REX_WORKER || !/^spec:[\w.-]+$/.test(env.ASTRA_DISPATCH || '') ||
-        !/^spec\/[\w.-]+$/.test(env.ASTRA_REX_BRANCH || '') || env.ASTRA_REX_BRANCH === env.ASTRA_REX_BASE ||
+    const builder = role === 'builder';
+    const grant = builder ? JSON.parse(env.ASTRA_BUILDER_ADOPTION || 'null') : null;
+    if (builder) {
+        if (!grant || grant.worker !== env.ASTRA_REX_WORKER || grant.workspace !== cwd ||
+            grant.key !== env.ASTRA_DISPATCH || !/^ticket:[\w.-]+$/.test(grant.key) ||
+            grant.branch !== env.ASTRA_REX_BRANCH || !grant.branch || /^(main$|master$|dev\/|ops\/)/.test(grant.branch)) return false;
+    } else if (!/^spec:[\w.-]+$/.test(env.ASTRA_DISPATCH || '') || !/^spec\/[\w.-]+$/.test(env.ASTRA_REX_BRANCH || '')) return false;
+    if (!env.ASTRA_REX_WORKER || env.ASTRA_REX_BRANCH === env.ASTRA_REX_BASE ||
         Object.keys(env).some(k => /^GIT_(?:INDEX_FILE|DIR|WORK_TREE|COMMON_DIR|OBJECT_DIRECTORY|CONFIG.*)$/.test(k)) ||
         cwd !== realpathSync(process.cwd()) || !lstatSync(resolve(cwd, '.git')).isFile()) return false;
     const git = (...args) => execFileSync('git', args, { cwd, encoding:'utf8', timeout:10000 });
@@ -228,15 +234,18 @@ async function shaperAdoption(cwd, code) {
         git('branch', '--show-current').trim() !== env.ASTRA_REX_BRANCH) return false;
     const head = git('rev-parse', '--verify', 'HEAD').trim();
     const drafts = JSON.parse(code.match(/^const drafts = (.+);$/m)?.[1] || 'null');
-    if (!Array.isArray(drafts) || drafts.length !== 2) return false;
+    if (!Array.isArray(drafts) || !drafts.length) return false;
     const paths = drafts.map(([path]) => path);
-    if (!paths.every(p => typeof p === 'string' && /^docs\/(?:[\w-][\w.-]*\/)*[\w-][\w.-]*\.md$/.test(p)) ||
-        paths[0] >= paths[1]) return false;
+    if (builder) {
+        if (head !== grant.head || JSON.stringify(drafts) !== JSON.stringify(grant.drafts) ||
+            !paths.every(p => typeof p === 'string' && /^(?:[\w][\w.-]*\/)*[\w][\w.-]*$/.test(p))) return false;
+    } else if (paths.length !== 2 || paths[0] >= paths[1] ||
+        !paths.every(p => typeof p === 'string' && /^docs\/(?:[\w-][\w.-]*\/)*[\w-][\w.-]*\.md$/.test(p))) return false;
     const attrs = git('check-attr', '-z', 'filter', 'working-tree-encoding', 'ident', 'eol', 'crlf', '--', ...paths);
     if (attrs.split('\0').some((v, i) => i % 3 === 2 && !['unspecified', 'unset'].includes(v))) return false;
     const status = git('status', '--porcelain=v1', '-z', '--no-renames', '-uall', '--ignore-submodules=none')
         .split('\0').filter(Boolean).sort((a,b) => a.slice(3) < b.slice(3) ? -1 : 1);
-    if (status.length !== 2) return false;
+    if (status.length !== paths.length) return false;
     const { createHash } = await import('node:crypto');
     const pins = paths.map((path, i) => {
         const file = resolve(cwd, path);
@@ -246,7 +255,7 @@ async function shaperAdoption(cwd, code) {
              !git('ls-files', '--stage', '--', path).startsWith('100644 ')))) throw new Error('Unexpected draft');
         const bytes = readFileSync(file);
         if (!bytes.length || bytes.includes(0) || bytes.includes(13) || !Buffer.from(bytes.toString()).equals(bytes))
-            throw new Error('Expected nonempty LF UTF-8 Markdown');
+            throw new Error('Expected nonempty LF UTF-8 text');
         return [path, createHash('sha256').update(bytes).digest('hex')];
     });
     return code === `{
@@ -255,7 +264,7 @@ const head = "${head}";
 const drafts = ${JSON.stringify(pins)};
 await d.only(...drafts.map(([path]) => path));
 for (const [path] of drafts) await d.take(path,{grep:"^"});
-await d.commit("docs: adopt reviewed Shaper drafts");
+await d.commit(${JSON.stringify(builder ? grant.key.slice(7) + ': adopt reviewed Builder changes' : 'docs: adopt reviewed Shaper drafts')});
 }`;
 }
 
@@ -383,7 +392,7 @@ function installDispatcherTools(pi, role) {
                 const failure = new Error('Worker operation unavailable or refused. Inspect state before retrying.');
                 const data = await new Promise((accept, reject) => {
                     execFile('python3', ['-I', supervisor, ...args], { cwd: base, signal,
-                        timeout: action === 'dispatch' ? 45000 : 20000, maxBuffer: 512 * 1024 }, (error, stdout) => {
+                        timeout: ['dispatch', 'close'].includes(action) ? 45000 : 20000, maxBuffer: 512 * 1024 }, (error, stdout) => {
                         try {
                             const row = JSON.parse(stdout);
                             // result and close can report a failed worker with a nonzero exit.
@@ -414,6 +423,10 @@ function installDispatcherTools(pi, role) {
                         throw failure;
                     result = { id: data.id, host, state: data.state, turn: data.turn,
                         open: typeof data.open === 'boolean' ? data.open : null };
+                    if (action === 'close' && orca) {
+                        if (data.tab_closed !== true || data.open !== false) throw failure;
+                        result.tab_closed = true;
+                    }
                     for (const key of ['key', 'role', 'kind', 'runtime', 'model', 'effort']) {
                         if (matches(data[key], /^[\w:@.+-]{1,128}(?:\/[\w:@.+-]+)?$/)) result[key] = data[key];
                     }
@@ -828,15 +841,17 @@ export default function (pi) {
         }
         // OMP's eval sh() runs outside the bash tool, without a nested tool_call.
         if (toolName === 'eval') {
-            let allowed = !pin && ctx.agent?.kind === 'main' && selectiveCommit(input) &&
+            const preview = role === 'builder' && input.language === 'js' &&
+                input.code?.trim() === 'await (await commit.draft()).diff()';
+            let allowed = !pin && ctx.agent?.kind === 'main' && (preview || selectiveCommit(input)) &&
                 (['builder', 'quick-builder', 'dev', 'shaper'].includes(role) ||
                  (role === 'thomas' && evidenceCommit(realpathSync(ctx.cwd))));
-            if (!pin && role === 'shaper' && ctx.agent?.kind === 'main' && input.language === 'js' &&
+            if (!pin && ['shaper', 'builder'].includes(role) && ctx.agent?.kind === 'main' && input.language === 'js' &&
                 input.code?.trim().startsWith('{\nconst d = await commit.draft();')) {
                 try {
-                    allowed = await shaperAdoption(realpathSync(ctx.cwd), input.code.trim());
+                    allowed = await reviewedAdoption(role, realpathSync(ctx.cwd), input.code.trim());
                 } catch {
-                    return { block:true, reason:'Cannot verify Shaper checkout and reviewed drafts.' };
+                    return { block:true, reason:'Cannot verify checkout and reviewed drafts.' };
                 }
             }
             if (role === 'thomas' && ctx.agent?.kind === 'main' && input.language === 'js' &&

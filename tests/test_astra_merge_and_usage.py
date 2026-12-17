@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -622,6 +623,107 @@ class AstraMergeTests(unittest.TestCase):
             self.assertEqual(bad_dry.returncode, 1, bad_dry.stderr)
 
 
+class UsageReportSourceTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.repo = self.home / 'demo'
+        self.repo.mkdir()
+        self.lanes = self.repo / '.astraler/state/lanes/rex'
+        self.sessions = self.home / '.omp/agent/sessions'
+        self.rollouts = self.home / '.codex/sessions/2026/12/16'
+        self.now = int(time.time()) - 60
+        self.stamp = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(self.now))
+
+    def report(self, project='demo'):
+        env = dict(os.environ, HOME=str(self.home), CODEX_HOME=str(self.home / '.codex'))
+        return subprocess.run([sys.executable, str(USAGE_SCRIPT), '--project', project, '--days', '2'],
+                              cwd=self.repo, env=env, text=True, capture_output=True)
+
+    def put(self, path, *rows):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+
+    def test_dispatch_precedes_native_copy_and_preserves_reported_cost(self):
+        record = dict(runtime='omp', workspace='/work/demo', key='ticket:TRA-9', role='builder',
+                      kind='quick', dispatched_at=self.now)
+        self.put(self.lanes / 'first/record.json', record)
+        self.put(self.lanes / 'old/record.json', record)
+        call = dict(id='rid', timestamp=self.now, model='custom', input=20, cacheRead=40,
+                    cacheWrite=5, output=10, cost=1.25)
+        self.put(self.lanes / 'first/usage.json', dict(calls=[call, call,
+                 dict(call, id='old', timestamp=self.now - 4 * 86400),
+                 dict(call, id='future', timestamp=self.now + 86400)]))
+        self.put(self.sessions / 'dir/duplicate.jsonl', dict(type='session', cwd='/work/demo', id='a'),
+                 dict(type='message', timestamp=self.stamp, id='1', message=dict(
+                     role='assistant', responseId='rid', model='custom', usage=call)))
+        result = self.report()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('1 model calls', result.stdout)
+        self.assertIn('| quick-builder | 1 | 65 | 20 | 40 | 5 | 10 | 1.25 | 0 |', result.stdout)
+        self.assertIn('| TRA-9 | 1 | 65 |', result.stdout)
+        self.assertIn('OMP dispatches without usage.json: 1', result.stdout)
+        self.assertEqual(self.report('unrelated').returncode, 1)
+
+    def test_native_omp_nested_session_and_auxiliary_usage_without_claude(self):
+        usage = dict(input=20, cacheRead=40, cacheWrite=5, output=10, cost=dict(total=0))
+        message = dict(role='assistant', model='custom', timestamp=self.now * 1000, usage=usage)
+        event = dict(type='message', id='local', message=message)
+        aux = dict(type='model_usage', id='aux', purpose='title', model='custom', timestamp=self.stamp,
+                   usage=dict(usage, cost=dict(total=0.5)))
+        for i, cwd in enumerate(('/work/demo-dev-TRA-4', '/work/demo-dev-TRA-4', '/work/other')):
+            self.put(self.sessions / f'opaque/nested/{i}.jsonl', dict(type='title'),
+                     dict(type='session', cwd=cwd, id=str(i)), event, event, aux,
+                     dict(event, id='old', message=dict(message, timestamp=(self.now - 300000) * 1000)),
+                     dict(event, id='bad', message=dict(message, usage=dict(usage, input=-1))))
+        result = self.report()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('4 model calls', result.stdout)
+        self.assertIn('| dev | 4 | 65 | 80 | 160 | 20 | 40 | 1.00 | 2 |', result.stdout)
+        self.assertIn('| TRA-4 | 4 |', result.stdout)
+
+    def test_codex_uses_individual_records_or_legacy_last_not_mirrored_totals(self):
+        meta = dict(type='session_meta', payload=dict(id='abc', cwd='/demo/.claude/worktrees/review-TRA-8'))
+        usage = dict(input_tokens=100, cached_input_tokens=70, cache_write_input_tokens=5,
+                     output_tokens=20, reasoning_output_tokens=8, total_tokens=120)
+        direct = dict(type='token_usage_record', timestamp=self.stamp,
+                      payload=dict(response_id='rid', model='gpt', usage=usage))
+        def count(total):
+            return dict(type='event_msg', timestamp=self.stamp, payload=dict(type='token_count', info=dict(
+                last_token_usage=usage, total_token_usage=dict(total_tokens=total))))
+        self.put(self.rollouts / 'rollout-primary.jsonl', meta, direct, count(120), direct,
+                 dict(direct, timestamp='2020-01-01T00:00:00Z', payload=dict(direct['payload'], response_id='old')))
+        self.put(self.rollouts / 'rollout-copy.jsonl', meta, direct)
+        self.put(self.rollouts / 'rollout-legacy.jsonl',
+                 dict(meta, payload=dict(id='def', cwd='/demo/.claude/worktrees/qa-TRA-8')),
+                 dict(type='turn_context', payload=dict(model='gpt')), count(120), count(120), count(240))
+        self.put(self.rollouts / 'rollout-unrelated.jsonl', dict(meta, payload=dict(id='g', cwd='/elsewhere')),
+                 dict(direct, payload=dict(direct['payload'], response_id='outside')))
+        result = self.report()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('3 model calls', result.stdout)
+        self.assertIn('| pr-reviewer | 1 | 100 | 25 | 70 | 5 | 20 | — | 1 |', result.stdout)
+        self.assertIn('| qa | 2 | 100 | 50 | 140 | 10 | 40 | — | 2 |', result.stdout)
+        self.assertIn('| TRA-8 | 3 | 100 |', result.stdout)
+
+    def test_mixed_runtime_ids_unknown_prices_and_claude_tools(self):
+        message = dict(id='rid', model='claude-sonnet-5', role='assistant', usage=dict(input_tokens=1000000),
+                       content=[dict(type='tool_use', name='Skill', input=dict(skill='dispatch-ticket'))])
+        self.put(self.home / '.claude/projects/demo-builder-TRA-3/a.jsonl',
+                 dict(message=message), dict(message=message),
+                 dict(message=dict(message, id='unknown', model='gpt', content=[])),
+                 dict(message=dict(message, id='expired'), timestamp='2020-01-01T00:00:00Z'))
+        self.put(self.sessions / 'project/omp.jsonl', dict(type='session', cwd='/demo-builder-TRA-3', id='a'),
+                 dict(type='message', timestamp=self.stamp, id='1', message=dict(
+                     role='assistant', model='gpt', responseId='rid', usage=dict(input=20))))
+        result = self.report()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('3 model calls', result.stdout)
+        self.assertIn('| builder | 3 | 1,000,000 | 2,000,020 | 0 | 0 | 0 | 2.00 | 2 |', result.stdout)
+        self.assertIn('| dispatch-ticket | 1 |', result.stdout)
+
+
 class UsageReportRoleTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -809,10 +911,10 @@ class UsageReportRoleTests(unittest.TestCase):
                 ],
             )
 
-            env = os.environ.copy()
-            env["HOME"] = str(home)
+            env = dict(os.environ, HOME=str(home), CODEX_HOME=str(home / '.codex'))
             proc = subprocess.run(
                 [sys.executable, str(USAGE_SCRIPT), "--project", "demo", "--days", "7", "--by", "role"],
+                cwd=home,
                 text=True,
                 capture_output=True,
                 env=env,

@@ -417,6 +417,41 @@ def builder_claim(base, row, evidence):
                                claimId=data['claimId'], readbackId=data['readbackId'])
 
 
+def builder_adoption(line, previous, row, ws):
+    """Bind a resident's explicit reviewed file set to the next worker, not a ticket title."""
+    match = re.fullmatch(r'Adopt-Builder: ([0-9a-f]{32}) ([0-9a-f]{40}) (.+)', line)
+    if (not match or not previous or previous['id'] != match[1] or previous.get('open') is not False
+            or not previous.get('interactive')
+            or not (previous.get('state') == 'failed' or
+                    (previous.get('state') == 'blocked' and previous.get('head') == row['base_head']
+                     and str(previous.get('answer', '')).startswith('BLOCKED: INCOMPLETE DRAFT\n')))
+            or row['role'] != 'builder' or row['runtime'] != 'omp' or not row['interactive']
+            or any(previous.get(k) != row[k] for k in ('key', 'role', 'kind', 'host', 'runtime', 'dispatcher', 'workspace', 'branch'))
+            or row['base_head'] != match[2] or not re.fullmatch('[0-9a-f]{40}', previous['base_head'])
+            or subprocess.run(['git', '-C', ws, 'merge-base', '--is-ancestor', previous['base_head'], match[2]]).returncode):
+        raise ValueError('expected latest closed failed or incomplete-draft OMP Builder on this assignment and reviewed HEAD')
+    pins = json.loads(match[3])
+    if not isinstance(pins, list) or not pins or len(match[3]) > 32768:
+        raise ValueError('expected reviewed Builder files')
+    paths = []
+    for pin in pins:
+        if (not isinstance(pin, list) or len(pin) != 2 or not all(isinstance(x, str) for x in pin)
+                or not re.fullmatch(r'(?:[A-Za-z0-9_][A-Za-z0-9_.-]*/)*[A-Za-z0-9_][A-Za-z0-9_.-]*', pin[0])
+                or not re.fullmatch('[0-9a-f]{64}', pin[1])):
+            raise ValueError('expected literal Builder path and SHA-256')
+        path = ws / pin[0]
+        if (path.resolve() != path or not path.is_file() or path.stat().st_mode & 0o111
+                or hashlib.sha256(path.read_bytes()).hexdigest() != pin[1]):
+            raise ValueError('reviewed Builder file changed')
+        paths.append(pin[0])
+    status = subprocess.check_output(['git', '-C', ws, 'status', '--porcelain=v1', '-z', '--no-renames',
+                                      '-uall', '--ignore-submodules=none']).decode().split('\0')[:-1]
+    if (paths != sorted(set(paths)) or any(item[:3] not in (' M ', '?? ') for item in status)
+            or sorted(item[3:] for item in status) != paths):
+        raise ValueError('reviewed Builder paths must exactly match unstaged changes')
+    return dict(worker=row['id'], key=row['key'], branch=row['branch'], workspace=str(ws), head=match[2], drafts=pins)
+
+
 def dispatch(base, lanes, args):
     parent = os.getenv('ORCA_PANE_KEY' if args.orca else 'REX_BLOCK')
     if (not parent or os.getenv('ASTRA_REX_WORKER') or (not args.orca and os.getenv('HERDR_ENV') == '1')
@@ -452,6 +487,7 @@ def dispatch(base, lanes, args):
     brief = args.brief.read_text().strip()
     if not brief:
         raise ValueError('empty brief')
+    adoption = brief.splitlines()[0] if brief.startswith('Adopt-Builder:') else None
     overlay = base / '.astraler/project/overlays/dispatch-brief.md'
     if overlay.exists():
         brief += '\n\n' + overlay.read_text()
@@ -477,6 +513,7 @@ def dispatch(base, lanes, args):
     with (lanes / '.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         live, groups = [], {}
+        predecessor = None
         gate = args.role in ('pr-reviewer', 'qa')
         ticket = args.key.partition(':')[2]
         for path in lanes.glob('*/record.json'):
@@ -490,6 +527,9 @@ def dispatch(base, lanes, args):
                 index_stage(groups, previous, observed_state(lanes, previous))
             elif previous.get('open'):
                 previous = current(path.parent)
+            if adoption and (previous['key'] == row['key'] or previous.get('workspace') == str(ws)):
+                if not predecessor or previous['dispatched_at'] > predecessor['dispatched_at']:
+                    predecessor = previous
             if 'manual_claim' in row and previous.get('manual_claim', {}).get('readbackId') == row['manual_claim']['readbackId']:
                 raise ValueError('Jira readback already used; read the claim again')
             if previous['state'] in ACTIVE or previous.get('open'):
@@ -509,6 +549,8 @@ def dispatch(base, lanes, args):
             limit = re.search(r'\|\s*builder-target\s*\|\s*`?(\d+)', config)
             if sum(r['role'] == 'builder' for r in live) >= (int(limit[1]) if limit else 4):
                 raise ValueError('builder-target reached')
+        if adoption:
+            row['adoption'] = builder_adoption(adoption, predecessor, row, ws)
         folder = lanes / row['id']
         folder.mkdir(mode=0o700)
         (folder / 'brief.md').write_text(brief)
@@ -548,6 +590,56 @@ def valid_handback(base, ws, row, head):
         return (bool(branch) or row['role'] == 'shaper') and subprocess.run(
             ['git', '-C', ws, 'merge-base', '--is-ancestor', row['base_head'], head]).returncode == 0
     return bool(branch) or head == row['base_head']
+
+
+def close_orca_tab(base, row):
+    """A released PTY lease does not retire an Orca tab. Never close a split or live tab."""
+    tab, _, leaf = row['block'].partition(':')
+    handle = row.get('terminal')
+    if (row.get('open') is not False or row.get('role') != 'builder' or row.get('runtime') != 'omp'
+            or not tab or not leaf or not isinstance(handle, str) or not re.fullmatch(r'term_[\w-]+', handle)
+            or handle == os.getenv('ORCA_TERMINAL_HANDLE') or tab == row['dispatcher'].split(':')[0]
+            or tab == os.getenv('ORCA_TAB_ID')):
+        raise ValueError('unsafe Orca tab identity; leave tab open')
+
+    def terminal(*args):
+        raw = subprocess.check_output([os.getenv('ORCA_CLI_COMMAND') or 'orca', 'terminal', *args, '--json'],
+                                      text=True, timeout=5)
+        reply = json.loads(raw)
+        if reply.get('ok') is not True:
+            raise ValueError('Orca tab operation not confirmed')
+        return reply['result']
+
+    def panes():
+        result = terminal('list', '--limit', '1000')
+        items = result['terminals']
+        if result.get('truncated') is not False or len(items) != result['totalCount']:
+            raise ValueError('incomplete Orca terminal inventory')
+        return [item for item in items if item['tabId'] == tab]
+
+    def matches(item):
+        return (item.get('tabId') == tab and item.get('leafId') == leaf
+                and item.get('worktreePath') == str(base) and item.get('handle') != os.getenv('ORCA_TERMINAL_HANDLE'))
+
+    # The renderer can replace the handle as the PTY exits. Verify both views by tab + leaf.
+    deadline = time.monotonic() + 3
+    while True:
+        items = panes()
+        if not items:
+            return
+        if len(items) != 1 or not matches(items[0]):
+            raise ValueError('Orca tab split or changed; leave tab open')
+        if items[0].get('connected') is False and items[0].get('verdict') == 'exited':
+            break
+        if time.monotonic() >= deadline:
+            raise ValueError('Orca tab not confirmed exited; leave tab open')
+        time.sleep(0.15)
+    original = terminal('show', '--terminal', handle)['terminal']
+    if not matches(original) or original['handle'] != handle or original.get('connected') is not False:
+        raise ValueError('Orca handle changed or still connected')
+    receipt = terminal('close', '--terminal', handle, '--tab')['close']
+    if receipt.get('tabId') != tab or receipt.get('closeMode') != 'tab' or panes():
+        raise ValueError('Orca tab removal not confirmed; inspect before retrying')
 
 
 def host_identity(row):
@@ -650,6 +742,87 @@ def interactive_worker(base, folder, argv, env):
     return code
 
 
+def _omp_calls(stream, session):
+    from datetime import datetime
+
+    for line in stream:
+        if b'"usage"' not in line and b'"session"' not in line:
+            continue
+        try:
+            entry = json.loads(line)
+        except (ValueError, RecursionError):
+            continue  # A terminated worker can leave a partial last entry.
+        if not isinstance(entry, dict):
+            continue
+        if entry.get('type') == 'session' and isinstance(entry.get('id'), str):
+            session = entry['id']
+            continue
+        if entry.get('type') == 'model_usage':
+            message = entry  # Auxiliary OMP requests (e.g. titles) are not assistant turns.
+        elif entry.get('type') == 'message':
+            message = entry.get('message')
+            if not isinstance(message, dict) or message.get('role') != 'assistant':
+                continue
+        else:
+            continue
+        usage, model = message.get('usage'), message.get('model')
+        if not isinstance(usage, dict) or not isinstance(model, str) or not model:
+            continue
+        call_id = message.get('responseId') if message is not entry else None
+        if not call_id and isinstance(entry.get('id'), str) and entry['id']:
+            call_id = f"{session}:{entry['id']}"
+        if not isinstance(call_id, str) or not call_id:
+            continue
+        # OMP input already excludes cache hits and writes. Zeroed errors are not usage.
+        tokens = {key: usage.get(key, 0) for key in ('input', 'cacheRead', 'cacheWrite', 'output')}
+        if any(type(n) is not int or n < 0 for n in tokens.values()) or not any(tokens.values()):
+            continue
+        stamp = message.get('timestamp', entry.get('timestamp'))
+        try:
+            if isinstance(stamp, str):
+                stamp = datetime.fromisoformat(stamp.replace('Z', '+00:00')).timestamp()
+            elif type(stamp) in (int, float):
+                stamp /= 1000  # OMP message timestamps are milliseconds.
+            else:
+                continue
+        except (ValueError, OverflowError, OSError):
+            continue
+        if not math.isfinite(stamp) or stamp <= 0:
+            continue
+        call = dict(id=call_id, model=model, timestamp=stamp, **tokens)
+        cost = usage.get('cost')
+        total = cost.get('total') if isinstance(cost, dict) else None
+        if type(total) in (int, float) and 0 < total < math.inf:
+            call['cost'] = total
+        yield call
+
+
+def _save_omp_usage(folder, journal):
+    """ExitStack calls this after OMP exits and before deleting the private journal."""
+    calls = {}
+    session = str(uuid.UUID(folder.name))
+    try:
+        for path in journal.rglob('*.jsonl'):
+            if path.is_symlink() or not path.is_file():
+                continue
+            try:
+                with path.open('rb') as stream:
+                    for call in _omp_calls(stream, session):
+                        calls[call['id']] = call
+            except OSError:
+                continue
+        tmp = folder / 'usage.tmp'
+        with tmp.open('x') as stream:
+            try:
+                json.dump({'calls': list(calls.values())}, stream)
+                stream.flush()
+                tmp.replace(folder / 'usage.json')
+            except OSError:
+                tmp.unlink(missing_ok=True)
+    except OSError:
+        return  # Accounting must never replace the worker's outcome.
+
+
 def worker(base, folder, resources):
     # Wait for the launcher to bind the new block before executing any brief.
     with (folder.parent / '.lock').open('a') as lock:
@@ -678,13 +851,10 @@ def worker(base, folder, resources):
         if row['runtime'] == 'omp':
             if row.get('omp_yolo') is True:
                 argv += ['--approval-mode', 'yolo']
-            # OMP 19.6.1 needs a persisted session to attribute selective commits.
-            # A fresh UUID per dispatch prevents accidental auto-resume across lanes.
-            if row.get('interactive') or row['role'] in ('builder', 'shaper', 'dev', 'quick-builder'):
-                journal = resources.enter_context(TemporaryDirectory(prefix='astra-omp-'))
-                argv += ['--session-id', str(uuid.UUID(row['id'])), '--session-dir', journal]
-            else:
-                argv.append('--no-session')
+            # All roles need a private journal for usage; writers also need it for selective commits.
+            journal = resources.enter_context(TemporaryDirectory(prefix='astra-omp-'))
+            resources.callback(_save_omp_usage, folder, Path(journal))
+            argv += ['--session-id', str(uuid.UUID(row['id'])), '--session-dir', journal]
             if not row.get('interactive'):
                 argv.append('--wait-async')
             argv.append('@' + str(folder / 'brief.md'))
@@ -693,6 +863,9 @@ def worker(base, folder, resources):
         env = dict(os.environ, ASTRA_REX_WORKER=row['id'], ASTRA_DISPATCH=row['key'],
                    ASTRA_REX_KIND=row.get('kind') or '', ASTRA_REX_BRANCH=row['branch'],
                    ASTRA_REX_BASE=git(base, 'branch', '--show-current'))
+        env.pop('ASTRA_BUILDER_ADOPTION', None)
+        if 'adoption' in row:
+            env['ASTRA_BUILDER_ADOPTION'] = json.dumps(row['adoption'], separators=(',', ':'))
         env.pop('ASTRA_OMP_YOLO_SCOPE', None)
         env.pop('ASTRA_REX_EVENTS', None)
         if row.get('host') == 'orca':
@@ -906,6 +1079,14 @@ def main():
             with (lanes / '.lock').open('a') as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
                 row = current(folder, resident_record)
+                # Retry only the host cleanup after a manual exit or an interrupted close.
+                if (orca and args.command == 'close' and row.get('interactive') and row.get('open') is False
+                        and row['state'] in ('answered', 'blocked', 'failed') and row['turn'] == args.turn):
+                    with (folder / 'terminal.lock').open('a') as lease:
+                        fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        close_orca_tab(base, row)
+                    print(json.dumps(dict(row, tab_closed=True)))
+                    return (row.get('exit_code') or 1) if row['state'] == 'failed' else 0
                 if (not row.get('interactive') or not row.get('open') or row['state'] in ACTIVE
                         or args.turn != row['turn'] or row['block'] == row['dispatcher']):
                     raise ValueError('expected an open idle worker at the collected turn')
@@ -939,6 +1120,9 @@ def main():
                             raise ValueError('terminal has not exited; keep the checkout')
                         time.sleep(0.1)
             row = current(folder, resident_record)
+            if orca:
+                close_orca_tab(base, row)
+                row['tab_closed'] = True
         elif row.get('interactive'):
             row = current(folder, resident_record)
             deadline = time.monotonic() + args.wait

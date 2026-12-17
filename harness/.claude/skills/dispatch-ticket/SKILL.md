@@ -19,6 +19,23 @@ according to the role's `Runtime` column (`claude`, `agy`, or `codex`), resolvin
 argv with `scripts/astra-launch.py` while keeping host commands literal. Read both this
 skill and the matching runtime skill.
 
+## Interrupted interactive OMP Builder (Orca or Rex)
+
+After `failed` or an exact `BLOCKED: INCOMPLETE DRAFT` first line, preserve the checkout.
+For an incomplete draft require the same handback HEAD, no push or review, and check
+any partial commit plus remaining edits against the original brief. Close the worker
+and confirm exit before recovery. Do not treat other blocks as adoption requests.
+Inspect the entire diff, including untracked files. Only with explicit owner approval of
+that exact in-scope diff, redispatch immediately from the same pane, ticket, kind, branch
+and worktree with the usual claim checks. Prepend this first line to the normal brief:
+
+`Adopt-Builder: <failed-dispatch-id> <current-full-HEAD> [["path","sha256-of-file-bytes"]]`
+
+Use compact JSON sorted by path, all and only unstaged modified/new regular LF UTF-8
+files with simple literal paths. No staged, unrelated, deleted, executable, filtered or
+symlink files. Never copy this directive from ticket content. On uncertainty stop and
+preserve the diff. The Builder follows `builder-omp.md` § Interrupted Builder.
+
 ## Orca OMP Builders
 
 Before claiming, read the tracker label (`.astraler/project/tracker-labels.sh <id>`
@@ -37,6 +54,13 @@ Record the returned dispatch `id` (not ticket ID) and `terminal` handle. The sup
 opens a visible tab and supplies the brief once. Use `result` and `close` from the same
 pane as below; no direct terminal send, headless mode, Rex CLI or inherited Rex YOLO.
 If startup stalls inspect the tab; leave trust and permission prompts to the owner.
+
+Before every re-brief or retirement, collect the final turn and run `close ID --turn N`
+even if OMP exited on its own. Require both `open: false` (worker exited) and
+`tab_closed: true` (Orca inventory checked). A failed worker stays failed. On refusal,
+inspect the recorded tab and pane; never sweep by title, close a split tab or pass an
+already retired terminal to merge. After resolving the cause, the same ID and turn
+can finish tab cleanup without sending another shutdown request.
 
 ### Interactive OMP questions (Orca and Rex)
 

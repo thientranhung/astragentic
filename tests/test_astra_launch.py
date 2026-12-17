@@ -652,7 +652,10 @@ print(Path('data').read_text())
             console.log(JSON.stringify(results));
         '''
         valid = 'await (await commit.draft()).commit("fix","Pass: ok")'
-        cells = [('main', 'js', valid), ('sub', 'js', valid), ('main', 'py', valid)]
+        preview = 'await (await commit.draft()).diff()'
+        cells = [('main', 'js', valid), ('main', 'js', preview), ('sub', 'js', preview),
+                 ('main', 'py', preview), ('main', 'js', preview + ';await sh("id")'),
+                 ('sub', 'js', valid), ('main', 'py', valid)]
         cells += [('main', 'js', code) for code in (
             valid + ';await sh("git add -A")', valid.replace('"fix"', '`x${sh("id")}`'),
             valid.replace('"fix"', 'await sh("id")'), valid.replace('draft()', 'draft({repo:".."})'),
@@ -668,7 +671,7 @@ print(Path('data').read_text())
                 out = subprocess.check_output(['node', '--input-type=module', '-e', script, '--',
                     SCRIPT.with_name('hook-omp.mjs'), '--agent-name', role], cwd=worker, text=True,
                     env=dict(os.environ, CELLS=json.dumps(cells), HARNESS_HOOK_LOG=str(Path(tmp)/'log')))
-                self.assertEqual(json.loads(out), [role != 'builder'] + [True] * (len(cells)-1))
+                self.assertEqual(json.loads(out), [role != 'builder'] * 2 + [True] * (len(cells)-2))
 
     @unittest.skipUnless(shutil.which('node'), 'requires Node')
     def test_shaper_adoption_requires_exact_linked_drafts(self):

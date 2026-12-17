@@ -8,16 +8,52 @@ report the blocker; do not change approval settings or switch tools to get aroun
 
 ## Selective commits
 
-After validation, check `git branch --show-current` against the assignment and inspect the
-write-set. Use OMP's `eval` with `language: js` and exactly this one expression, substituting
+Before editing, record `git status --porcelain=v1 -uall`. Native formatters may leave
+changes outside OMP's selection. Prefer `gofmt -d` on named files, apply its changes
+with `edit`, then require an empty formatting diff. Never undo another writer's changes.
+
+After validation, verify the assigned branch and preview with JS `eval` exactly:
+
+```js
+await (await commit.draft()).diff()
+```
+
+Compare the selection with `git diff HEAD`, new file contents and the validated write-set.
+Check partial files, not just filenames. If required changes are missing or uncertain,
+do not commit or push. Return `BLOCKED: INCOMPLETE DRAFT` as the entire first line,
+then HEAD, missing changes, formatter and initial status for Thomas. Preserve the checkout.
+Only for a complete selection use JS `eval` with exactly this expression, substituting
 JSON strings for subject and body (no spaces around the comma, no semicolon):
 
 ```js
 await (await commit.draft()).commit("subject","Pass: validation command and result")
 ```
 
-This commits only work attributed to this session. Verify `git show --stat HEAD` and the
-remaining changes; report any omitted work. No staging sweep, `no_verify` or alternate repo.
+Verify `git show HEAD` and remaining changes against the preview. If required changes
+remain, use the same incomplete-draft handback before push or review. No staging sweep,
+`no_verify` or alternate repo.
+
+### Interrupted Builder
+
+Only on a new supervised dispatch with `Adopt-Builder:` first in the brief and explicit
+owner approval for the exact diff, check every path against the write-set, review the
+entire diff including new files and run Validation before editing. Use this JS cell
+verbatim with the reviewed HEAD, compact JSON pins and ticket ID substituted:
+
+```js
+{
+const d = await commit.draft();
+const head = "HEAD";
+const drafts = PINS;
+await d.only(...drafts.map(([path]) => path));
+for (const [path] of drafts) await d.take(path,{grep:"^"});
+await d.commit("TICKET: adopt reviewed Builder changes");
+}
+```
+
+Verify the parent, exact paths, SHA-256 of each committed blob and clean status before
+continuing. On mismatch or refusal return BLOCKED; never restore, restage or rewrite to
+claim authorship. Normal review, push and handback rules still apply.
 
 ## Pre-PR self-review
 
