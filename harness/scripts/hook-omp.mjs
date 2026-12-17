@@ -816,7 +816,9 @@ export default function (pi) {
             const last = messages.at(-1);
             const answer = last?.role === 'assistant' ? last.content
                 .filter(part => part.type === 'text').map(part => part.text).join('\n') : '';
-            notify(ctx, 'end', { stop: last?.stopReason, answer });
+            // The provider's own words for a cut turn, kept in the record only (never in a bell).
+            const detail = typeof last?.errorMessage === 'string' ? last.errorMessage.slice(0, 240) : undefined;
+            notify(ctx, 'end', { stop: last?.stopReason, answer, detail });
             if (role === 'builder' && last?.stopReason === 'stop' && /^BLOCKED: (REFERENCE|CLARIFY)\n/.test(answer.trim())) {
                 referenceTurn = turn;
             }

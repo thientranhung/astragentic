@@ -1,3 +1,37 @@
+# Astragentic 9.1.12
+
+**Orca OMP workers: honest bells for cut turns, handbacks that survive a later turn, a close that exits 0.**
+
+| change | số đo | nguồn |
+|---|---|---|
+| A turn cut in a worker that is still open rings as "failed, worker still open", not as a dead worker; a worker that then exits without retrying rings once more | Nizzy TRA-2006: bell "failed", next turn answered by itself 6 min 58 s later | `docs/audit/2026-12-17-9112-field-incidents.md` #1 |
+| One reminder after 10 min when a cut turn's worker stays open with no new turn; the worker's error text (240 chars) is kept in the record as `error_detail` | Nizzy TRA-2013: open and idle 18 min by its report; OMP turns stopped by `error`: Nizzy 4 (1 retried by itself), Inception 2 | same audit #1b, #7 |
+| A later turn no longer erases a handback nobody collected: it moves to `earlier` in the record (last 8 turns) and `result` prints it | Inception: 2 of 25 lane records (IN-700, IN-703) | same audit #4 |
+| `close --turn N` marks the turn collected; a completion bell held through the dispatcher's own turn is dropped when that turn closed the worker | Inception: 10 of 12 completion bells arrived after the close | same audit #5 |
+| `close` of a worker whose last turn failed exits 0 once the close is confirmed | Inception: 2 dispatches closed with exit 1 and `tab_closed: true` | same audit #6 |
+| A tracker that does not answer within 30 s at Builder dispatch says so, and that nothing was dispatched | 1 outage by Nizzy's report; raised before any lane folder or record exists | same audit #9 |
+
+By hand: finish active workers, update, review the diff, adapt and restart Thomas (the Claude
+plugin reloads at session start). A script that treated exit 1 from `close` as "the turn had
+failed" must read `state` from the output instead; `result` keeps its non-zero exit for a
+failed turn. After a "failed, worker still open" bell leave the worker and its checkout alone
+until `result` shows `open: false` or the 10-minute reminder names `close`. When `result` lists
+`earlier`, the handback may be there.
+
+Not covered: the OMP-resident Thomas (the `hook-omp.mjs` panel and tool) gets neither the
+open/idle distinction nor `earlier`; the bell changes are in the Claude plugin. A turn read with
+`result` but not closed still rings. There is no automatic provider retry and no `resume` of a
+cut turn. Codex gate panes that stall on approval prompts (#3), Orca restoring tabs for removed
+worktrees (#8), OMP for QA and PR Reviewer on Orca (#11) and code-review flags (#12) are
+recorded and unchanged. Codex runtime payload: no change in this release.
+
+Evidence is stub-level: 99 unit and 75 Codex tests; 5 unit tests and the Orca OMP bell replay
+are red on v9.1.11 and green here. No live session has rung these bells yet; whether OMP
+19.7.0 fills the error text on a cut turn is chưa đo. The 10-minute reminder and
+`error_detail` have no separate red run on the old code.
+
+---
+
 # Astragentic 9.1.11
 
 **Orca Builder cleanup, reviewed OMP recovery and multi-runtime usage.**

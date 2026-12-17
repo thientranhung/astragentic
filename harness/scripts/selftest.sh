@@ -2315,6 +2315,35 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
     await every(); await every()
     assert.equal(bells.length, 7)
     assert.match(bells[6], /before turn 1.*failed.*result b{32}/i)
+    // 9.1.12: a failed turn in a worker that is still open is told apart from a dead worker
+    fs.writeFileSync(marker, JSON.stringify([{ ...failed, id: 'c'.repeat(32), open: true, at: await $.clock.now() }]))
+    await every(); await every()
+    assert.equal(bells.length, 8)
+    assert.match(bells[7], /turn 3: failed, worker still open.*may retry by itself.*result c{32}.*no patch, adoption or second Builder/i)
+    assert.doesNotMatch(bells[4] + bells[6], /still open/)
+    // the same turn, worker gone without a retry: it rings again, as a closed failure
+    fs.writeFileSync(marker, JSON.stringify([{ ...failed, id: 'c'.repeat(32), at: await $.clock.now() }]))
+    await every(); await every()
+    assert.equal(bells.length, 9)
+    assert.match(bells[8], /turn 3: failed\. Read scripts\/astra-rex\.py result c{32}/)
+    // open with no new turn for 10 min: one reminder, also for a cut that predates this session
+    const stale = { ...failed, id: 'd'.repeat(32), open: true, at: (await $.clock.now()) - 660000 }
+    fs.writeFileSync(marker, JSON.stringify([stale])); await every(); await every()
+    assert.equal(bells.length, 10)
+    assert.match(bells[9], /turn 3: failed and still open after 10 min.*has not retried.*close d{32} --turn 3/)
+    // a completion bell held through the dispatcher's own turn is dropped at the flush when that
+    // turn closed the worker (record: collected), and delivered when it did not
+    const lane = (id, row) => { fs.mkdirSync(path.join(dir, id), { recursive: true }); fs.writeFileSync(path.join(dir, id, 'record.json'), JSON.stringify(row)) }
+    const closed = { ...done, id: 'e'.repeat(32), turn: 5, at: await $.clock.now() }
+    const unread = { ...closed, id: 'f'.repeat(32) }
+    lane(closed.id, { turn: 5, open: false, collected: 5 }); lane(unread.id, { turn: 5, open: false })
+    await fire('turn.start', { text: 'x', turnId: 'h1' }, async () => ({}))
+    fs.writeFileSync(marker, JSON.stringify([closed, unread])); await every(); await every()
+    assert.equal(bells.length, 10)
+    await fire('turn.complete', { reason: 'answer', answer: 'ok', turnId: 'h1' }, async () => ({}))
+    assert.equal(bells.length, 11)
+    assert.match(bells[10], /turn 5: answered.*result f{32}/)
+    assert.doesNotMatch(bells[10], /e{32}/)
     assert.doesNotMatch(bells.slice(3).join(' '), /PRIVATE|TURN-END|RECEIVED|Owner action required/)
     assert.equal(fs.existsSync(record), false)
     assert.equal(orcaCalls.some(argv => argv.includes('send')), false)

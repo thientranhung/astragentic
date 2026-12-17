@@ -123,10 +123,21 @@ def questions(lanes, host, dispatcher, *, include_completions=False):
             # A terminal can exit before the next 30 s poll. Retain ten polls of
             # completions on republish, not the dispatcher's entire lane history.
             stamp = row.get('handed_back_at' if state == 'answered' else 'failed_at')
-            if (type(stamp) in (int, float) and now - 300 <= stamp <= now
+            # A cut turn in a worker that is still open stays pending, like an Ask: the
+            # dispatcher is reminded when no new turn follows (field: open and idle 18 min).
+            waiting = state == 'failed' and row.get('open') is True
+            if row.get('collected') == row.get('turn') and not waiting:
+                # The dispatcher closed this worker at this turn: it has the result, so a
+                # bell would cost it a turn to say so (field: 10 of 12 bells after the close).
+                continue
+            if (type(stamp) in (int, float) and (now - 300 <= stamp or waiting) and stamp <= now
                     and ticket_key(row.get('key'))[0] == 'ticket' and type(row.get('turn')) is int):
-                pending.append(dict(id=row['id'], key=row['key'], turn=row['turn'],
-                                    state=state, at=int(stamp * 1000)))
+                item = dict(id=row['id'], key=row['key'], turn=row['turn'], state=state, at=int(stamp * 1000))
+                if state == 'failed' and row.get('open') is True:
+                    # A cut turn in a live worker: OMP can retry by itself (field: turn 1
+                    # failed, turn 2 answered 7 min later). The bell must not read as dead.
+                    item['open'] = True
+                pending.append(item)
     return pending
 
 
@@ -377,8 +388,13 @@ def builder_claim(base, row, evidence):
             raise ValueError('missing tracker reader')
         return
     ticket = row['key'].split(':', 1)[1]
-    probe = subprocess.run(['bash', tracker, 'state', ticket], cwd=base, text=True,
-                           stdout=subprocess.PIPE, timeout=30, env=dict(os.environ, ASTRA_CLAIM_PROBE='1'))
+    try:
+        probe = subprocess.run(['bash', tracker, 'state', ticket], cwd=base, text=True,
+                               stdout=subprocess.PIPE, timeout=30, env=dict(os.environ, ASTRA_CLAIM_PROBE='1'))
+    except subprocess.TimeoutExpired:
+        # Raised before the lane folder, the record or the worker exist (field: a tracker outage).
+        raise ValueError('tracker unreachable: no answer in 30 s. Nothing was dispatched; '
+                         'retry the same dispatch when the tracker answers') from None
     if probe.returncode == 3 and not configured and not evidence:
         return
     state = probe.stdout.strip().split()
@@ -689,7 +705,12 @@ def turn_event(base, folder, event):
             print(reference(base, row, data['turn'], data['ref']))
             return 0
         if event == 'start':
-            for key in ('answer', 'head', 'error', 'exit_code'):
+            if row.get('state') in ('answered', 'blocked') and row.get('answer'):
+                # A later turn (a cleanup after a background job, a follow-up) must not erase
+                # a handback nobody collected. Bounded: the last eight superseded answers.
+                row['earlier'] = (row.get('earlier') or [])[-7:] + [dict(
+                    turn=row['turn'], state=row['state'], answer=row['answer'], head=row.get('head'))]
+            for key in ('answer', 'head', 'error', 'error_detail', 'exit_code'):
                 row.pop(key, None)
             save(folder, row, state='running', turn=row['turn'] + 1)
             print(row['turn'])
@@ -706,7 +727,9 @@ def turn_event(base, folder, event):
             return 0
         text = data.get('answer', '').strip()
         if data.get('stop') != 'stop' or not text:
-            save(folder, row, state='failed', error=data.get('stop') or 'no final answer')
+            detail = data.get('detail')
+            extra = dict(error_detail=detail.strip()[:240]) if isinstance(detail, str) and detail.strip() else {}
+            save(folder, row, state='failed', error=data.get('stop') or 'no final answer', **extra)
             return 0
         ws = Path(row['workspace'])
         head = git(ws, 'rev-parse', 'HEAD')
@@ -738,6 +761,10 @@ def interactive_worker(base, folder, argv, env):
             fcntl.flock(lock, fcntl.LOCK_EX)
             row = load(folder)
             failure = dict(state='failed', error='terminal exited before handback') if row['state'] in ACTIVE else {}
+            if row['state'] == 'failed' and row.get('open') and row.get('collected') != row['turn']:
+                # A cut turn that never retried: restamp so the exit rings as a closed failure.
+                # Not when the dispatcher itself closed it at this turn.
+                failure = dict(state='failed')
             save(folder, row, open=False, exit_code=code if code is not None else 1, **failure)
     return code
 
@@ -1085,8 +1112,9 @@ def main():
                     with (folder / 'terminal.lock').open('a') as lease:
                         fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
                         close_orca_tab(base, row)
+                    save(folder, row, collected=args.turn)
                     print(json.dumps(dict(row, tab_closed=True)))
-                    return (row.get('exit_code') or 1) if row['state'] == 'failed' else 0
+                    return 0  # the close succeeded; the turn's failure is in the record
                 if (not row.get('interactive') or not row.get('open') or row['state'] in ACTIVE
                         or args.turn != row['turn'] or row['block'] == row['dispatcher']):
                     raise ValueError('expected an open idle worker at the collected turn')
@@ -1097,6 +1125,9 @@ def main():
                     payload = args.ref if args.ref is not None else 'clarify:' + args.clarify
                     citation = reference(base, row, args.turn, payload)
                     request += ':' + payload
+                else:
+                    # Before the worker exits: its exit must not ring a turn the dispatcher collected.
+                    save(folder, row, collected=args.turn)
                 control = row['control']
             # Never type into an owner's editor or close an entire Rex window.
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
@@ -1132,6 +1163,10 @@ def main():
                     break
                 time.sleep(min(0.25, left))
                 row = current(folder, resident_record)
+            if args.after:
+                row['earlier'] = [e for e in row.get('earlier') or [] if e.get('turn', 0) > args.after]
+            if not row.get('earlier'):
+                row.pop('earlier', None)
             if args.after and row['turn'] <= args.after and row['state'] in ('answered', 'blocked'):
                 row.pop('answer', None)
                 row['state'] = 'waiting' if row.get('open') else 'closed'
@@ -1140,6 +1175,8 @@ def main():
                            stdout=subprocess.DEVNULL)
             row = resident_record(folder)
     print(json.dumps(row, ensure_ascii=False))
+    if args.command == 'close':
+        return 0  # a confirmed close is a success even when the closed turn had failed
     return (row.get('exit_code') or 1) if row['state'] == 'failed' else 0
 
 

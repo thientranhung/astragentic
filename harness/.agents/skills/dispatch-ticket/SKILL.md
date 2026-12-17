@@ -21,7 +21,8 @@ skill and the matching runtime skill.
 
 ## Interrupted interactive OMP Builder (Orca or Rex)
 
-After `failed` or an exact `BLOCKED: INCOMPLETE DRAFT` first line, preserve the checkout.
+After `failed` with `open: false`, or an exact `BLOCKED: INCOMPLETE DRAFT` first line,
+preserve the checkout.
 For an incomplete draft require the same handback HEAD, no push or review, and check
 any partial commit plus remaining edits against the original brief. Close the worker
 and confirm exit before recovery. Do not treat other blocks as adoption requests.
@@ -156,9 +157,13 @@ No Herdr or Orca commands, Claude mod, `SendMessage`, watchdog or `TURN-END` on 
    Optionally append `--wait SECONDS`
    to `result`. Read JSON for that exact `id`. `state` of `starting` or
    `running` is pending: leave the worker and checkout intact. On `failed`, missing or
-   mismatched result, inspect the worker and repository before retrying. Never launch a
-   duplicate to recover an unknown outcome.
-4. `answered` means read `answer`, **not** success, QA PASS or merge authority. Check for
+   mismatched result, inspect the worker and repository before retrying. `failed` with
+   `open: true` is a cut turn in a live worker that may retry by itself: wait for its next
+   bell or `result --wait`, with no patch, adoption or second worker until `close` confirms
+   `open: false`. Never launch a duplicate to recover an unknown outcome.
+4. `answered` means read `answer`, **not** success, QA PASS or merge authority. When
+   `result` lists `earlier`, a later turn superseded those answers before they were
+   collected: the handback may be there, not in `answer`. Check for
    blockers and verify the named artifacts, current SHA, required independent reviews,
    receipts and normal merge gates. Missing evidence blocks progression. Never manufacture
    receipts, verdicts or Claude `.astraler/state/dispatch-record.json` entries from results.

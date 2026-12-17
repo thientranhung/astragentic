@@ -1135,7 +1135,7 @@ for lane in lanes.glob('*.md'):
 async function wakeFromQuestions($: {
   env: { get(name: string): Promise<string | undefined> }
   fs: { read(path: string): Promise<string> }
-}, root: string, since: number, bell: (text: string) => void): Promise<void> {
+}, root: string, since: number, bell: (text: string, collected?: { id: string; turn: number }) => void): Promise<void> {
   let questions: unknown
   try {
     const pane = await $.env.get('ORCA_PANE_KEY')
@@ -1150,19 +1150,28 @@ async function wakeFromQuestions($: {
     // Pending Ask/BLOCKED still need attention on startup. A completion that
     // predates this dispatcher session is history, even if republished later.
     if (q.state !== undefined) {
-      if ((q.state !== 'answered' && q.state !== 'failed') || !Number.isSafeInteger(q.at) || q.at < since) continue
+      // A failed turn in a worker still open is pending like an Ask, whenever it happened.
+      if ((q.state !== 'answered' && q.state !== 'failed') || !Number.isSafeInteger(q.at) || (q.at < since && !(q.state === 'failed' && q.open === true))) continue
     } else if (!Number.isSafeInteger(q.count) || q.count < 1 || !Number.isSafeInteger(q.epoch) || q.epoch < 1) continue
     const state = q.state ?? (q.blocked === true ? 'blocked' : 'asking')
-    const episode = `${q.id}:${q.turn}:${state}` + (state === 'asking' ? `:${q.epoch}` : '')
+    // 10 min: the one field retry answered its next turn 7 min after the cut; one that never retried sat open 18 min.
+    const idle = state === 'failed' && q.open === true && (await $.clock.now()) - q.at >= 600_000
+    const episode = `${q.id}:${q.turn}:${state}` + (state === 'asking' ? `:${q.epoch}` : idle ? ':idle' : state === 'failed' && q.open === true ? ':open' : '')
     if (rungWorkerBells.has(episode)) continue
     rungWorkerBells.add(episode)
     const prefix = `${MARK} Orca OMP ${q.key}, ${q.turn ? `turn ${q.turn}` : 'before turn 1'}`
     if (state === 'asking') {
       bell(`${prefix}: ${q.count} pending question(s). Owner action required: open that worker tab and answer there. Do not send terminal input or relay an answer.`)
     } else if (state === 'blocked') {
-      bell(`${prefix}: BLOCKED. Read scripts/astra-rex.py result ${q.id} and follow dispatch-ticket. No permission or scope change.`)
+      bell(`${prefix}: BLOCKED. Read scripts/astra-rex.py result ${q.id} and follow dispatch-ticket. No permission or scope change.`, { id: q.id, turn: q.turn })
+    } else if (idle) {
+      bell(`${prefix}: failed and still open after 10 min with no new turn: it has not retried. Inspect its tab; if it is idle, run scripts/astra-rex.py close ${q.id} --turn ${q.turn}, confirm open: false, then follow dispatch-ticket § Interrupted. This bell is not a gate receipt or permission.`)
+    } else if (state === 'failed' && q.open === true) {
+      // 9.1.12: the worker reported a cut turn itself, so its OMP process is alive and can retry
+      // unprompted. As on the Claude lane (cutNote): the pane is open, only the turn was cut.
+      bell(`${prefix}: failed, worker still open. The turn was cut but its OMP process is alive and may retry by itself; a later bell reports the next turn. Read scripts/astra-rex.py result ${q.id}: while it shows open: true leave the worker and checkout alone, with no patch, adoption or second Builder. If it stays idle, inspect its tab, then close it before dispatch-ticket § Interrupted. This bell is not a gate receipt or permission.`, { id: q.id, turn: q.turn })
     } else {
-      bell(`${prefix}: ${state}. Read scripts/astra-rex.py result ${q.id} and verify the turn and artifacts before acting. This bell is not a gate receipt or permission.`)
+      bell(`${prefix}: ${state}. Read scripts/astra-rex.py result ${q.id} and verify the turn and artifacts before acting. This bell is not a gate receipt or permission.`, { id: q.id, turn: q.turn })
     }
   }
 }
@@ -1259,18 +1268,36 @@ const COMPACT_INSTRUCTIONS = 'Keep, verbatim where short: the ticket id and its 
 // idle: the owner read a row of "still waiting" answers after sleeping through a picker
 // (2026-10-12). They are flushed as one prompt when the turn ends.
 const heldBells: string[] = []
-function bell($: any, text: string): void {
+// An Orca OMP completion bell held through the dispatcher's turn is checked again when it is
+// flushed: inception 2026-12-17, 10 of 12 such bells arrived after the dispatcher had read the
+// result and closed the worker in that same turn, each costing a turn to say "handled".
+const heldCollected = new Map<string, { id: string; turn: number }>()
+function bell($: any, text: string, collected?: { id: string; turn: number }): void {
   if (isBusy) {
     heldBells.push(text)
+    if (collected) heldCollected.set(text, collected)
     $.ui.status(`${heldBells.length} bell(s) held until this turn ends`)
     return
   }
   submittedBell = text
   void $.prompt.submit({ text })
 }
-function flushBells($: any): void {
+async function flushBells($: any, root?: string): Promise<void> {
   if (heldBells.length === 0) return
-  const texts = heldBells.splice(0)
+  const texts: string[] = []
+  for (const text of heldBells.splice(0)) {
+    const c = heldCollected.get(text)
+    heldCollected.delete(text)
+    if (c && root) {
+      try {
+        // Only astra-rex.py close writes `collected`. Any read or parse failure delivers the bell.
+        const row = JSON.parse(await $.fs.read(`${root}/.astraler/state/lanes/rex/${c.id}/record.json`))
+        if (row?.collected === c.turn && row.turn === c.turn && row.open === false) continue
+      } catch { /* deliver */ }
+    }
+    texts.push(text)
+  }
+  if (texts.length === 0) { $.ui.status(undefined); return }
   // The status line stays until something replaces it: on nizzy (2026-10-20) "2 bell(s) held"
   // sat under an idle dispatcher for hours after the flush had delivered them.
   $.ui.status(undefined)
@@ -1421,7 +1448,7 @@ export const register: Register = on => {
       const at = root
       $.clock.every(30_000, async () => {
         await refreshBoard($, at, sends)
-        await wakeFromQuestions($, at, since, text => bell($, text))
+        await wakeFromQuestions($, at, since, (text, collected) => bell($, text, collected))
         await wakeFromRecord($, at, text => bell($, text))
         await wakeFromHandbacks($, at, since, text => bell($, text))
       })
@@ -1735,7 +1762,7 @@ export const register: Register = on => {
         $.ui.status(`the bell's turn ended on ${e.reason}; ${heldBells.length} bell(s) held for the next clean turn end`)
       }
       currentBell = null
-      if (!dead) flushBells($)
+      if (!dead) await flushBells($, root)
       return res
     }
     const usage = await $.session.usage().catch(() => null)

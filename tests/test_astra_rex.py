@@ -415,10 +415,17 @@ const respond = text => handlers.agent_end({messages:[{role:'assistant',stopReas
         lane(5, state='failed', failed_at=now - 3600)
         # The dispatcher discovers a lost supervisor before the first OMP turn.
         lost = lane(6, state='running', turn=0, open=True)
+        # A turn the live worker reported as cut: its process can still retry.
+        cut = lane(7, state='failed', failed_at=now, open=True, error='error')
+        idle = lane(8, state='failed', failed_at=now - 3600, open=True, error='error')  # never retried
+        lane(9, collected=1)  # closed by the dispatcher at this turn: no bell
+        lane(10, state='failed', failed_at=now, error='error', collected=1)
+        stuck = lane(11, state='failed', failed_at=now, open=True, error='error', collected=1)  # close did not land
         self.assertEqual(self.cli('result', lost, code=1)['state'], 'failed')
         bells = json.loads((lanes / '.questions-parent').read_text())
-        self.assertCountEqual([(b['id'], b['state'], b['turn']) for b in bells],
-                              [(recent, 'answered', 1), (lost, 'failed', 0)])
+        self.assertCountEqual([(b['id'], b['state'], b['turn'], b.get('open')) for b in bells],
+                              [(recent, 'answered', 1, None), (lost, 'failed', 0, None), (cut, 'failed', 1, True),
+                               (idle, 'failed', 1, True), (stuck, 'failed', 1, True)])
         self.assertNotIn('PRIVATE', json.dumps(bells))
         self.assertEqual(self.cli('questions'), [])
 
@@ -465,6 +472,15 @@ print(json.dumps(dict(ok=True,result=result)))
         log.unlink()
         self.assertTrue(self.cli(*args)['tab_closed'])
         self.assertEqual(log.read_text(), 'closed')
+        # Closing a worker whose last turn failed is a successful close: exit 0, and no bell
+        # for the turn the dispatcher has just collected (field: close exited 1 with tab_closed).
+        log.unlink()
+        row.update(state='failed', error='error', failed_at=time.time(), key='ticket:A-9', exit_code=0)
+        (folder / 'record.json').write_text(json.dumps(row))
+        done = self.cli(*args)
+        self.assertEqual((done['state'], done['open'], done['tab_closed'], done['collected']), ('failed', False, True, 2))
+        self.assertFalse((folder.parent / '.questions-parent:one').exists())
+        self.assertEqual(json.loads((folder / 'record.json').read_text())['collected'], 2)
 
     def test_formatter_recovery_requires_exact_block_and_current_head(self):
         import hashlib
@@ -668,6 +684,52 @@ if os.environ['EXIT_MID_TURN']:
                 proc.terminate()
                 proc.wait(timeout=5)
 
+    def test_cut_turn_that_never_retries_rings_again_at_exit(self):
+        import runpy
+        lanes = self.base / '.astraler/state/lanes/rex'
+        folder = lanes / ('7' * 32)
+        folder.mkdir(parents=True)
+        old = time.time() - 3600
+        (folder / 'record.json').write_text(json.dumps(dict(
+            id=folder.name, host='orca', dispatcher='parent', key='ticket:A-7', state='failed', turn=1,
+            open=True, interactive=True, error='error', failed_at=old, control='/nonexistent')))
+        worker = runpy.run_path(str(SCRIPT))['interactive_worker']
+        with self.assertRaises(ValueError):  # no terminal here: only the exit path runs
+            worker(self.base, folder, ['true'], {})
+        row = json.loads((folder / 'record.json').read_text())
+        self.assertEqual((row['state'], row['open'], row['error']), ('failed', False, 'error'))
+        self.assertGreater(row['failed_at'], old + 3000)
+        bells = json.loads((lanes / '.questions-parent').read_text())
+        self.assertEqual([(b['id'], b['state'], b.get('open')) for b in bells], [(folder.name, 'failed', None)])
+        # Closed by the dispatcher at that turn: the exit neither restamps nor rings.
+        closed = lanes / ('8' * 32)
+        closed.mkdir()
+        (closed / 'record.json').write_text(json.dumps(dict(
+            id=closed.name, host='orca', dispatcher='parent', key='ticket:A-8', state='failed', turn=1,
+            open=True, interactive=True, error='error', failed_at=old, control='/nonexistent', collected=1)))
+        with self.assertRaises(ValueError):
+            worker(self.base, closed, ['true'], {})
+        row = json.loads((closed / 'record.json').read_text())
+        self.assertEqual((row['open'], row['failed_at']), (False, old))
+        bells = json.loads((lanes / '.questions-parent').read_text())
+        self.assertEqual([b['id'] for b in bells], [folder.name])
+
+    def test_tracker_timeout_says_nothing_was_dispatched(self):
+        import runpy
+        g = runpy.run_path(str(SCRIPT))
+        (self.base / 'scripts/tracker.sh').write_text('exit 0\n')
+
+        class Hung:
+            PIPE, TimeoutExpired = subprocess.PIPE, subprocess.TimeoutExpired
+
+            @staticmethod
+            def run(cmd, **kw):
+                raise subprocess.TimeoutExpired(cmd, kw['timeout'])
+        g['builder_claim'].__globals__['subprocess'] = Hung
+        with self.assertRaisesRegex(ValueError, 'tracker unreachable.*Nothing was dispatched'):
+            g['builder_claim'](self.base, dict(key='ticket:A-1'), None)
+        self.assertFalse((self.base / '.astraler/state/lanes').exists())
+
     @unittest.skipUnless(shutil.which('node'), 'requires Node')
     def test_ask_bridge_overlapping_calls_and_cancel(self):
         job = self.cli('dispatch', 'qa', 'qa:A-1', '--workspace', self.ws, '--brief', self.brief)
@@ -685,7 +747,7 @@ const ctx = {agent:{kind:'main'}, hasUI:true, cwd:process.cwd()};
 const trace = [];
 for (const [name,id] of [['agent_start'],['tool_execution_start','a'],['tool_execution_start','a'],
         ['tool_execution_start','b'],['tool_execution_end','a'],['tool_execution_end','b'],
-        ['tool_execution_start','c'],['agent_end']]) {
+        ['tool_execution_start','c'],['agent_end'],['agent_start']]) {
     await handlers[name]({toolName:'ask',toolCallId:id,args:{html:'PRIVATE'},messages:[]},ctx);
     const row = JSON.parse(readFileSync(process.env.RECORD));
     trace.push([row.state,row.count,row.epoch]);
@@ -699,9 +761,39 @@ console.log(JSON.stringify(trace));
                                         env=env, cwd=self.ws, text=True)
         self.assertEqual(json.loads(trace), [['running', None, None], ['asking', 1, 1], ['asking', 1, 1],
                          ['asking', 2, 2], ['asking', 1, 2], ['running', None, 2], ['asking', 1, 3],
-                         ['failed', None, 3]])
+                         ['failed', None, 3], ['running', None, 3]])  # a cut turn can restart itself
         self.assertEqual(self.cli('questions'), [])
         self.assertNotIn('PRIVATE', record.read_text())
+
+    def test_later_turn_keeps_earlier_answers(self):
+        job = self.cli('dispatch', 'qa', 'qa:A-1', '--workspace', self.ws, '--brief', self.brief)
+        record = self.base / '.astraler/state/lanes/rex' / job['id'] / 'record.json'
+        row = json.loads(record.read_text())
+        row.update(open=True, state='running', turn=1)
+        record.write_text(json.dumps(row))
+        env = dict(self.env, ASTRA_REX_WORKER=job['id'], REX_BLOCK='child')
+
+        def event(name, **data):
+            subprocess.run([sys.executable, str(SCRIPT), '_event', job['id'], str(self.base), name],
+                           input=json.dumps(data), env=env, cwd=self.ws, text=True, check=True, capture_output=True)
+
+        event('end', stop='stop', answer='HANDBACK')
+        event('start')  # a background job ended: the worker takes a short cleanup turn
+        event('end', stop='stop', answer='cleanup')
+        row = json.loads(record.read_text())
+        head = self.git('rev-parse', 'HEAD')
+        self.assertEqual((row['turn'], row['answer']), (2, 'cleanup'))
+        self.assertEqual(row['earlier'], [dict(turn=1, state='answered', answer='HANDBACK', head=head)])
+        for n in range(9):
+            event('start')
+            event('end', stop='stop', answer=f'more {n}')
+        self.assertEqual(len(json.loads(record.read_text())['earlier']), 8)
+        event('start')
+        event('end', stop='error', answer='', detail='x' * 500)  # the provider's words, bounded
+        row = json.loads(record.read_text())
+        self.assertEqual((row['state'], row['error'], row['error_detail']), ('failed', 'error', 'x' * 240))
+        event('start')
+        self.assertNotIn('error_detail', json.loads(record.read_text()))
 
     def test_handback_requires_identity_and_single_delivery(self):
         job = self.dispatch()
