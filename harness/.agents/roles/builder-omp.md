@@ -51,7 +51,7 @@ await d.commit("TICKET: adopt reviewed Builder changes");
 }
 ```
 
-Verify the parent, exact paths, SHA-256 of each committed blob and clean status before
+Verify the parent, exact paths, sha256 of each committed blob and clean status before
 continuing. On mismatch or refusal return BLOCKED; never restore, restage or rewrite to
 claim authorship. Normal review, push and handback rules still apply.
 

@@ -438,7 +438,7 @@ def builder_adoption(line, previous, row, ws):
         if (not isinstance(pin, list) or len(pin) != 2 or not all(isinstance(x, str) for x in pin)
                 or not re.fullmatch(r'(?:[A-Za-z0-9_][A-Za-z0-9_.-]*/)*[A-Za-z0-9_][A-Za-z0-9_.-]*', pin[0])
                 or not re.fullmatch('[0-9a-f]{64}', pin[1])):
-            raise ValueError('expected literal Builder path and SHA-256')
+            raise ValueError('expected literal Builder path and sha256 digest')
         path = ws / pin[0]
         if (path.resolve() != path or not path.is_file() or path.stat().st_mode & 0o111
                 or hashlib.sha256(path.read_bytes()).hexdigest() != pin[1]):
