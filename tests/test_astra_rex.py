@@ -489,18 +489,21 @@ print(json.dumps(dict(ok=True,result=result)))
         args = ('dispatch', 'builder', 'ticket:A-1', '--kind', 'full', '--workspace', self.ws, '--brief', self.brief)
         old = self.cli(*args)
         record = self.base / '.astraler/state/lanes/rex' / old['id'] / 'record.json'
-        path = self.ws / 'example_test.go'
+        # Under a dotted directory: a project playbook is a draft like any other file.
+        name = '.agents/skills/demo/SKILL.md'
+        path = self.ws / name
+        path.parent.mkdir(parents=True)
         path.write_text('package demo\n')
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
         head = old['base_head']
-        self.brief.write_text(f'''Adopt-Builder: {old['id']} {head} [["example_test.go","{digest}"]]
+        self.brief.write_text(f'''Adopt-Builder: {old['id']} {head} [["{name}","{digest}"]]
 QA: verify — CLI''')
         marker = 'BLOCKED: INCOMPLETE DRAFT\ngofmt'
         for answer, sha in [('BLOCKED: CLARIFY\nquestion', head), (marker, '0'*40), (marker, head)]:
             old.update(open=False, state='blocked', turn=1, head=sha, answer=answer)
             record.write_text(json.dumps(old))
             if answer == marker and sha == head:
-                self.assertEqual(self.cli(*args)['adoption']['drafts'], [[path.name, digest]])
+                self.assertEqual(self.cli(*args)['adoption']['drafts'], [[name, digest]])
             else:
                 self.assertIn('incomplete-draft', self.cli(*args, code=1))
 
@@ -518,7 +521,9 @@ QA: verify — CLI''')
         pins = json.dumps([[path.name, hashlib.sha256(path.read_bytes()).hexdigest()]], separators=(',', ':'))
         head = old['base_head']
         line = f"Adopt-Builder: {old['id']} {head} {pins}\nQA: verify — CLI"
-        for bad in (line.replace(head, '0'*40), line.replace(old['id'], '0'*32), line.replace('test.go', '../test.go')):
+        for bad in (line.replace(head, '0'*40), line.replace(old['id'], '0'*32), line.replace('test.go', '../test.go'),
+                    line.replace('test.go', './test.go'), line.replace('test.go', '.git/config'),
+                    line.replace('test.go', 'a/../test.go'), line.replace('test.go', '-x/test.go')):
             self.brief.write_text(bad)
             self.assertIn('Builder', self.cli(*args, code=1))
         self.brief.write_text(line)
@@ -775,7 +780,7 @@ console.log(JSON.stringify(trace));
 
         def event(name, **data):
             subprocess.run([sys.executable, str(SCRIPT), '_event', job['id'], str(self.base), name],
-                           input=json.dumps(data), env=env, cwd=self.ws, text=True, check=True, capture_output=True)
+                           input=json.dumps(data), env=env, cwd=self.ws, text=True, check=True, stdout=subprocess.PIPE)
 
         event('end', stop='stop', answer='HANDBACK')
         event('start')  # a background job ended: the worker takes a short cleanup turn
@@ -794,6 +799,18 @@ console.log(JSON.stringify(trace));
         self.assertEqual((row['state'], row['error'], row['error_detail']), ('failed', 'error', 'x' * 240))
         event('start')
         self.assertNotIn('error_detail', json.loads(record.read_text()))
+        # OMP continues a cut turn by itself and sends no start: its end is the next turn's.
+        event('end', stop='error', answer='', detail='502 upstream')
+        cut = json.loads(record.read_text())
+        event('end', stop='stop', answer='CONTINUED')
+        row = json.loads(record.read_text())
+        self.assertEqual((row['state'], row['turn'], row['answer']), ('answered', cut['turn'] + 1, 'CONTINUED'))
+        self.assertFalse({'error', 'error_detail', 'failed_at'} & set(row))
+        event('start')
+        event('end', stop='error', answer='')
+        event('end', stop='error', answer='', detail='again')   # cut twice in a row: the later one stands
+        row = json.loads(record.read_text())
+        self.assertEqual((row['state'], row['turn'], row['error_detail']), ('failed', cut['turn'] + 3, 'again'))
 
     def test_handback_requires_identity_and_single_delivery(self):
         job = self.dispatch()
@@ -938,6 +955,57 @@ echo 'unreachable -'
                 self.assertEqual(json.loads(result)['hookSpecificOutput']['permissionDecision'], 'deny')
             else:
                 self.assertEqual(result, '')
+
+    def test_omp_builder_may_abort_its_base_sync(self):
+        guard = self.base / 'scripts/hook-git-guard.py'
+        self.git('-C', str(self.ws), 'switch', '-qc', 'builder/A-1')
+        def denied(command):
+            payload = dict(tool_name='Bash', runtime='omp', agent_type='builder', cwd=str(self.ws),
+                           tool_input=dict(command=command))
+            result = subprocess.check_output([sys.executable, '-I', '-c',
+                "import runpy,sys; runpy.run_path(sys.argv[1])['main']()", guard], input=json.dumps(payload),
+                cwd=self.ws, env=self.env, text=True)
+            return result and json.loads(result)['hookSpecificOutput']['permissionDecisionReason']
+        self.assertFalse(denied('git merge --abort'))
+        self.assertIn('only sync', denied('git merge --abort other'))
+        self.assertIn('only sync', denied('git merge feature/x'))
+
+    def test_omp_read_only_shell_write_rule_reads_syntax_not_quoted_data(self):
+        guard = self.base / 'scripts/hook-git-guard.py'
+        def denied(command, role='qa'):
+            payload = dict(tool_name='Bash', runtime='omp', agent_type=role, cwd=str(self.ws),
+                           tool_input=dict(command=command))
+            result = subprocess.check_output([sys.executable, '-I', '-c',
+                "import runpy,sys; runpy.run_path(sys.argv[1])['main']()", guard], input=json.dumps(payload),
+                cwd=self.ws, env=self.env, text=True)
+            return bool(result) and json.loads(result)['hookSpecificOutput']['permissionDecision'] == 'deny'
+        # Quoted data seen refused in the field: arrow functions, a named capture, a
+        # selector, an alternation in a search pattern and an SQL comparison.
+        for command in ('''ab eval "fetch('/v1/me').then(r=>r.text()).then(t=>t.includes('a@local.test'))"''',
+                        '''port=$(start --headless | jq -er '.cdp.port // (.http_url | capture(":(?<port>[0-9]+)").port)'); echo "$port"''',
+                        '''ab upload 'main input[type=file]:not([multiple]) >> nth=0' "$ta/00.png"''',
+                        '''rg -n 'report|\\.tmp|mv ' docs/notes.md''',
+                        '''psql -c "select 1 from t where created_at >= '2026-12-17'"''',
+                        'cat docs/a.md >/dev/stdout; echo done >/dev/stderr',
+                        'curl -s http://127.0.0.1:1/x 2>/dev/null'):
+            self.assertFalse(denied(command), command)
+            self.assertFalse(denied(command, 'shaper'), command)
+        # The QA role file sends an upload as a copy in $TMPDIR; that copy is the one write let through.
+        for command in ('''which magick; cp -R "$art/SET-A" "${TMPDIR}run-art"''', 'cp a.png "$TMPDIR/qa/a.png"',
+                        'cp -R fixtures/art $TMPDIR/art && ls $TMPDIR/art'):
+            self.assertFalse(denied(command), command)
+            self.assertTrue(denied(command, 'shaper'), command)
+            self.assertTrue(denied(command, 'pr-reviewer'), command)
+        for command in ('cp "$TMPDIR/a.go" src/a.go', 'cp a "$TMPDIR/../x"', 'cp a "${TMPDIR}x"; cp b src/b',
+                        'cp a "$TMPDIR/x" > src/log', 'cp a "$TMPDIRX/a"', 'export TMPDIR=$PWD; cp a "$TMPDIR/src/a.go"',
+'cp -t src a "$TMPDIR/x"', 'cp --target-directory=src a "$TMPDIR/x"'):
+            self.assertTrue(denied(command), command)
+        # Real writes, and code a quote hides from this scan, stay refused.
+        for command in ('echo x > "src/a.go" && ls', "echo x >'src/a.go' & wait", 'echo x > "src/a.go" 2>&1', 'echo deny > mode', 'echo deny >> "$TMPDIR/mode"', 'true; cp -R a b', 'cat a | tee b',
+                        'rm -f src/a.go', '''sh -c 'echo x > src/a.go' ''', '''bash -lc "echo x > a"''',
+                        '''echo "$(echo x > src/a.go)"''', 'echo "`echo x > a`"', '''eval 'echo x > a' '''):
+            self.assertTrue(denied(command), command)
+            self.assertTrue(denied(command, 'shaper'), command)
 
     @unittest.skipUnless(shutil.which('node'), 'requires Node')
     def test_policy_bootstrap_pins_one_postimage_and_one_base_push(self):

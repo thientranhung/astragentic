@@ -22,6 +22,8 @@ Compare the selection with `git diff HEAD`, new file contents and the validated 
 Check partial files, not just filenames. If required changes are missing or uncertain,
 do not commit or push. Return `BLOCKED: INCOMPLETE DRAFT` as the entire first line,
 then HEAD, missing changes, formatter and initial status for Thomas. Preserve the checkout.
+A block for any other reason that leaves uncommitted edits uses the same first line, with
+the reason after it: Thomas can adopt drafts only from that line or from a failed turn.
 Only for a complete selection use JS `eval` with exactly this expression, substituting
 JSON strings for subject and body (no spaces around the comma, no semicolon):
 
@@ -54,6 +56,13 @@ await d.commit("TICKET: adopt reviewed Builder changes");
 Verify the parent, exact paths, sha256 of each committed blob and clean status before
 continuing. On mismatch or refusal return BLOCKED; never restore, restage or rewrite to
 claim authorship. Normal review, push and handback rules still apply.
+
+## Base sync
+
+`git merge origin/<base>` that merges cleanly commits itself. On a conflict the commit tool
+cannot conclude the merge: run `git merge --abort`, keep your own commits, push the branch,
+and name the conflicting paths in the handback as `Base sync: conflict, not merged`.
+Thomas resolves them at the merge. Do not hand back mid-merge.
 
 ## Pre-PR self-review
 

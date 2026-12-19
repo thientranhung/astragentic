@@ -172,7 +172,8 @@ def build_omp_prompt(project: Path, agent: str, quick: bool, dispatch: str | Non
                      'Keep native reviews, integration fan-out, Thomas release and required QA. '
                      'If policy changes, stop and hand back before a fresh launch.')
     if agent == 'qa':
-        parts.append('Do not edit the checkout. Write the named Markdown reports in $TMPDIR/astraler-gates only.')
+        parts.append('Do not edit the checkout. Reports are the named Markdown files in $TMPDIR/astraler-gates. '
+                     'The one shell write is cp into $TMPDIR, for an upload copy.')
     if agent == 'shaper':
         parts.append('Edit only Markdown under docs/ or DESIGN.md, GLOSSARY.md, GLOSSARY-MAP.md and CONTEXT.md.')
     if agent == 'quick-builder' and dispatch:

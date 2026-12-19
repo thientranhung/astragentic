@@ -2344,6 +2344,22 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
     assert.equal(bells.length, 11)
     assert.match(bells[10], /turn 5: answered.*result f{32}/)
     assert.doesNotMatch(bells[10], /e{32}/)
+    // 9.1.13: a held bell for a turn the worker has since left is dropped at the flush (field:
+    // 10 bells for 3 workers in one outage; a turn 6 BLOCKED rang an hour after the close at turn 7)
+    const cut = 'ab'.repeat(16), gone = 'cd'.repeat(16)
+    await fire('turn.start', { text: 'x', turnId: 'h2' }, async () => ({}))
+    for (const turn of [1, 2, 3]) {
+      lane(cut, { turn, open: true })
+      fs.writeFileSync(marker, JSON.stringify([{ ...failed, id: cut, turn, open: true, at: await $.clock.now() }])); await every(); await every()
+    }
+    lane(gone, { turn: 6, open: true })
+    fs.writeFileSync(marker, JSON.stringify([{ id: gone, key: failed.key, turn: 6, count: 1, epoch: 6, blocked: true }])); await every(); await every()
+    lane(gone, { turn: 7, open: false, collected: 7 })
+    assert.equal(bells.length, 11)
+    await fire('turn.complete', { reason: 'answer', answer: 'ok', turnId: 'h2' }, async () => ({}))
+    assert.equal(bells.length, 12)
+    assert.match(bells[11], /turn 3: failed, worker still open/)
+    assert.doesNotMatch(bells[11], /turn [126]:|turn ends arrived/)
     assert.doesNotMatch(bells.slice(3).join(' '), /PRIVATE|TURN-END|RECEIVED|Owner action required/)
     assert.equal(fs.existsSync(record), false)
     assert.equal(orcaCalls.some(argv => argv.includes('send')), false)

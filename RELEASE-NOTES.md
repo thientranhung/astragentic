@@ -1,3 +1,38 @@
+# Astragentic 9.1.13
+
+**Orca OMP workers: a self-continued turn keeps its handback, stale bells are dropped, and the guard stops refusing what the role files ask for.**
+
+| change | số đo | nguồn |
+|---|---|---|
+| The end of a turn OMP continued by itself after a cut is recorded as the next turn's handback and rings its bell, instead of failing as "no active turn" | Nizzy TRA-2023: 44.8 min of work after a 502, answer lost, 0 bells | `docs/audit/2026-12-17-9113-field-incidents.md` #6 |
+| A bell held through the dispatcher's turn is dropped when the worker has already moved past that turn | Inception: 10 bells in one flush (that flush would carry 4); 1 bell 59.9 min after the close | same audit #7 |
+| An OMP Builder may run `git merge --abort`; its role file says how to hand back a conflicted base sync | Inception: 1 lane stuck mid-merge, aborted by the dispatcher in the worker's checkout | same audit #8 |
+| `Adopt-Builder` accepts a draft path under a dotted directory (`.agents/`, `.claude/`, `.astraler/`); `.`, `..` and `.git` segments stay refused | Inception IN-711: 1 adoption refused, recovered 152.8 min later by a patch and a fresh Builder | same audit #5 |
+| The OMP shell-write rule for read-only roles and Shaper reads shell syntax, not quoted data; `/dev/stdout` and `/dev/stderr` are not writes | 11 refusals in 3 QA sessions over 109 bash calls, 9 of them not writes; replay after the fix: 0 refused | same audit #1 |
+| OMP QA may `cp` into `$TMPDIR` for the upload copy its role file asks for | Nizzy: 2 refusals in one session | same audit #2 |
+| A Builder that blocks with uncommitted edits uses the first line `BLOCKED: INCOMPLETE DRAFT`, so Thomas can adopt the draft | Inception IN-708: 1 extra Builder dispatched only to restate the block | same audit #4 |
+
+By hand: finish active workers, update, review the diff, adapt and restart Thomas (the Claude
+plugin reloads at session start). A project wrapper that works around a refused QA `cp` into
+`$TMPDIR`, or that aborts a Builder's merge from the dispatcher, can retire it after the first
+field run confirms the change. A dispatch refused as "active dispatch" for a worker whose turn
+was cut is still correct: read `result` first, the worker may have finished by itself.
+
+Not covered: no `resume` of a cut worker (third request, the owner's ruling), so the 10-minute
+bell still names `close` during a provider outage (#9). QA and PR Reviewer on OMP are not
+supervised by `astra-rex.py`, so a cut turn there rings nothing (#3). An `ask` inside a
+self-continued turn rings no question bell. QA gets no scratch directory, no redirect into
+`$TMPDIR` and no `.md.tmp` beside its report. The stale-bell drop is in the Claude plugin
+only; the OMP-resident Thomas does not hold bells. Codex runtime payload: no change in this
+release, none of the changed files ships there.
+
+Evidence is stub-level: 101 unit and 75 Codex tests; 4 unit tests and the Orca OMP bell replay
+are red on v9.1.12 and green here. The `BLOCKED: INCOMPLETE DRAFT` line is a role sentence
+with no test. Nothing here has run in a live OMP session; the selective commit of a dotted
+path in live OMP is chưa đo.
+
+---
+
 # Astragentic 9.1.12
 
 **Orca OMP workers: honest bells for cut turns, handbacks that survive a later turn, a close that exits 0.**

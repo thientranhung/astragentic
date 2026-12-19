@@ -452,7 +452,8 @@ def builder_adoption(line, previous, row, ws):
     paths = []
     for pin in pins:
         if (not isinstance(pin, list) or len(pin) != 2 or not all(isinstance(x, str) for x in pin)
-                or not re.fullmatch(r'(?:[A-Za-z0-9_][A-Za-z0-9_.-]*/)*[A-Za-z0-9_][A-Za-z0-9_.-]*', pin[0])
+                or not re.fullmatch(r'(?:(?!\.{1,2}(?:/|$)|\.git(?:/|$))[A-Za-z0-9_.][A-Za-z0-9_.-]*/)*'
+                                    r'(?!\.{1,2}$|\.git$)[A-Za-z0-9_.][A-Za-z0-9_.-]*', pin[0])
                 or not re.fullmatch('[0-9a-f]{64}', pin[1])):
             raise ValueError('expected literal Builder path and sha256 digest')
         path = ws / pin[0]
@@ -715,6 +716,13 @@ def turn_event(base, folder, event):
             save(folder, row, state='running', turn=row['turn'] + 1)
             print(row['turn'])
             return 0
+        if event == 'end' and row['turn'] and row['state'] == 'failed':
+            # OMP continues a cut turn by itself and fires no agent_start (field, 2026-12-18:
+            # a 502, `agent.continue` 0.5 s later, an answer 45 min on that this line refused
+            # as "no active turn"). The end of that continuation is the next turn's end.
+            for key in ('error', 'error_detail', 'exit_code', 'failed_at'):
+                row.pop(key, None)
+            row.update(state='running', turn=row['turn'] + 1)
         if not row['turn'] or row['state'] not in ('running', 'asking'):
             raise ValueError('no active turn')
         data = json.load(sys.stdin)

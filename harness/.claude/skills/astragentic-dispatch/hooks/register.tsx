@@ -1293,6 +1293,8 @@ async function flushBells($: any, root?: string): Promise<void> {
         // Only astra-rex.py close writes `collected`. Any read or parse failure delivers the bell.
         const row = JSON.parse(await $.fs.read(`${root}/.astraler/state/lanes/rex/${c.id}/record.json`))
         if (row?.collected === c.turn && row.turn === c.turn && row.open === false) continue
+        // 9.1.13: the worker has left that turn. Its later turn rings for itself, or was collected.
+        if (Number.isSafeInteger(row?.turn) && row.turn > c.turn) continue
       } catch { /* deliver */ }
     }
     texts.push(text)

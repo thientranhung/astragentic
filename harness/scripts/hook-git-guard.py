@@ -509,7 +509,7 @@ def _split_unquoted(cmd):
     return [x for x in (seg.strip() for seg in segs) if x]
 
 
-def _outside_quotes(cmd):
+def _outside_quotes(cmd, fill=" "):
     """`cmd` with quoted spans and backslash-escaped characters blanked out.
 
     `readable()` used to scan the RAW line, so a parenthesis inside a quoted message,
@@ -531,10 +531,10 @@ def _outside_quotes(cmd):
         c = cmd[i]
         if quote:
             if c == "\\" and quote == '"' and i + 1 < len(cmd):
-                out.append("  "); i += 2; continue
+                out.append(fill * 2); i += 2; continue
             if c == quote:
                 quote = None
-                out.append(" "); i += 1; continue
+                out.append(fill); i += 1; continue
             # The two quotes are not the same. Inside SINGLE quotes nothing expands, so every
             # character is inert. Inside DOUBLE quotes `$(...)` and backticks STILL RUN, so
             # `echo "x $(rm -rf y)"` executes: those two survive and keep refusing the line,
@@ -543,16 +543,34 @@ def _outside_quotes(cmd):
                 # `$(` must survive as a PAIR: emitting `$` and blanking `(` leaves `$ `,
                 # which the token scan does not recognise and would pass a live substitution.
                 out.append("$("); i += 2; continue
-            out.append(c if (quote == '"' and c == "`") else " ")
+            out.append(c if (quote == '"' and c == "`") else fill)
             i += 1; continue
         if c in ("'", '"'):
-            quote = c; out.append(" "); i += 1; continue
+            quote = c; out.append(fill); i += 1; continue
         if c == "\\" and i + 1 < len(cmd):
-            out.append("  "); i += 2; continue
+            out.append(fill * 2); i += 2; continue
         out.append(c); i += 1
     # An unterminated quote is handled by `_split_unquoted`, which returns None and logs
     # `unterminated-quote`. Returning the blanked text here keeps the two paths independent.
     return "".join(out)
+
+
+def _quote_hides_code(cmd):
+    """True when a double-quoted span holds `$(` or a backtick: text the shell still runs."""
+    quote, i = None, 0
+    while i < len(cmd):
+        c = cmd[i]
+        if c == "\\" and quote != "'" and i + 1 < len(cmd):
+            i += 2; continue
+        if quote:
+            if c == quote:
+                quote = None
+            elif quote == '"' and (c == "`" or cmd.startswith("$(", i)):
+                return True
+        elif c in ("'", '"'):
+            quote = c
+        i += 1
+    return False
 
 
 def readable(cmd):
@@ -1019,7 +1037,9 @@ def worker_git_gate(roles, cmd, omp):
             if sub == 'push' and rest not in (['origin', branch], ['-u', 'origin', branch],
                                                ['--set-upstream', 'origin', branch], ['origin', 'HEAD']):
                 deny('Builder pushes only its current ticket branch to origin.', cmd)
-            if sub == 'merge' and rest not in (['origin/' + base], ['--no-edit', 'origin/' + base]):
+            # `--abort`: OMP's commit tool cannot conclude a conflicted merge (field: one Builder
+            # left mid-merge, its dispatcher aborting in the worker's checkout).
+            if sub == 'merge' and rest not in (['origin/' + base], ['--no-edit', 'origin/' + base], ['--abort']):
                 deny('Builder may only sync origin/' + base + ' into the ticket branch.', cmd)
 
 
@@ -1075,8 +1095,21 @@ def main():
     if omp and set(roles) & (READ_ONLY_ROLES | {'shaper'}):
         # These roles use scoped file tools, not shell editors. This is a tool
         # guard, not a sandbox for arbitrary programs or application tests.
+        # 9.1.13: read as syntax, not as text. 11 refusals in 3 QA sessions on 2 projects
+        # (2026-12-17), 8 of them for a `>` or a verb inside quoted data: an arrow function,
+        # a named capture, a selector, a search pattern, an SQL comparison. Quoted spans are
+        # blanked first; a line whose quotes can carry code (an inner shell, `eval`, a
+        # substitution inside double quotes) is still read whole.
+        # One write is let through, for QA alone: `cp` into $TMPDIR. The role file sends an
+        # upload as a copy there, and the rule refused that copy 2 times in one field run.
         text = _without_heredoc_bodies(cmd)
-        if re.search(r'(?:^|[;&|\n])\s*(?:rm|mv|cp|touch|tee|truncate|patch|sed\s+-\w*i\w*)\s|(?<![0-9])>{1,2}\s*(?![\s>&]|/dev/null\b)', text):
+        if 'qa' in roles and not re.search(r'\bTMPDIR\+?=', text):
+            text = re.sub(r'''(?x)(^|[;&|\n])(\s*)cp\s+(?:-[RrpafvnPLH]+\s+)*(?:"[^"`;&|<>\n-][^"`;&|<>\n]*"|[^\s"'`;&|<>()-][^\s"'`;&|<>()]*)(?:\s+(?:"[^"`;&|<>\n-][^"`;&|<>\n]*"|[^\s"'`;&|<>()-][^\s"'`;&|<>()]*))*?
+                              \s+("?)\$(?:TMPDIR\b|\{TMPDIR\})(?![^\s"]*\.\.)[^\s"'`;&|<>()$]*\3(?=\s*(?:$|[;&|\n]))''',
+                          lambda m: m.group(1) + m.group(2) + 'true', text)
+        if not (_quote_hides_code(text) or re.search(r'\b(?:ba|da|k|z)?sh\s+-\w*c\b|(?:^|[;&|\n({])\s*eval\b|\bxargs\b', text)):
+            text = _outside_quotes(text, '_')      # a filler, so a quoted target still reads as one
+        if re.search(r'(?:^|[;&|\n])\s*(?:rm|mv|cp|touch|tee|truncate|patch|sed\s+-\w*i\w*)\s|(?<![0-9])>{1,2}\s*(?![\s>&]|/dev/(?:null|stdout|stderr)\b)', text):
             deny('Use scoped file tools for permitted reports or documentation, not shell writes.', cmd)
     if omp and 'thomas' in roles and re.search(r'\bgh\s+pr\s+merge\b', cmd):
         deny('Use scripts/astra-merge.sh for a gated PR merge.', cmd)
