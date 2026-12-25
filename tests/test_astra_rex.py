@@ -990,6 +990,13 @@ echo 'unreachable -'
                         'curl -s http://127.0.0.1:1/x 2>/dev/null'):
             self.assertFalse(denied(command), command)
             self.assertFalse(denied(command, 'shaper'), command)
+        # Refused on 9.1.13 in the field: an arrow or a comparison in quoted data on a line that
+        # also holds a substitution in double quotes, or a helper named like an inner shell.
+        for command in ('''n="$(date +%s)"; ab eval 'document.body.innerText.split("\\n").filter(x=>/cancel/.test(x))' ''',
+                        '''psql -c 'select 1 from c where ordinal_position>40'; echo "$(date)"''',
+                        '''ls | xargs -n1 echo; ab eval "(()=>{let b=[...document.querySelectorAll('a')];return b.length})()"'''):
+            self.assertFalse(denied(command), command)
+            self.assertFalse(denied(command, 'shaper'), command)
         # The QA role file sends an upload as a copy in $TMPDIR; that copy is the one write let through.
         for command in ('''which magick; cp -R "$art/SET-A" "${TMPDIR}run-art"''', 'cp a.png "$TMPDIR/qa/a.png"',
                         'cp -R fixtures/art $TMPDIR/art && ls $TMPDIR/art'):
@@ -1003,7 +1010,9 @@ echo 'unreachable -'
         # Real writes, and code a quote hides from this scan, stay refused.
         for command in ('echo x > "src/a.go" && ls', "echo x >'src/a.go' & wait", 'echo x > "src/a.go" 2>&1', 'echo deny > mode', 'echo deny >> "$TMPDIR/mode"', 'true; cp -R a b', 'cat a | tee b',
                         'rm -f src/a.go', '''sh -c 'echo x > src/a.go' ''', '''bash -lc "echo x > a"''',
-                        '''echo "$(echo x > src/a.go)"''', 'echo "`echo x > a`"', '''eval 'echo x > a' '''):
+                        '''echo "$(echo x > src/a.go)"''', 'echo "`echo x > a`"', '''eval 'echo x > a' ''',
+                        'echo "$(date)" > out', '''echo "$(echo "a" > f)"''', '''echo 'a' > "$(pwd)/x"''',
+                        '''js 'a=>a'; echo "$(date)" > out'''):
             self.assertTrue(denied(command), command)
             self.assertTrue(denied(command, 'shaper'), command)
 

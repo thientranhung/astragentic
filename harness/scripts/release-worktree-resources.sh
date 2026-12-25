@@ -26,6 +26,9 @@
 # scope to THIS worktree only: a project-level teardown target once stopped the shared test
 # container every live Builder was standing on (AST-115).
 #
+# WHO RUNS IT: the dispatcher, from the base checkout, once the ticket's pane is done. It kills every
+# process rooted in the worktree, the pane's own session included, and stops if called from inside.
+#
 # EVERY OUTCOME IS SPOKEN. An empty socket is reported as empty — "no project cleanup declared"
 # — because a silent no-op is indistinguishable from a successful release, and that
 # indistinguishability is exactly how the orphans above accumulated (AST-057). Nothing here is
@@ -40,6 +43,15 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null || true)"
 ROOT="${ROOT:-${CLAUDE_PROJECT_DIR:-$PWD}}"
 PLUG="$ROOT/.astraler/project/cleanup-worktree.sh"
+
+# From inside, nothing below may run either: the plug and the containers belong to a live lane.
+wt_real="$(cd "$WT" 2>/dev/null && pwd -P || true)"
+if [ -n "$wt_real" ]; then
+  case "$(pwd -P)/" in "$wt_real"/*)
+    echo "release-worktree-resources: STOP — called from inside $wt_real; nothing was released. The dispatcher runs this from the base checkout once the pane is done; to stop a process you started, kill its own pid." >&2
+    exit 4 ;;
+  esac
+fi
 
 echo "release-worktree-resources: worktree=$WT"
 rc=0

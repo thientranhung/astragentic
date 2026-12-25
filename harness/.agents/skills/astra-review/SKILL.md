@@ -54,8 +54,8 @@ count disabled checks as failed or missing. Keep triage and the PR verdict when 
 
 The sub-agents run in the foreground, each started in a **fresh context window** (never fork the
 current conversation), in one message with the Skill call; what each returns is its report. Each
-prompt ends: inspect only, no edits, no test runs, no skills, no sub-agents, findings as text under
-400 words (the adversarial lens returns its own JSON), then a last line `Findings: n`. For the intent lens, each criterion not fully met, each one met
+prompt ends: inspect only, no edits, no test runs, no skills, no sub-agents, findings as text
+(the adversarial lens returns its own JSON), then a last line `Findings: n`. For the intent lens, each criterion not fully met, each one met
 at the wrong surface and each verification gap counts one. A lens that fails is reported as failed, never
 as clean.
 

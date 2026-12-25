@@ -37,7 +37,9 @@ tricky seams, and is never a mandatory commit blocker.
 - **Test quality:** each test reads like its criterion, survives behaviour-preserving refactors,
   uses independent expected values (literals, worked examples, spec values — never recomputed
   the way the code computes them), and mocks only at system boundaries (external APIs, time,
-  randomness; prefer a real test database over a mocked one).
+  randomness; prefer a real test database over a mocked one). A mock, fixture or seed holds only
+  what the real writer produces: take its shape from that code path, a recorded response or the
+  type, and never add or drop a field to turn a test green.
 - **Never weaken a test to pass:** no `skip`, `fixme`, expected-failure marks, loosened
   assertions, raised timeouts, or mocks that fake the system under test's success. If a test
   disagrees with a criterion, fix the code; if the criterion is ambiguous, stop and hand back.

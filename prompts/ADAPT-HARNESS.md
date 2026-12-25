@@ -118,7 +118,7 @@ Classify candidate material before editing anything:
 - **Project plugs — the project's answers, at a path no release writes.** `.astraler/project/`
   is project-owned and tracked in git; `install.sh` never touches it, so an upgrade cannot
   overwrite what the project declared. The harness states an obligation and the moment; the
-  plug is the project's answer. Nine plugs are asked for (the last two only of a project with a
+  plug is the project's answer. Ten plugs are asked for (the last two only of a project with a
   user-visible surface):
   - **`cleanup-worktree.sh <worktree-path>`** — *what does a worktree allocate in this project
     beyond git, and what releases it?* A database, a port registration, a container, a broker,
@@ -136,6 +136,12 @@ Classify candidate material before editing anything:
     empty socket by `scripts/release-worktree-resources.sh`, and an empty socket on a project
     that does allocate is the gap that produced 43 orphaned processes and 3,405 leftover
     databases in one night downstream. Make it executable. Record the answer in the receipt.
+  - **`setup-worktree.sh <worktree-path>`** — *what must exist in a fresh worktree that git does not
+    check out?* Installed dependencies, a virtualenv, generated code. The dispatch mod runs it after
+    each `git worktree add`. The worktree sits under the base checkout, so a module lookup that misses
+    in it can resolve upward to the base's copy: the tests then run the base's code and pass
+    (measured 2026-12-25, a workspace monorepo). Prove it once: in a new worktree, resolve one internal
+    package and read that its real path is inside that worktree. Exit non-zero on a partial install.
   - **`tracker`** (one line, not a script; 4.4.0) — *is this project's tracker one the package
     reads itself?* `jira <PROJECT-KEY>` makes `scripts/tracker.sh` read Jira through `twg`
     (the Teamwork Graph CLI, logged in once per machine) for every caller below, so a Jira
@@ -593,7 +599,7 @@ Only after validation succeeds:
    forever — one measured project reached 3,000 lines nobody read (AST-129). If you applied
    without the script, write the header yourself. It records **exceptions only** — each `DIFFERS` path and its decision, every `PENDING`
    and why, ownership conflicts, defects found in the candidate, and validation failures.
-   And one line per project plug under `.astraler/project/` — `cleanup-worktree.sh`,
+   And one line per project plug under `.astraler/project/` — `cleanup-worktree.sh`, `setup-worktree.sh`,
    `tracker-state.sh`, `ticket-done.sh`, `tracker-status.sh`, `not-a-skill.txt`,
    `work-in-flight.sh`, `design-spine`, `anti-slop-skills` — written (what it does) or
    declined (why) — an unrecorded plug is an empty socket the next session cannot tell from a

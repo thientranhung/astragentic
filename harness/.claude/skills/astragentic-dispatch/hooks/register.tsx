@@ -93,6 +93,7 @@ function skillsLog(entry: Entry): Array<{ skill: string; at: number }> {
 // the order. Called from skill.prompt and, when the engine withholds that event, from the Skill
 // tool call (7.0.4).
 async function recordSkillCall($: any, at: string, key: string, skill: string, ev: any): Promise<void> {
+  await reclaimEntry($, at, key)
   const entry = ((await readRecord($, at)) ?? {})[key] ?? {}
   const prior = entry.skills_run ?? {}
   const now = await $.clock.now()
@@ -412,7 +413,7 @@ const banner = atom({ plugin: 'astragentic-dispatch', key: 'banner' } as const, 
 // The Builder pane's own band: which FLOW steps have run, read from the same record the gates
 // read, so the person watching the pane sees the step the Builder is at without reading the
 // transcript (owner's ask, 2026-10-09).
-const flow = atom({ plugin: 'astragentic-dispatch', key: 'flow' } as const, { ran: [], latest: null, lastTurnEndAt: 0, tddNa: false, reviewNa: false, reviewGate: false, uxOwed: null, redRun: false, kind: null, refusals: 0, lastRefusal: null, qaMode: null } as Flow)
+const flow = atom({ plugin: 'astragentic-dispatch', key: 'flow' } as const, { ran: [], earlier: [], latest: null, lastTurnEndAt: 0, tddNa: false, reviewNa: false, reviewGate: false, uxOwed: null, redRun: false, kind: null, refusals: 0, lastRefusal: null, qaMode: null } as Flow)
 
 // One step list per dispatched role, in the order the contract names the phases, each step
 // the skill name the engine reports at `skill.prompt`. Builder's is the gated flow with one
@@ -441,12 +442,38 @@ const FLOW_BY_ROLE: Record<string, ReadonlyArray<Step>> = {
   'pr-reviewer': [],
 }
 
+// AN ENTRY WRITTEN OVER BY HAND IS TAKEN BACK BY ITS PANE (9.1.14). A dispatcher that assigned a whole
+// entry after the pane had registered (`d[key] = {…}`) erased pane_id, session_id and the skills: the
+// pane then read itself as retired and sent no TURN-END, and the merge gate, which skips an entry with
+// no session_id, judged nothing (one downstream project, 2026-12-25: 2 of 4 live lanes in that state).
+// Retired is another shape: the key is gone, or names another pane. An entry on this pane's branch
+// with NO pane is this pane's own, so what it last held is put back under whatever was written since.
+let own: { key: string; entry: Entry } | null = null
+const OWN_TRANSIENT = new Set(['turn_end_pending', 'waiting_on', 'tab_closed_at', 'worktree_removed_at', 'pane_gone_at'])
+async function reclaimEntry($: any, root: string, key: string): Promise<void> {
+  if (own?.key !== key) return
+  const entry = ((await readRecord($, root)) ?? {})[key]
+  if (!entry) return
+  // whole again, or whole still. A pane_id put back by hand without the session_id is not whole.
+  if (entry.pane_id === own.entry.pane_id && entry.session_id) { own = { key, entry }; return }
+  if ((entry.pane_id !== undefined && entry.pane_id !== own.entry.pane_id) || !entry.branch || entry.branch !== own.entry.branch) return
+  const patch: Entry = {}
+  for (const [k, v] of Object.entries(own.entry)) if (!(k in entry) && !OWN_TRANSIENT.has(k)) patch[k] = v
+  if (Object.keys(patch).length === 0) return
+  await patchRecord($, root, key, patch)
+  $.ui.status(`${key}: its record entry had been written over; this pane put its own fields back`)
+}
+
 async function refreshFlow($: any, root: string, key: string): Promise<void> {
+  await reclaimEntry($, root, key)
   const entry = ((await readRecord($, root)) ?? {})[key] ?? {}
+  const since = Number(entry.skills_before ?? 0)
+  const ranAt = (k: string) => Number(entry.skills_last?.[k] ?? skillsRun(entry)[k] ?? 0)
   const refusals = Array.isArray(entry.refusals) ? entry.refusals : []
   const last = refusals.length ? refusals[refusals.length - 1] : null
   await update($, flow, () => ({
     ran: Object.keys(skillsRun(entry)),
+    earlier: Object.keys(skillsRun(entry)).filter(k => ranAt(k) < since),
     redRun: false,
     latest: latestInvoked(entry),
     lastTurnEndAt: Number(entry.last_turn_end_at ?? 0),
@@ -619,10 +646,13 @@ async function orcaJson($: any, args: string[]): Promise<any | null> {
 // was refused "mid-turn" with the terminal at `connected: false` (1 of 3 refusals), and the lanes
 // kept counting against builder-target until the owner had the record edited by hand. Only Orca's
 // own `connected: false` counts: a stale handle or a failed call answers null and stays refused.
-async function isOrcaPaneGone($: any, entry: Entry): Promise<boolean> {
-  if (entry?.host !== 'orca' || typeof entry.terminal !== 'string') return false
+async function orcaConnected($: any, entry: Entry): Promise<boolean | undefined> {
+  if (entry?.host !== 'orca' || typeof entry.terminal !== 'string') return undefined
   const shown = await orcaJson($, ['terminal', 'show', '--terminal', entry.terminal])
-  return shown?.result?.terminal?.connected === false
+  return shown?.result?.terminal?.connected
+}
+async function isOrcaPaneGone($: any, entry: Entry): Promise<boolean> {
+  return (await orcaConnected($, entry)) === false
 }
 
 async function whoAmI($: any, root: string | null): Promise<Me | null> {
@@ -1038,6 +1068,10 @@ async function refreshBoard($: any, root: string | null, sends: Map<string, numb
       rows.push({ key, role, state: 'registered', since: entry.registered_at ?? now, note: 'resident' })
       continue
     }
+    if (entry.pane_gone_at) {
+      rows.push({ key, role, state: 'gone', since: entry.pane_gone_at, note: 'its pane exited mid-turn; read its worktree, then relaunch' })
+      continue
+    }
     if (entry.turn_end_pending) {
       rows.push({ key, role, state: 'ended', since: entry.turn_end_pending.at ?? now, note: role === 'qa' ? 'turn end read from record (a QA pane runs under permissions; the record is its path)' : 'turn end read from record: its message was blocked, check that pane mode' })
       continue
@@ -1180,6 +1214,7 @@ async function wakeFromQuestions($: {
 // whose pane could not send its TURN-END has it in the record, and the dispatcher's own mod
 // submits the same prompt from there, once. Measured latency bound: the 30 s poll.
 let recordBadTicks = 0
+const goneTicks = new Set<string>()
 async function wakeFromRecord($: any, root: string, bell: (text: string) => void): Promise<void> {
   const rec = await readRecord($, root)
   if (rec === null) {
@@ -1211,6 +1246,19 @@ async function wakeFromRecord($: any, root: string, bell: (text: string) => void
       await patchRecord($, root, key, { waiting_on: { ...w, stale_rung_at: now } })
       const what = Array.isArray(w.what) && w.what.length ? ` (${w.what.join('; ')})` : ''
       bell(`${MARK} ${entry.role ?? 'agent'} ${key} has held its turn end for ${ago(now - w.at)} (reason=held-stale): ${w.n} agent(s) still running${what} and nothing from the pane since. A stuck pane and a quiet one look the same from here: read that pane, and steer it to stop waiting if its agents are gone.`)
+    }
+    if (entry.pane_gone_at && (await orcaConnected($, entry)) === true) await patchRecord($, root, key, { pane_gone_at: null })
+    // A PANE THAT DIED MID-TURN RINGS FROM HERE (9.1.14): it can send nothing itself. Two Builders
+    // exited together on Orca (2026-12-25) and read as working for 24 min, uncommitted work in both.
+    // Two polls running, so a terminal caught mid-restart rings nobody; a relaunch clears the mark.
+    if (isLive(entry) && isMidTurn(entry) && !entry.tab_closed_at && !entry.pane_gone_at && !entry.turn_end_pending) {
+      if (!(await isOrcaPaneGone($, entry))) goneTicks.delete(key)
+      else if (!goneTicks.has(key)) goneTicks.add(key)
+      else {
+        goneTicks.delete(key)
+        await patchRecord($, root, key, { pane_gone_at: now })
+        bell(`${MARK} ${entry.role ?? 'agent'} ${key}: its pane exited mid-turn (reason=pane-gone; Orca shows the terminal disconnected) and sent no TURN-END. Read ${entry.worktree ?? 'its worktree'} for uncommitted work before anything else, then relaunch the lane there. A step the old session ran is not proof it finished: check the receipts on the branch.`)
+      }
     }
     const pending = entry?.turn_end_pending
     if (!pending || pending.woken_at) continue
@@ -1386,6 +1434,7 @@ export const register: Register = on => {
   // Monitor with a deadline. A persistent Monitor is a watch, not a wait, and is not counted.
   const bgShells = new Map<string, string>()
   const warnedReviewKeys = new Set<string>()
+  let saidNoSetupPlug = false
 
   on('session.start', async ($, e, next) => {
     root = await repoRoot($)
@@ -1406,18 +1455,27 @@ export const register: Register = on => {
       const prior = ((await readRecord($, root)) ?? {})[me.key] ?? {}
       const branch = (await run($, ['git', 'rev-parse', '--abbrev-ref', 'HEAD'])).out
       const isSameDispatch = prior.branch === branch && typeof prior.start_sha === 'string'
+      // A NEW SESSION ON THE SAME KEY DID NOT RUN WHAT THE LAST ONE RAN (9.1.14). The skills belong to
+      // the ticket, so they stay, and the band says whose they are: a Builder relaunched after its
+      // pane died showed ✓ review and ✓ arm with no arm receipt on the branch (2026-12-25).
+      const sid = await $.session.id()
+      const isNewSession = typeof prior.session_id === 'string' && prior.session_id !== sid && Object.keys(skillsRun(prior)).length > 0
       await patchRecord($, root, me.key, {
         role: me.role,
         tab_id: me.tab,
         pane_id: me.pane,
         host: me.host,
         terminal: me.terminal ?? null,
-        session_id: await $.session.id(),
+        session_id: sid,
+        pane_gone_at: null,
+        ...(isNewSession ? { skills_before: await $.clock.now() } : {}),
         worktree: e.cwd,
         branch,
         start_sha: isSameDispatch ? prior.start_sha : (await run($, ['git', 'rev-parse', 'HEAD'])).out,
         registered_at: isSameDispatch && prior.registered_at ? prior.registered_at : await $.clock.now(),
       })
+      const written = ((await readRecord($, root)) ?? {})[me.key]
+      if (written?.pane_id === me.pane) own = { key: me.key, entry: written }
       // A toast, not the status line: the registration is a one-time fact, and the band's first
       // chip carries the role and key for as long as the pane lives (owner's ask, 2026-10-09).
       $.ui.toast(`${me.role} ${me.key} recorded (tab ${me.tab}, pane ${me.pane})`)
@@ -1647,6 +1705,7 @@ export const register: Register = on => {
       // for a fresh tdd call and a fresh red run (one downstream ticket, 2026-10-26: TDD done at
       // 19:39, steer at 21:50, a forced second tdd cycle at 21:56). The brief mark moves only on
       // a brief; `last_message_received_at` is what the board's "working since" reads.
+      await reclaimEntry($, root, me.key)
       const patch: Entry = { dispatcher: env.from, dispatcher_name: env.fromName, last_message_received_at: now }
       if (isBriefText) {
         patch.last_brief_received_at = now
@@ -1821,6 +1880,7 @@ export const register: Register = on => {
     // writing here would recreate a stub entry, and the turn end would reach the dispatcher as
     // a recap of finished work (measured downstream, 2026-10-13).
     if (root && me.role !== 'resident') {
+      await reclaimEntry($, root, me.key)
       const recNow = await readRecord($, root)
       if (recNow !== null && recNow[me.key]?.pane_id !== me.pane) {
         $.ui.status(`${me.key} is no longer in the record (lane retired) — turn end not reported`)
@@ -1859,7 +1919,10 @@ export const register: Register = on => {
     if (me.role !== 'resident' && root) {
       const entry = ((await readRecord($, root)) ?? {})[me.key] ?? {}
       const ran = Object.keys(entry.skills_run ?? {})
-      flow = `Skills run: ${ran.length ? ran.join(', ') : 'none'}\n${await agentLine($, grace)}\n`
+      const before = Number(entry.skills_before ?? 0)
+      const old = ran.filter(k => Number(entry.skills_last?.[k] ?? entry.skills_run[k] ?? 0) < before)
+      const now = ran.filter(k => !old.includes(k))
+      flow = `Skills run: ${now.length ? now.join(', ') : 'none'}${old.length ? ` (by an earlier session of this ticket, not this one: ${old.join(', ')})` : ''}\n${await agentLine($, grace)}\n`
       if (armJobOpen) flow += `Arm job open: a codex-companion review was launched --background and no \`result\` or \`cancel\` read it. No bell comes for a companion job; this pane is parked, not waiting. Steer it to \`status <job-id> --wait --timeout-ms 480000\` in the foreground, then \`result\` (codex-arm § Waiting).\n`
       if (tabsOpen > 0) flow += `Browser tabs open: ${tabsOpen} — this pane ran \`agent-browser … tab new\` and has not closed ${tabsOpen === 1 ? 'it' : 'them'}. The browser is shared: steer the pane to \`tab close\` its own tab(s) before its lane is cleaned up.\n`
     }
@@ -2794,52 +2857,68 @@ export const register: Register = on => {
     // `worktree` immediately followed by `add`, as words: a segment with `add` anywhere and
     // `worktree` anywhere matched `git worktree list` once (measured downstream on the apply
     // turn) and the path parse fell through to the first word, "git".
-    const addSeg = simpleCommands(e.command).find(seg => {
+    const addSegs = simpleCommands(e.command).filter(seg => {
       const w = shellWords(seg)
       const i = w.indexOf('worktree')
       return i >= 0 && w[i + 1] === 'add'
     })
-    if (addSeg) {
+    if (addSegs.length > 0) {
       const ran = await next(e)
       // Not the call's exit status: `git worktree add … && herdr agent start …` in one call can
       // exit 1 on the LATER command with the worktree already created, and the plug then never
       // ran (measured downstream: a Builder found its worktree unseeded mid-ticket). What decides
       // is whether the worktree now exists at the parsed path.
       if (ran.deny !== undefined) return ran
-      // Tokens with quotes honoured; `-C <dir>` sets the base a relative path resolves against.
-      // The shell's own cwd is not visible here, so a relative path with no -C resolves against
-      // the repo root, which is where a dispatcher runs this (stated, not assumed silently).
-      const w = shellWords(addSeg)
-      let base = root
-      let i = w.findIndex(t => t === 'git' || t.endsWith('/git')) + 1
-      while (i < w.length && w[i] !== 'worktree') {
-        if (w[i] === '-C') base = (w[i + 1] ?? '').startsWith('/') ? (w[i + 1] ?? '') : `${root}/${w[i + 1] ?? ''}`
-        i += (w[i] === '-C' || w[i] === '-c') ? 2 : 1
-      }
-      const addAt = w.indexOf('add', i)
-      if (addAt < 0) return ran
-      i = addAt + 1
-      let path = ''
-      for (; i < w.length; i++) {
-        const t = w[i] ?? ''
-        if (t === '-b' || t === '-B') { i++; continue }
-        if (t.startsWith('-')) continue
-        path = t
-        break
-      }
       const plug = `${root}/.astraler/project/setup-worktree.sh`
-      if (!path || /[$`~]/.test(path) || !(await exists($, plug))) return ran
-      const wt = path.startsWith('/') ? path : `${base}/${path}`
-      if (!(await exists($, wt))) return ran
-      try {
-        const r = await $.process.run(['bash', plug, wt], { cwd: root, timeoutMs: 120_000 })
-        const note = r.exitCode === 0
-          ? `${MARK} setup-worktree.sh ran for ${wt}.`
-          : `${MARK} setup-worktree.sh FAILED (exit ${r.exitCode}) for ${wt}: ${printable(String(r.stderr ?? r.stdout ?? '').trim().split('\n').slice(-3).join(' / '))}. The worktree exists; do not dispatch into it until the plug passes.`
-        return { ...ran, context: [...(ran.context ?? []), note] }
-      } catch (err) {
-        return { ...ran, context: [...(ran.context ?? []), `${MARK} setup-worktree.sh could not run for ${wt}: ${String(err)}`] }
+      const hasPlug = await exists($, plug)
+      const notes: string[] = []
+      // Every `add` of the call, not the first alone (9.1.14: 35 calls since 12-01 held two or more).
+      for (const addSeg of addSegs) {
+        // Tokens with quotes honoured; `-C <dir>` sets the base a relative path resolves against.
+        // The shell's own cwd is not visible here, so a relative path with no -C resolves against
+        // the repo root, which is where a dispatcher runs this (stated, not assumed silently).
+        const w = shellWords(addSeg)
+        let base = root
+        let i = w.findIndex(t => t === 'git' || t.endsWith('/git')) + 1
+        while (i < w.length && w[i] !== 'worktree') {
+          if (w[i] === '-C') base = (w[i + 1] ?? '').startsWith('/') ? (w[i + 1] ?? '') : `${root}/${w[i + 1] ?? ''}`
+          i += (w[i] === '-C' || w[i] === '-c') ? 2 : 1
+        }
+        const addAt = w.indexOf('add', i)
+        if (addAt < 0) continue
+        i = addAt + 1
+        let path = ''
+        for (; i < w.length; i++) {
+          const t = w[i] ?? ''
+          if (t === '-b' || t === '-B') { i++; continue }
+          if (t.startsWith('-')) continue
+          path = t
+          break
+        }
+        if (!path) continue
+        if (/[$`~]/.test(path)) {
+          if (hasPlug) notes.push(`${MARK} setup-worktree.sh did NOT run for ${path}: the shell expands that path, this hook cannot. Run \`.astraler/project/setup-worktree.sh <path>\` for each worktree before briefing its pane.`)
+          continue
+        }
+        const wt = path.startsWith('/') ? path : `${base}/${path}`
+        if (!hasPlug || !(await exists($, wt))) continue
+        try {
+          const r = await $.process.run(['bash', plug, wt], { cwd: root, timeoutMs: 120_000 })
+          notes.push(r.exitCode === 0
+            ? `${MARK} setup-worktree.sh ran for ${wt}.`
+            : `${MARK} setup-worktree.sh FAILED (exit ${r.exitCode}) for ${wt}: ${printable(String(r.stderr ?? r.stdout ?? '').trim().split('\n').slice(-3).join(' / '))}. The worktree exists; do not dispatch into it until the plug passes.`)
+        } catch (err) {
+          notes.push(`${MARK} setup-worktree.sh could not run for ${wt}: ${String(err)}`)
+        }
       }
+      // AN EMPTY SOCKET IS SAID (9.1.14). A worktree under the base checkout has none of its ignored
+      // files, and a module lookup that misses there walks up into the base: one Builder's workspace
+      // imports resolved to main's packages, with every lane green (2026-12-25). Once per session.
+      if (!hasPlug && !saidNoSetupPlug) {
+        saidNoSetupPlug = true
+        notes.push(`${MARK} no .astraler/project/setup-worktree.sh, so nothing seeded this worktree. It holds tracked files only; an import that misses there can resolve upward into the base checkout, and the tests then run the base's code. Install what this project needs in it before the brief, and write the plug (ADAPT-HARNESS.md § 3).`)
+      }
+      return notes.length > 0 ? { ...ran, context: [...(ran.context ?? []), ...notes] } : ran
     }
 
     // -- a merge: the tracker write-back is owed from this moment, so say so in the result -----
@@ -3102,7 +3181,7 @@ export const register: Register = on => {
         <Text dimColor>{[b.version ? `astragentic ${b.version}` : '', b.branch ? `⎇ ${b.branch}` : ''].filter(Boolean).join(' · ')}</Text>
         {rows.length === 0 && <Text dimColor>No live dispatches.</Text>}
         {rows.map(r => (
-          <Text color={r.note === 'not confirmed received' || r.state === 'merged' || r.state === 'cut' || (r.note ?? '').includes('— stale') ? 'red' : undefined}>
+          <Text color={r.note === 'not confirmed received' || r.state === 'merged' || r.state === 'cut' || r.state === 'gone' || (r.note ?? '').includes('— stale') ? 'red' : undefined}>
             {r.key.padEnd(14)} {r.role.padEnd(8)} {r.state.padEnd(10)} {ago(now - r.since).padStart(4)} {r.note ?? ''}
           </Text>
         ))}
@@ -3187,6 +3266,9 @@ export const register: Register = on => {
                     if (isOptional && !isRan && f.uxOwed === null) return null
                     const isNa = (name === 'astra-review' && f.reviewNa) || (isOptional && f.uxOwed === false)
                     if (name === running) return <Chip bg="warning" fg="inverseText" label={`… ${label}${live.length ? ` (${live.length} agent${live.length === 1 ? '' : 's'})` : ''}`} />
+                    // every call that lit this chip came from an earlier session of the ticket
+                    const lit = [name, ...(name === 'codex-arm' ? ['codex-claude-arm'] : []), ...(name === 'astra-review' ? ['code-review'] : [])].filter(k => f.ran.includes(k))
+                    if (isRan && lit.every(k => f.earlier.includes(k))) return <Chip bg="subtle" label={`${label}: earlier session`} />
                     if (isRan) return <Chip bg="success" fg="inverseText" label={`✓ ${label}`} />
                     if (isNa) return <Chip bg="inactive" fg="inverseText" label={`n/a ${label}`} />
                     if (!isCurrentMarked) { isCurrentMarked = true; return <Chip bg="subtle" label={`→ ${label}`} /> }
@@ -3208,7 +3290,7 @@ export const register: Register = on => {
     const rows = await read($, board)
     const b = await read($, banner)
     const now = await $.clock.now()
-    const alarmOf = (r: BoardRow) => r.note === 'not confirmed received' || r.state === 'merged' || (r.note ?? '').startsWith('turn end read from record') || (r.note ?? '').includes('— stale')
+    const alarmOf = (r: BoardRow) => r.state === 'gone' || r.note === 'not confirmed received' || r.state === 'merged' || (r.note ?? '').startsWith('turn end read from record') || (r.note ?? '').includes('— stale')
     const colorOf = (r: BoardRow) => alarmOf(r) ? 'error' : r.state === 'working' ? 'success' : r.state === 'sent' ? 'warning' : undefined
     // THE DISPATCHER'S BAND IS A HEADER AND ONE ROW PER LANE (4.6.0, the owner's ask of
     // 2026-10-26): the first row is the checkout's state (branch, version with `↑` when a newer

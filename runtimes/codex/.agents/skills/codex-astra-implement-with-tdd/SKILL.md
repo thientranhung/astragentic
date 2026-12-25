@@ -15,6 +15,8 @@ failing behavior test, run it and record the expected assertion failure, impleme
 then run green. An import/setup error is not evidence of missing behavior. Avoid
 batching a speculative test suite ahead of learning from the first real failure.
 Mock only actual system boundaries such as external services/time/randomness.
+A mock, fixture or seed holds only what the real writer produces: take its shape from that
+code path, a recorded response or the type.
 A source-string assertion or a mock-call count alone does not prove the user behavior.
 Do not weaken assertions, skip tests or alter fixtures merely to make green.
 

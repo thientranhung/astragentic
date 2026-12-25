@@ -1,3 +1,46 @@
+# Astragentic 9.1.14
+
+**The worktree reaper no longer kills processes outside the worktree. Update before the next cleanup: on 9.1.13 and earlier, never run `release-worktree-resources.sh` from inside a worktree.**
+
+| change | số đo | nguồn |
+|---|---|---|
+| `reap-worktree-processes.sh` reads each process's whole working directory, spaces included; it and `release-worktree-resources.sh` refuse a caller standing inside the worktree (exit 4, nothing released) | calendar-studio 2026-12-25: 1 run killed Orca's terminal host, which serves every workspace on the machine: 3 Builder panes died in the same second, 2 with uncommitted work, and nizzy's Thomas stayed down overnight | `docs/audit/2026-12-19-9114-field-incidents.md` #7 |
+| A pane puts its own fields back when its dispatch-record entry was written over; `scripts/dispatch-record.py patch\|delete` is the dispatcher's safe way to write one | calendar-studio: 2 of 4 live lanes had no pane and no session on record, so no TURN-END and no merge-gate verdict | same audit #8 |
+| An Orca pane that exits mid-turn rings its dispatcher (`reason=pane-gone`, two 30 s polls) and its board row reads `gone` | calendar-studio: 2 dead Builders found about 24 min later | same audit #9 |
+| The band and the TURN-END line name a step that only an earlier session of the ticket ran | 4 of 256 tickets since 2026-12-01 on 3 projects | same audit #10 |
+| `git worktree add`: every literal path in the call is seeded; a missing `.astraler/project/setup-worktree.sh` or a path the shell must expand is said; the adaptation prompt asks for the plug | calendar-studio CS-56: a Builder's workspace imports resolved to the base checkout's packages | same audit #11 |
+| A Builder's push of its own branch passes with a redirect or a quiet flag (`2>&1 \| tail`, `-q`); the refusal names the accepted form | 23 refusals in 15 sessions on 3 projects, 2026-12-16 to 25 | same audit #13 |
+| `check-simplify-markers.sh` says that `simplify(increment)` was retired in 7.0.0 and which caller to edit | calendar-studio: 7 sessions met the line in one day | same audit #12 |
+| `astra-review` lenses have no 400-word limit | Replay of 8 tickets, 64 runs: 2.47 real medium root causes per run against 1.50; lens cost +63% | `docs/audit/2026-12-24-lens-word-cap-replay.md` |
+| A mock, fixture or seed holds only what the real writer produces (both runtimes) | 28 cases of drift on nizzy and inception since 2026-11-01, 8 of them hid a real defect | same audit #5 |
+| The OMP shell-write rule reads quoted data as data when the line also holds a substitution | 13 refusals over 461 QA bash calls after 9.1.13, 12 of them not writes; replay: 2 refused, 1 of them the real write | same audit #4 |
+
+By hand:
+
+- Finish active workers, update, review the diff, adapt and restart Thomas and the panes.
+- Write `.astraler/project/setup-worktree.sh <path>` if the project has none and a fresh worktree
+  needs installed dependencies or generated files. Prove once that an internal package resolves
+  inside the new worktree. Exit non-zero on a partial install.
+- Remove any project text that tells a Builder to run `release-worktree-resources.sh`; the
+  dispatcher runs it from the base checkout once the pane is done.
+- Replace hand-written `json.dump` of the dispatch record with `scripts/dispatch-record.py`.
+- When updating across several versions, read "By hand" in every note in between (#12).
+
+Every Orca project on the machine needs this update: one project on an older version can take down
+the panes of all the others.
+
+Not covered: a dead dispatcher pane rings nobody. A dead pane on Herdr, on Codex, or in any lane without the Claude mod rings nothing.
+The merge gate still accepts a review that an earlier session of the ticket ran. ✓ means a step was
+called, not finished; the receipt on the branch is the proof. `git push origin HEAD:<branch>`,
+`X:X` and a bare `git push` stay refused for a Builder. Codex payload: the mock and fixture
+sentence only.
+
+Evidence: the reaper cases use real processes; the guard cases run the hook; the mod cases run under
+a stub driver, so the record reclaim, the dead-pane bell and the seeding notes are chưa đo in a live
+session. The review cost and the drift rule are chưa đo in the field.
+
+---
+
 # Astragentic 9.1.13
 
 **Orca OMP workers: a self-continued turn keeps its handback, stale bells are dropped, and the guard stops refusing what the role files ask for.**

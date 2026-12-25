@@ -555,6 +555,27 @@ def _outside_quotes(cmd, fill=" "):
     return "".join(out)
 
 
+def _data_quotes_filled(cmd, fill="_"):
+    """`cmd` with quoted data replaced by a filler, up to the first double-quoted span that
+    holds `$(` or a backtick; from that span on the line is returned as written, because
+    quotes nested in a substitution cannot be paired by a flat scan."""
+    out, i = [], 0
+    while i < len(cmd):
+        c = cmd[i]
+        if c == "\\" and i + 1 < len(cmd):
+            out.append(fill * 2); i += 2; continue
+        if c not in ("'", '"'):
+            out.append(c); i += 1; continue
+        j = i + 1
+        while j < len(cmd) and cmd[j] != c:
+            j += 2 if (c == '"' and cmd[j] == "\\") else 1
+        span = cmd[i:j + 1]
+        if j >= len(cmd) or (c == '"' and ("$(" in span or "`" in span)):
+            return "".join(out) + cmd[i:]
+        out.append(fill * len(span)); i = j + 1
+    return "".join(out)
+
+
 def _quote_hides_code(cmd):
     """True when a double-quoted span holds `$(` or a backtick: text the shell still runs."""
     quote, i = None, 0
@@ -670,6 +691,23 @@ def simple_commands(cmd):
             return []
         out.append(argv)
     return out
+
+
+_REDIR = re.compile(r"(?<!\S)\d*(?:>>|>|<)[ \t]*(?:&\d+|[^\s;|&()<>'\"\\]+)(?=[\s;|]|$)")
+
+
+def without_redirects(cmd):
+    """`cmd` with its redirects blanked: they are the shell's, git never receives them. The push rule
+    compares whole lists, so `git push origin <branch> 2>&1 | tail` read as another refspec and was
+    refused as a forbidden push, three times running in one Builder (2026-12-25). Read outside quotes
+    only: a quoted '>' is git's own argument, and dropping it would hide the word after it."""
+    bare = _outside_quotes(cmd, "\0")
+    if len(bare) != len(cmd):
+        return cmd
+    out = list(cmd)
+    for m in _REDIR.finditer(bare):
+        out[m.start():m.end()] = " " * (m.end() - m.start())
+    return "".join(out)
 
 
 def git_args(argv):
@@ -962,6 +1000,8 @@ def worker_git_gate(roles, cmd, omp):
     if workers & QUICK_ROLES and not omp:
         return  # Claude quick panes start at base; quick_gate owns their protocol.
     commands = simple_commands(cmd)
+    if not OUT_OF_SCOPE:
+        commands = simple_commands(without_redirects(cmd))
     if OUT_OF_SCOPE and re.search(GIT_PRE + r"(?:commit|push|merge|add|rebase|cherry-pick)\b", text):
         deny("Use a plain git command so the worker checkout can be verified.", cmd)
     here = os.getcwd()
@@ -982,6 +1022,8 @@ def worker_git_gate(roles, cmd, omp):
                 deny('Worker git writes cannot override repository or configuration.', cmd)
         if '--no-verify' in rest or sub in {'rebase', 'cherry-pick', 'am', 'revert'}:
             deny('Worker cannot skip hooks or rewrite the integration history.', cmd)
+        if sub == 'push':   # output volume, never what is pushed
+            rest = [a for a in rest if a not in ('-q', '--quiet', '-v', '--verbose', '--progress', '--porcelain')]
         if omp and sub in {'push', 'merge'} and 'builder' in workers and target != os.getcwd():
             deny('Builder cannot publish another checkout.', cmd)
         if workers & {'shaper', 'junior'} and sub in {'push', 'merge'}:
@@ -1036,7 +1078,8 @@ def worker_git_gate(roles, cmd, omp):
                 deny('Builder must stay on the assigned ticket branch.', cmd)
             if sub == 'push' and rest not in (['origin', branch], ['-u', 'origin', branch],
                                                ['--set-upstream', 'origin', branch], ['origin', 'HEAD']):
-                deny('Builder pushes only its current ticket branch to origin.', cmd)
+                deny('Builder pushes only its current ticket branch to origin. The accepted form is '
+                     '`git push origin %s`.' % branch, cmd)
             # `--abort`: OMP's commit tool cannot conclude a conflicted merge (field: one Builder
             # left mid-merge, its dispatcher aborting in the worker's checkout).
             if sub == 'merge' and rest not in (['origin/' + base], ['--no-edit', 'origin/' + base], ['--abort']):
@@ -1107,9 +1150,9 @@ def main():
             text = re.sub(r'''(?x)(^|[;&|\n])(\s*)cp\s+(?:-[RrpafvnPLH]+\s+)*(?:"[^"`;&|<>\n-][^"`;&|<>\n]*"|[^\s"'`;&|<>()-][^\s"'`;&|<>()]*)(?:\s+(?:"[^"`;&|<>\n-][^"`;&|<>\n]*"|[^\s"'`;&|<>()-][^\s"'`;&|<>()]*))*?
                               \s+("?)\$(?:TMPDIR\b|\{TMPDIR\})(?![^\s"]*\.\.)[^\s"'`;&|<>()$]*\3(?=\s*(?:$|[;&|\n]))''',
                           lambda m: m.group(1) + m.group(2) + 'true', text)
-        if not (_quote_hides_code(text) or re.search(r'\b(?:ba|da|k|z)?sh\s+-\w*c\b|(?:^|[;&|\n({])\s*eval\b|\bxargs\b', text)):
-            text = _outside_quotes(text, '_')      # a filler, so a quoted target still reads as one
-        if re.search(r'(?:^|[;&|\n])\s*(?:rm|mv|cp|touch|tee|truncate|patch|sed\s+-\w*i\w*)\s|(?<![0-9])>{1,2}\s*(?![\s>&]|/dev/(?:null|stdout|stderr)\b)', text):
+        if not re.search(r'\b(?:ba|da|k|z)?sh\s+-\w*c\b|(?:^|[;&|\n({])\s*eval\b|\bxargs\b', text):
+            text = _data_quotes_filled(text)       # a filler, so a quoted target still reads as one
+        if re.search(r'(?:^|[;&|\n])\s*(?:rm|mv|cp|touch|tee|truncate|patch|sed\s+-\w*i\w*)\s|(?<![0-9=])>{1,2}\s*(?![\s>&]|/dev/(?:null|stdout|stderr)\b)', text):
             deny('Use scoped file tools for permitted reports or documentation, not shell writes.', cmd)
     if omp and 'thomas' in roles and re.search(r'\bgh\s+pr\s+merge\b', cmd):
         deny('Use scripts/astra-merge.sh for a gated PR merge.', cmd)

@@ -365,6 +365,18 @@ guard_role allow '{"agent_type":"ba"}' 'orca orchestration check --terminal term
 guard_role deny  '{"agent_type":"ba"}' 'orca orchestration dispatch --task t1 --to term_x'
 guard_role allow "{\"agent_type\":\"quick-builder\",\"cwd\":\"$DR\"}" "git -C $DR push origin main"
 
+echo "hook-git-guard — a Builder's push of its own branch passes with a redirect or a quiet flag (9.1.14)"
+# 23 refused pushes of the Builder's own branch in 15 sessions, 2026-12-16 to 25, differed from the
+# accepted form only by a redirect or `-q`. A quoted '>' is git's own word and hides nothing after it.
+BP="$TMP/bpush"; mkdir -p "$BP"; ( cd "$BP" && git init -q -b builder/AB-1 . && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m x )
+for bp in 'allow|git push origin builder/AB-1 2>&1 | tail -20' 'allow|git push -q -u origin builder/AB-1 > /tmp/p.log 2>&1' 'allow|git push origin HEAD 2>/dev/null' \
+          'deny|git push origin main 2>&1 | tail -3' 'deny|git push origin builder/AB-1 main 2>&1' 'deny|git push --force origin builder/AB-1 2>&1' 'deny|git push origin > builder/AB-1' \
+          "deny|git push origin builder/AB-1 '>' --force" "deny|git push origin builder/AB-1 '>' main" "deny|git commit -m '>' --no-verify" "deny|git push origin builder/AB-1 \\> main"; do
+  bp_out="$(cd "$BP" && python3 -c 'import json,sys;print(json.dumps(dict(hook_event_name="PreToolUse",tool_name="Bash",agent_type="builder",tool_input=dict(command=sys.argv[1]))))' "${bp#*|}" | python3 "$S/hook-git-guard.py" 2>&1)"
+  case "$bp_out" in *'"deny"'*) bp_got=deny ;; '') bp_got=allow ;; *) bp_got="?" ;; esac
+  [ "$bp_got" = "${bp%%|*}" ] && ok "builder push ${bp%%|*}: ${bp#*|}" || bad "builder push" "wanted ${bp%%|*}, got $bp_got: ${bp#*|}"
+done
+
 echo "hook-git-guard — the quick pane keeps one git shape, and no write-set (4.3.0, 4.4.0)"
 # Six catalog-data commits in 30 days downstream, each paid for as a full Builder ticket to run
 # a tool that existed. 4.4.0 dropped the declared write-set (owner, 2026-10-24); what the guard
@@ -1498,6 +1510,54 @@ guard_in "$LD" allow "git push origin main"            # the sync merge is secon
 # argv form got WRONG in opposite directions: a resident whose argv never names the path, and
 # a non-resident whose argv does. Watched to fail against the `pgrep -f <path>` guard.
 # ---------------------------------------------------------------------------------------------
+echo "worktree reaper — whole cwd, never the caller's own worktree (9.1.14)"
+# Real processes. Watched to fail on 9.1.13: the caller stood in the worktree and an outsider whose cwd
+# held a space was killed (one downstream project, 2026-12-25: Orca's terminal host, three panes down).
+if have lsof; then
+  RP="$TMP/reap dir"; mkdir -p "$RP/wt/a dir/b" "$RP/wt-2" "$RP/Application Support/orca"
+  ( cd "$RP/Application Support/orca" && exec sleep 600 ) & rp_out=$!
+  ( cd "$RP/wt/a dir/b" && exec sleep 600 ) & rp_in=$!
+  ( cd "$RP/wt-2" && exec sleep 600 ) & rp_sib=$!
+  sleep 0.5
+  rp_state() { local s="" p; for p in $rp_out $rp_in $rp_sib; do kill -0 "$p" 2>/dev/null && s="$s:up" || s="$s:down"; done; echo "$s"; }
+  ( cd "$RP/wt" && bash "$S/reap-worktree-processes.sh" "$RP/wt" ) >/dev/null 2>&1; rp_rc=$?
+  [ "$rp_rc$(rp_state)" = "4:up:up:up" ] && ok "a call from inside the worktree is refused and kills nothing" || bad "reaper from inside" "$rp_rc$(rp_state)"
+  ( cd "$RP" && bash "$S/reap-worktree-processes.sh" "$RP/wt" ) >/dev/null 2>&1; rp_rc=$?
+  [ "$rp_rc$(rp_state)" = "0:up:down:up" ] && ok "from the base: a resident under a spaced path is reaped, a spaced outsider and a sibling live" || bad "reaper from the base" "$rp_rc$(rp_state)"
+  # the shape a Builder ran in the field: the wrapper, "$PWD", detached; its plug must not run either
+  mkdir -p "$RP/wt/.astraler/project"; printf 'touch "$1/plug-ran"\n' > "$RP/wt/.astraler/project/cleanup-worktree.sh"; chmod +x "$RP/wt/.astraler/project/cleanup-worktree.sh"
+  ( cd "$RP/wt" && git init -q . ); ( cd "$RP/wt" && exec sleep 600 ) & rp_in=$!
+  ( cd "$RP/wt" && ( bash "$S/release-worktree-resources.sh" "$PWD" >/dev/null 2>&1; echo $? > "$RP/rc" ) & )
+  for _ in $(seq 60); do [ -s "$RP/rc" ] && break; sleep 0.5; done
+  [ "$(cat "$RP/rc" 2>/dev/null)$(rp_state)$([ -e "$RP/wt/plug-ran" ] && echo :plug)" = "4:up:up:up" ] && ok "release from inside, detached: refused before the reap and the project plug" || bad "release from inside" "$(cat "$RP/rc" 2>/dev/null)$(rp_state)"
+  kill "$rp_in" 2>/dev/null; wait "$rp_in" 2>/dev/null
+  # the misread itself, without the refusal in front of it: a relative cwd is no evidence
+  sed '/^if cwd_matches "$(pwd -P)"/,/^fi$/d' "$S/reap-worktree-processes.sh" > "$TMP/reap-nofence.sh"
+  ( cd "$RP/wt" && bash "$TMP/reap-nofence.sh" "$RP/wt" ) >/dev/null 2>&1; rp_rc=$?
+  [ "$rp_rc$(rp_state)" = "0:up:down:up" ] && ok "the parser alone never reads a spaced outsider as resident" || bad "reaper parser" "$(rp_state)"
+  kill "$rp_out" "$rp_sib" 2>/dev/null; wait "$rp_out" "$rp_sib" 2>/dev/null
+else
+  echo "  skip worktree reaper — lsof not installed on this machine"
+fi
+
+echo "dispatch-record.py — the dispatcher's half goes in beside the pane's (9.1.14)"
+DR2="$TMP/drec"; mkdir -p "$DR2/.astraler/state"; ( cd "$DR2" && git init -q . )
+printf '{"AB-1":{"pane_id":"p1","session_id":"s1"},"AB-2":{"pane_id":"p2"}}' > "$DR2/.astraler/state/dispatch-record.json"
+( cd "$DR2" && python3 "$S/dispatch-record.py" patch AB-1 '{"write_set":["a.ts"]}' && python3 "$S/dispatch-record.py" delete AB-2 ) >/dev/null 2>&1; dr_rc=$?
+( cd "$DR2" && python3 "$S/dispatch-record.py" patch AB-1 '{"pane_id":"x"}' ) >/dev/null 2>&1; dr_owned=$?
+dr_got="$(python3 -c 'import json,sys;print(json.dumps(json.load(open(sys.argv[1])),sort_keys=True))' "$DR2/.astraler/state/dispatch-record.json")"
+[ "$dr_rc:$dr_owned:$dr_got" = '0:1:{"AB-1": {"pane_id": "p1", "session_id": "s1", "write_set": ["a.ts"]}}' ] \
+  && ok "patch keeps the pane's fields, delete drops one key, a field the mod owns is refused" || bad "dispatch-record.py" "$dr_rc:$dr_owned:$dr_got"
+DR_MOD="$(dirname "$S")/.claude/skills/astragentic-dispatch/hooks/register.tsx"
+if [ -f "$DR_MOD" ]; then
+  python3 - "$S/dispatch-record.py" "$DR_MOD" <<'PY' && ok "its writer is the mod's, byte for byte" || bad "dispatch-record.py writer" "differs from RECORD_WRITER"
+import re, sys
+a = re.search(r"WRITER = r'''\n(.*?)'''", open(sys.argv[1]).read(), re.S).group(1)
+b = re.search(r"const RECORD_WRITER = `\n(.*?)`\n", open(sys.argv[2]).read(), re.S).group(1)
+sys.exit(a != b)
+PY
+fi
+
 echo "worktree residency — by real cwd, fails closed without lsof (2.8)"
 if have lsof; then
   RW="$TMP/resident-wt"; mkdir -p "$RW"; R2="$TMP/rwr"
@@ -2498,6 +2558,32 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
     const orcaInOrca = await cmdOf('/orca/bin/orca terminal list --json')
     const docNamedOrca = await cmdOf('cat docs/codex/ORCA-DESIGN.md && ls orca-notes')
     const herdrCallsAtStart = herdrCalls.length
+    // 9.1.14 — the dispatcher wrote the whole entry over: the pane takes it back and still reports;
+    // a key that is gone, or names another pane, stays retired
+    const recFile = path.join(root, '.astraler/state/dispatch-record.json')
+    const put = r => fs.writeFileSync(recFile, JSON.stringify(r))
+    const sentOver = []; $.session.send = async m => { sentOver.push(String(m.text).split('\n')[0]); return { isDelivered: true } }
+    await fire('session.receive', { text: '<cross-session-message from="uds:/tmp/d.sock" from-name="thomas">\n/astra-implement-with-tdd AB-5\nREVIEW: n/a — docs\n</cross-session-message>' }, async () => ({}))
+    await fire('skill.prompt', { skill: 'code-review' }, async () => ({}))
+    const full5 = rec()['AB-5']
+    const over = { branch: full5.branch, terminal: 'term_5', write_set: ['a.ts'] }
+    const endTurn = async id => { sentOver.length = 0; await fire('turn.complete', { reason: 'answer', answer: 'handback', turnId: id }, async () => ({})); return sentOver.some(t => t.includes('TURN-END key=AB-5')) }
+    put({ 'AB-5': over })
+    const rang = await endTurn('o1'), back = rec()['AB-5']
+    const reclaimed = [rang, back.pane_id === 'tab5:leaf5', back.session_id === full5.session_id, 'code-review' in (back.skills_run ?? {}), back.review_na === full5.review_na && Boolean(back.review_na), String(back.write_set) === 'a.ts'].join(',')
+    put({ 'AB-5': { ...over, pane_id: 'tab5:leaf5' } }); await endTurn('o4')
+    const handPane = rec()['AB-5'].session_id === full5.session_id
+    put({}); const retiredGone = `${await endTurn('o2')}:${'AB-5' in rec()}`
+    put({ 'AB-5': { ...over, pane_id: 'tab9:leaf9' } }); const retiredOther = `${await endTurn('o3')}:${rec()['AB-5'].pane_id}`
+    // a new session on a key whose skills an earlier one ran; the same session again changes nothing
+    put({ 'AB-5': { ...full5, session_id: 'dead', pane_gone_at: 7 } })
+    await fire('session.start', { cwd: root }, async () => ({}))
+    const flowNow = () => state.get('astragentic-dispatch.flow')
+    const earlierSeen = `${flowNow().earlier.includes('code-review')}:${rec()['AB-5'].pane_gone_at === null}`
+    await fire('skill.prompt', { skill: 'code-review' }, async () => ({}))
+    await fire('session.start', { cwd: root }, async () => ({}))
+    const earlierCleared = flowNow().ran.includes('code-review') && flowNow().earlier.length === 0
+    console.log(JSON.stringify({ handPane, reclaimed, retiredGone, retiredOther, earlierSeen, earlierCleared }))
     console.log(JSON.stringify({ orcaRegistered, herdrInOrca, herdrWhy: herdrWhy.slice(0, 60), orcaInOrca, docNamedOrca, herdrCallsAtStart }))
     return
   }
@@ -2692,6 +2778,33 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
     await every(); await every()
     const after7 = JSON.parse(fs.readFileSync(recPath, 'utf8'))['AB-7']
     const restartBell = `${rung.filter(b => b.includes('builder AB-7 ended its turn (answer)')).length}:${Boolean(after7?.turn_end_pending?.woken_at)}:${after7?.pane_id === 'tab7:leaf7'}`
+    // 9.1.14 — a pane that died mid-turn rings once, on the second poll; a connected one, and one
+    // whose turn had ended, never
+    rung.length = 0
+    const mid = { role: 'builder', host: 'orca', pane_id: 'x:y', tab_id: 'x', worktree: root, last_brief_received_at: 5 }
+    const keep7 = JSON.parse(fs.readFileSync(recPath, 'utf8'))
+    fs.writeFileSync(recPath, JSON.stringify({ 'AB-40': { ...mid, terminal: 'term_dead' }, 'AB-41': { ...mid, terminal: 'term_live' }, 'AB-42': { ...mid, terminal: 'term_dead', last_turn_end_at: 6 } }))
+    await every(); const goneFirst = rung.length
+    await every(); await every(); await every()
+    const goneRow = (state.get('astragentic-dispatch.board') ?? []).map(r => `${r.key}=${r.state}`).join(' ')
+    const back40 = JSON.parse(fs.readFileSync(recPath, 'utf8')); back40['AB-40'].terminal = 'term_live'
+    fs.writeFileSync(recPath, JSON.stringify(back40)); await every()
+    const goneCleared = !JSON.parse(fs.readFileSync(recPath, 'utf8'))['AB-40'].pane_gone_at
+    const goneBell = `${goneFirst}:${rung.filter(b => /AB-40.*pane-gone/.test(b)).length}:${rung.length}:${goneRow}`
+    fs.writeFileSync(recPath, JSON.stringify(keep7))
+    // 9.1.14 — worktree seeding: no plug is said once; with one, every literal add runs it and a
+    // path only the shell can expand is named
+    const addWt = async (command, ...made) => String(((await fire('tool.call', { tool: 'Bash', command }, async () => { made.forEach(n => fs.mkdirSync(path.join(root, n), { recursive: true })); return {} }))?.context ?? []).join('|'))
+    const plugAt = path.join(root, '.astraler/project/setup-worktree.sh'), hadPlug = fs.existsSync(plugAt)
+    const plugWas = hadPlug ? fs.readFileSync(plugAt) : null
+    fs.rmSync(plugAt, { force: true })
+    const noPlug = [await addWt(`git worktree add ${root}/s1 main`, 's1'), await addWt(`git worktree add ${root}/s2 main`, 's2')].map(t => /no \.astraler\/project\/setup-worktree\.sh/.test(t)).join(',')
+    fs.mkdirSync(path.dirname(plugAt), { recursive: true }); fs.writeFileSync(plugAt, 'touch "$1/seeded"\n')
+    await addWt(`git worktree add ${root}/s3 main && git worktree add ${root}/s4 main`, 's3', 's4')
+    const twoAdds = ['s3', 's4'].map(n => fs.existsSync(path.join(root, n, 'seeded'))).join(',')
+    const varAdd = /did NOT run for \S*\$t/.test(await addWt('for t in a b; do git worktree add /w/$t main; done'))
+    if (plugWas) fs.writeFileSync(plugAt, plugWas); else fs.rmSync(plugAt, { force: true })
+    console.log(JSON.stringify({ goneCleared, goneBell, noPlug, twoAdds, varAdd }))
     selfSock = undefined
     // 8.1.0 — self-close guard: refusing to close THIS session's own ORCA_TERMINAL_HANDLE
     // even inside a chained command, while allowing a worker's handle
@@ -3875,7 +3988,15 @@ EOS
   else
     bad "mod orca pane" "$out"
   fi
+  says "$out" '"handPane":true,"reclaimed":"true,true,true,true,true,true","retiredGone":"false:false","retiredOther":"false:tab9:leaf9"' \
+    && ok "a pane whose entry was written over puts its half back and still rings its TURN-END; a removed key or another pane's stays retired (9.1.14)" || bad "mod entry reclaim" "$out"
+  says "$out" '"earlierSeen":"true:true","earlierCleared":true' \
+    && ok "skills an earlier session of the ticket ran are told apart until this one runs them (9.1.14)" || bad "mod earlier session" "$out"
   out="$(mod_drive "$MOD" orcadisp)"
+  says "$out" '"goneCleared":true,"goneBell":"0:1:1:AB-40=gone AB-41=working AB-42=ended"' \
+    && ok "a pane that exits mid-turn rings its dispatcher once, on the second poll (9.1.14)" || bad "mod dead pane" "$out"
+  says "$out" '"noPlug":"true,false","twoAdds":"true,true","varAdd":true' \
+    && ok "worktree seeding: a missing plug is said once, every literal add is seeded, an unexpanded path is named (9.1.14)" || bad "mod worktree seeding" "$out"
   if says "$out" '"closeFlow":["deny:held:literal","deny:held:literal","deny:held:literal","pass:ran:-","pass:ran:-"],"closeUntouched":true,"closeThen":"pass:ran:-","closeTracked":true,"closeSelfLoop":"deny:held:-"'; then
     ok "Orca close: refuse expanded loop and branch targets before execution, track confirmed literal closes only, preserve self-close and ignore quoted text and heredocs"
   else

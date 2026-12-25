@@ -77,7 +77,9 @@ nothing. Never answer a leak with `docker system prune`, `docker volume prune` o
 builder prune`: each is machine-wide.
 
 ```bash
-# 1. processes first; matched by real cwd as a path prefix, never by argv
+# 1. processes first; matched by real cwd as a path prefix, never by argv. Run it from the BASE checkout,
+#    after the ticket's pane is done: it kills every process rooted there, the pane's session too, and
+#    refuses a caller standing inside the worktree. A Builder never runs it; it kills its own pids.
 scripts/release-worktree-resources.sh <worktree-path>   # stamps the path on a clean run;
                                                         # hook-git-guard.py refuses removal without it
 # 2. then the worktree, then the branch

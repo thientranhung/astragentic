@@ -593,9 +593,12 @@ Codex lanes never write to it and keep separate lane files under `.astraler/stat
   `review_na`, `ux_owed`) by the pane's mod from the delivered brief. The
   gates and the band read these, never the handback.
 
-- **Thomas writes the first block at the claim**, before the brief is submitted. On a Claude
-  root the pane writes `tab_id`, `pane_id`, `session_id` and the turn fields itself.
-  For a pane without the mod, Thomas writes `tab_id` and `pane_id` from the create output.
+- **On a Claude root Thomas adds only what the mod cannot know** (`write_set`, `identity`), one
+  call, any time after the pane is created:
+  `scripts/dispatch-record.py patch <KEY> '{"write_set": ["src/a.ts"]}'` (`delete <KEY>` drops a
+  leftover entry). The create stamps the claim; the pane writes its branch, worktree, ids and turns.
+  Never `json.dump` the file or assign a whole entry: that erases the pane's half, and with it the
+  TURN-END and the merge gate (9.1.14: 2 of 4 live lanes).
 - **Cleanup closes the tab named by `tab_id`** (never your own `$HERDR_TAB_ID`, `$HERDR_PANE_ID`,
   or `$ORCA_TERMINAL_HANDLE`), never one looked up by label or remembered.
 - **The entry is deleted during cleanup**, after the worktree and branch are gone and before

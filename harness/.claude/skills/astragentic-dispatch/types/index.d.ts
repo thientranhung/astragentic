@@ -1,7 +1,7 @@
 export type BoardRow = {
   key: string
   role: string
-  state: 'registered' | 'sent' | 'received' | 'working' | 'ended' | 'merged' | 'cut'
+  state: 'registered' | 'sent' | 'received' | 'working' | 'ended' | 'merged' | 'cut' | 'gone'
   since: number
   note?: string
 }
@@ -18,6 +18,7 @@ export type Banner = {
 
 export type Flow = {
   ran: string[]
+  earlier: string[]  // of `ran`, last called before this session registered
   /** the flow step invoked most recently, by its latest call; null before the first */
   latest: { name: string; at: number } | null
   /** when the pane last ended a turn with nothing live; 0 before the first */

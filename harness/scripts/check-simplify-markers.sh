@@ -956,6 +956,9 @@ for kind in kinds:
     # ABSENCE IS A FINDING. A range with no markers is AST-094, not a quiet pass.
     if not shas:
         print(f"[{kind}] markers=0 — STOP: no marker on {base}..{head} (AST-094)")
+        if kind == "simplify(increment)":
+            print("  that pass was retired in 7.0.0 and no ticket owes it: never write the marker; drop "
+                  "--marker 'simplify(increment)' from the caller (.astraler/project/overlays/, project scripts)")
         exit_code = 1
         continue
 
