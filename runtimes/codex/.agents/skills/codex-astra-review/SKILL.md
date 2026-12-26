@@ -70,7 +70,8 @@ because a nearby lint command passed. For interface changes inspect executable w
 and generated consumers, not only the package that declares the interface.
 
 Route unambiguous in-scope defects to patch and rerun covering checks; ambiguous owner
-intent to decision_needed; pre-existing or undecidable findings to explicit defer.
+intent to decision_needed; pre-existing or undecidable findings to explicit defer, each with its
+severity and whether it has happened (the row, log line or report) or `not observed`.
 Do not defer a verified defect introduced by this change. Record every disposition.
 Finish with, per axis, the lens's `Findings: n` and how many took each route (a count short of n
 goes back to triage), and artifact identity. Quick tickets

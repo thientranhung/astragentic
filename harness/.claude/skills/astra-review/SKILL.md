@@ -85,14 +85,18 @@ The Builder routes into its handback; the PR Reviewer edits no code, and each ro
 comment at the line, the rest in its verdict comment for Thomas.
 - **patch** (Builder) / **changes** (PR Reviewer): a verified defect this change caused, with an
   unambiguous fix that adds no public surface → the Builder fixes it now, re-runs the covering
-  tests, re-stages the diff; the Reviewer writes a line comment with the fix in one sentence, and
-  one of these makes the verdict `changes`.
+  tests, re-stages the diff; the Reviewer writes a line comment with the fix in one sentence.
+  **What makes the Reviewer's verdict `changes`** (9.1.15): a `high`; an unmet criterion or a broken
+  Must not change; or a `medium` on money, permissions, tenant isolation or stored data. With only
+  other findings the verdict is `approve`, each finding still posted and named in it as non-blocking;
+  under a `changes` the Builder fixes those in the same push. Never raise a severity to block.
 - **decision_needed**: the right fix depends on what the owner meant → options one line each,
   your recommendation. Never guess.
 - **defer**: pre-existing and not caused by this change, or all members maybe false → one
   line with what would settle it. `refactor candidate` lines go here too, listed under their
-  own heading in the handback (or the verdict comment) so Thomas can carry them to the owner. **A finding this change caused, with a
-  verified verdict, is never deferred.** Nothing is dismissed without a reason on record.
+  own heading in the handback (or the verdict comment). Give each its severity and whether it has
+  happened (the row, log line or report) or `not observed`: Thomas files by that (`thomas.md`
+  § Review). **The Builder never defers a verified finding its change caused.** Nothing is dismissed without a reason on record.
 
 Close with one line per axis: the lens's `Findings: n`, how many took each route, the worst
 verdict. A route count short of n is not a close: the unrouted findings go back to § 3. Zero

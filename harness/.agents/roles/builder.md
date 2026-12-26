@@ -97,8 +97,9 @@ an `Unreviewed-delta:`.
 **Under the PR gate**, run your runtime's pre-PR self-review engine once and fold before `gh pr
 create` (Claude: `Skill(skill: "code-review")`, Codex: `codex review --base <base>`, Agy: read-only
 `research` subagent or diff check — see `builder-<runtime>.md`). PR Reviewer findings arrive as PR
-comments via Thomas: fix and push, or post one written reply per disputed finding. Every push after
-approve returns to the Reviewer, QA fixes included.
+comments via Thomas: fix and push, or post one written reply per disputed finding. On a third
+`changes`, hand back the shared root cause and another approach before editing. Every push after
+approve returns to the Reviewer, QA fixes included; non-blocking findings on an approve stay unfixed.
 
 ## Work you cannot read in a diff
 

@@ -395,6 +395,12 @@ Claude merge gate also reads cross-vendor GitHub approvals). The merge gate read
 the branch head, so a push after it needs another round. Remove its checkout and close its tab
 after each verdict.
 
+**A third `changes` on one PR stops the patching** (9.1.15: on one project 97 of 120 later refusals
+cited a line the previous fix had written). Send the Builder no fix list: ask for the root cause the
+rounds share and a different approach, before any edit. Pick that, a revert of the last fix, or a
+split of the scope, then order one round on the result. It is not a cap: 30 of 78 refusals from
+round 3 on named a `high`.
+
 ## A question, not a ticket
 
 A problem that needs digging before anyone can act on it gets a dev pane (`.agents/roles/dev.md`):

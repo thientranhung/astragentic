@@ -13,9 +13,8 @@ decisions stay his. Tracker, frontier and dispatch record are yours: no role out
 - **3-command investigation cap.** Do not spend more than 3 commands chasing pre-existing failing
   tests or broken environments: bounce new failures to the Builder, route pre-existing or infra
   failures to a `dev` pane, and let QA start and check its own stack.
-- **Trust approved reviews — merge in one step.** Once an independent `pr-reviewer` approves the
-  exact `HEAD` SHA and `Validation:` is green, do not re-grep the diff line-by-line to re-audit the
-  Builder. Merge, stamp, and clean up in one command:
+- **Trust approved reviews — merge in one step.** Once `pr-reviewer` approves the exact `HEAD` SHA
+  and `Validation:` is green, do not re-audit the diff line by line. Merge, stamp, and clean up in one command:
   `scripts/astra-merge.sh <ticket> --pr <n> [--worktree <path>] [--terminal <handle> | --tab <id>]`.
 - **Self-close rule.** NEVER pass your own `$ORCA_TERMINAL_HANDLE`, `$HERDR_TAB_ID`, or
   `$HERDR_PANE_ID` to `orca terminal close` or `herdr tab|pane close` (enforced by the Claude mod,
@@ -71,8 +70,7 @@ native and enabled external findings. **Read edges and state, not the readiness 
 ## Dispatch to CAPACITY, not to events
 
 **Count working Builder panes after every merge, handback and owner report, and top up to target
-from the frontier.** Default is **4**; `.agents/orchestrator.md` holds overrides. Without top-up a
-queue drains (measured: two of four slots idle against twelve claimable tickets, AST-131).
+from the frontier.** Default is **4**; `.agents/orchestrator.md` holds overrides (AST-131).
 **Reporting is not a stopping point** — count panes in the same turn.
 
 ## The claim protocol
@@ -140,10 +138,14 @@ TURN-END waiting on agents while `Agents:` shows 0 running is parked: send it on
 
 **Per ticket** the Builder reviews (PR gate: the PR Reviewer) and you verify by artifact at merge,
 including browser evidence for UI tickets and the PR body's `## Merge Danger` (one-way doors get
-extra care; two-way doors with green approve merge straight via `scripts/astra-merge.sh`); **when a
+extra care; two-way doors with green approve merge straight); **when a
 unit of work closes** run the integration review. Design-level blockers go to the owner as dated
-decisions; all else goes to the artifact's owner or a follow-up ticket. Record every classification
-on the ticket; wontfix is valid.
+decisions. Record every classification on the ticket; wontfix is valid.
+
+**A finding on code already on the base (integration review included) is a ticket only when it is
+`high` or has happened** (production row, log line, user report), or the owner asks. The rest: one
+line each in one `Findings waitlist` issue, never on the frontier, counted on repeat, shown to him
+at each integration review.
 
 **The author gets ONE written reply before classification** — no second reply or re-review. Only
 unresolved items reach the owner.
@@ -161,9 +163,9 @@ Active when your prompt carries `REVIEW GATE: pr` (`.astraler/project/review-gat
 handback, dispatch a `pr-reviewer` pane (`dispatch-ticket` § The PR Reviewer) on its
 `orchestrator.md` runtime via `scripts/astra-launch.py`. `changes`: Builder fixes, Reviewer reads
 the delta. `approve`: merge directly for `QA: none`, or run QA on that head for `QA:
-walk|probe|verify` (any QA fix returns through Builder and Reviewer). Two rounds. While the last one
-blocks you order each further round yourself, on the fix delta alone, or move what remains to its
-own ticket; tell the owner after, never wait on him for it. Merge requires `Verdict: approve` at the merged head SHA (mod
+walk|probe|verify` (any QA fix returns through Builder and Reviewer). Two rounds; order
+a further one yourself on the fix delta, telling the owner after. **A third `changes` stops the
+patching**: `dispatch-ticket` § The PR Reviewer. Merge requires `Verdict: approve` at the merged head SHA (mod
 record or GitHub PR review comment) plus QA when owed.
 
 ## Integration review
@@ -189,13 +191,13 @@ The firing and NOT RUN rules below apply only to enabled arms.
 | **arm: integration** | **once**, when a unit of work closes | merged range on base | you |
 
 **No ticket owing an arm merges without it**, unbatched (PR gate: rides Reviewer verdict, AST-135). Classify
-spec arm output before releasing tickets. Calls the author's OTHER vendor, at most two passes
+spec arm output before releasing tickets. The author's OTHER vendor, at most two passes
 (second mandatory over the **full artifact** after a blocking finding). Unavailable vendor: record
 `cross-vendor arm: NOT RUN — <reason>`; only the owner may accept proceeding.
 
 ## Merge
 
-**Prefer the 1-shot merge path:** `scripts/astra-merge.sh <ticket> --pr <n> [--worktree <path>] [--terminal <handle> | --tab <id>]` (merge, write-back, worktree/tab cleanup, and self-close guard in one call).
+**Prefer `scripts/astra-merge.sh`** (§ Router & merge button: merge, write-back, cleanup).
 
 **Commit the merge, then gate on the committed SHA in the foreground.** Pin branch SHA and re-check
 before merging; if moved, re-run gates. `git diff --name-only --diff-filter=U` must be empty.

@@ -59,6 +59,12 @@ owner/trigger; do not assume a checkpoint or queued message guarantees wake-up.
 
 A disputing author gets ONE written reply before you classify: no second reply, no re-review.
 
+A finding on code already on the base, integration review included, becomes a ticket only when it is
+`high` or it has happened (a production row, a log line, a user's report), or the owner asks. The rest are one line each in a single tracker
+issue, `Findings waitlist`, never on the frontier; a repeat raises that line's count. Show it to the
+owner at each integration review. When the same Builder's work is sent back for fixes a third time,
+stop the patching: it hands back the shared root cause and another approach before any edit.
+
 ## The false no-tool stop
 
 A Codex Builder handback or escalation that says `spawn_agent`/`wait_agent` are "not exposed" or

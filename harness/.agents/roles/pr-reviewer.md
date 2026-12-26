@@ -49,7 +49,7 @@ session, QA after the Approve when owed.
    what breaks, and the evidence.
 4. **One verdict, always posted as a PR review comment**, from a file:
    `gh pr review <n> --comment --body-file <file>`, whose body carries, each on its own line:
-   - `Verdict: approve` or `Verdict: changes`
+   - `Verdict: approve` or `Verdict: changes` (what blocks: `astra-review` § 4)
    - `Reviewed: <full head SHA>`
    - `Round: <n>`
    - `Arm: <vendor> — <verdict>, <n> findings` when the ticket arm ran (`codex-arm`).

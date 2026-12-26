@@ -1,3 +1,26 @@
+# Astragentic 9.1.15
+
+**Reviews get a stopping rule: what blocks a PR, what becomes a ticket, and when patching stops.** The rules hold for every reviewer runtime, Claude, Codex, Agy or OMP.
+
+| change | số đo | nguồn |
+|---|---|---|
+| A finding on code already on the base becomes a ticket only when it is `high` or has happened (production row, log line, user report), or the owner asks. The rest are one line each in a single `Findings waitlist` issue, shown to the owner at each integration review | nizzy: 310 of 429 new issues in two weeks came from reviews, 2 from the owner | `docs/audit/2026-12-26-9115-review-stop-rules.md` #1 |
+| The PR Reviewer's `changes` needs a `high`, an unmet criterion, a broken Must not change, or a `medium` on money, permissions, tenant isolation or stored data. Other findings are posted as non-blocking | nizzy: 87 of 191 refused PRs had no finding named high; verdict probe 12 of 12 as wanted, the old text refused a cosmetic finding 2 of 2 | same audit #2 |
+| A third `changes` on one PR stops the patching: the Builder hands back the shared root cause and another approach before any edit | nizzy: 97 of 120 later refusals cited a line the previous fix had written | same audit #3 |
+
+By hand:
+
+- Remove project text that says the opposite: "every finding becomes a ticket", "any finding blocks", a hard round cap. Read overlays, ledgers and the code blocks in them.
+- Open one tracker issue named `Findings waitlist` in a state the frontier does not pick up, or name the list the project already keeps.
+- Sorting tickets that are already open is the owner's decision; nothing here closes one.
+- Coming from 9.1.13 or earlier, do 9.1.14's "By hand" too.
+
+The trade: a `medium` outside money, permissions, tenants and stored data can now reach the base. It is on the PR and in the waitlist, not fixed.
+
+Not covered: these are role and skill sentences; no hook enforces them. The Codex runtime has no PR Reviewer role, so its payload carries the first and third rules only. The Codex arm stays off by default (`orchestrator.md`). The effect on issues per week and rounds per PR is chưa đo.
+
+---
+
 # Astragentic 9.1.14
 
 **The worktree reaper no longer kills processes outside the worktree. Update before the next cleanup: on 9.1.13 and earlier, never run `release-worktree-resources.sh` from inside a worktree.**
