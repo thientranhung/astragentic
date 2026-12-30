@@ -1,3 +1,28 @@
+# Astragentic 9.1.16
+
+**A recursive `rm` can no longer reach the folder a project lives in, finished review panes get closed, and a closed Builder pane frees its place.**
+
+| change | số đo | nguồn |
+|---|---|---|
+| The git guard refuses a recursive `rm` on a checkout of the project, its git directory, the home directory and every folder above them. It compares the folder itself, not its spelling, because macOS ignores case | nizzy TRA-2445: 1 `rm -rf` on a mistyped spelling of the folder holding every private project; Claude Code's own prompt held it, the guard passed it. 0 files lost. Planted: 9 of 9 refused (0 of 9 on 9.1.15). Replay of 760 delete calls on 3 projects: 1 refused, this one | `docs/audit/2026-12-29-9116-field-incidents.md` #1 |
+| On Orca, a second `review:<ticket>` or `qa:<ticket>` pane is refused while an earlier one is open; the refusal prints the close command | nizzy: 13 finished review panes open on 5 tickets in one night, 8 of them from an earlier round | same audit #3 |
+| On Orca, `ticket-done.sh` closes the ticket's review and QA panes that have been quiet for a minute, and names one that has not | same night: 6 of the 13 belonged to tickets already done; the two rows together cover 11 of 13 | same audit #3 |
+| `builder-target` no longer counts a Builder whose pane is closed. One that died mid-turn still counts | nizzy TRA-2449: approved and waiting, pane closed, and 2 briefs for the ticket that would unblock it were refused | same audit #4 |
+
+By hand:
+
+- Finish active workers, update, review the diff, adapt and restart Thomas and the panes: a running session keeps the old mod.
+- Close review and QA panes that are already open for finished tickets; `ticket-done.sh` only closes the panes of the ticket it is run for.
+- A script of the project's own that opens review or QA panes is covered only if it titles them `review:<ticket>` or `qa:<ticket>`. The refusal reads the dispatcher's own command line: a script that calls `orca terminal create` inside itself is not refused, and should close the earlier pane itself.
+- Do not remove an unmerged worktree to free a Builder's place. Close its pane.
+- Coming from 9.1.14 or earlier, read "By hand" in every note in between.
+
+Not covered: the pane of the last review round while its ticket is still open; Herdr and Rex, for both pane rows. A dispatcher that is not Claude has no mod, so only `ticket-done.sh` covers it. The `rm` rule does not judge a line the guard cannot read (heredoc, substitution, wrapper), a target in a variable other than `$HOME`, `find -delete` or `mv`. The Codex payload does not run this guard or the mod. A pane that stands on a permission prompt still rings nobody (same audit #2, open).
+
+Evidence: the guard cases run the hook. The pane step of `ticket-done.sh` ran once on a live Orca pane. The pane refusal and the Builder count run under a stub driver; those two and the guard are chưa đo in a live session.
+
+---
+
 # Astragentic 9.1.15
 
 **Reviews get a stopping rule: what blocks a PR, what becomes a ticket, and when patching stops.** The rules hold for every reviewer runtime, Claude, Codex, Agy or OMP.

@@ -16,8 +16,8 @@ effect at the next dispatch.
 | workspace-label | `<set-me>` |
 | builder-target | `4` |
 
-`workspace-label` is this project's herdr name. `builder-target` caps live unmerged Builders
-(enforced on brief, 4.1.0; defaults to **4** when absent); Thomas tops up to it after every merge,
+`workspace-label` is this project's herdr name. `builder-target` caps live unmerged Builders;
+a closed pane is not live (enforced on brief, 4.1.0; defaults to **4** when absent); Thomas tops up to it after every merge,
 handback and report.
 
 **One project, one workspace.** `herdr workspace list` → match label → reuse; else `herdr workspace

@@ -144,6 +144,43 @@ EOF'                                        # heredoc body
 guard allow 'git add -A.txt'                # a file named -A.txt is a path, not the flag
 guard deny  'xargs git add -A'              # a wrapper still runs the sweep (was out of scope before 4.0.2)
 
+echo "hook-git-guard — a recursive rm on a folder the project lives in (9.1.16)"
+# One downstream Builder, 2026-12-29: `rm -rf ".../2.PRIVATe"` on a filesystem that ignores case named the
+# folder holding every project. The guard logged `allow`. The hook only reads; nothing here is removed.
+PR="$TMP/Owner/Priv/proj"; mkdir -p "$PR/scripts" "$PR/build" "$TMP/Owner/Priv/other"
+cp "$S/hook-git-guard.py" "$PR/scripts/"
+( cd "$PR" && git init -q && git -c user.email=t@t -c user.name=t commit -q --allow-empty -m init \
+  && git worktree add -q -b lane "$TMP/Owner/lane" && ln -s "$TMP/Owner/Priv" build/link ) >/dev/null 2>&1
+guard_rm() { # <expected deny|allow> <command>
+  local want="$1" out got
+  out="$(python3 -c '
+import sys, json
+print(json.dumps({"hook_event_name":"PreToolUse","tool_name":"Bash","cwd":sys.argv[1],
+                  "tool_input":{"command":sys.argv[2]}}))' "$PR" "$2" \
+    | HARNESS_HOOK_LOG="$TMP/hook.log" python3 "$PR/scripts/hook-git-guard.py" 2>/dev/null)"
+  if says "$out" "recursive rm on"; then got=deny; elif [ -z "$out" ]; then got=allow; else got="other: $out"; fi
+  [ "$want" = "$got" ] && ok "guard rm $want: ${2//$TMP/TMP}" || bad "guard rm $2" "expected $want, got $got"
+}
+guard_rm deny  "rm -rf \"$TMP/Owner/Priv\" 2>/dev/null; ls"
+guard_rm deny  "rm -rf $PR"
+guard_rm deny  "rm -r -f $PR/.git"
+guard_rm deny  "rm -rf $TMP/Owner/lane"                 # a checkout outside any worktrees/ folder
+guard_rm deny  "rm -rf $TMP/Owner/Priv/*"
+guard_rm deny  "cd $PR/build && rm -rf ../.."
+guard_rm deny  "rm -rf ~"
+guard_rm deny  'rm -rf "$HOME/"'
+if [ -d "$TMP/oWNER/pRIV" ]; then
+  guard_rm deny "rm -rf $TMP/oWNER/pRIV"
+else
+  ok "guard rm: wrong-case spelling skipped, this filesystem tells case apart"
+fi
+guard_rm allow "rm -rf build $PR/node_modules"
+guard_rm allow "rm -rf $TMP/Owner/Priv/other"
+guard_rm allow "rm -rf build/link"                      # removes the link, not its target
+guard_rm allow "rm -f $PR/a.txt"
+guard_rm allow "cd /nonexistent-dir; rm -rf build"
+guard_rm allow 'rm -rf "$SOMEWHERE"'                    # not judged
+
 echo "hook-git-guard — the paths a refusal suggests are shell-quoted, and a hostile name is a name (4.1.0)"
 # The 4.1.0 arm planted `$(printf INJECTED)` as a filename and the suggested command ran it.
 HG="$TMP/hostile"; rm -rf "$HG"; mkdir -p "$HG"
@@ -1253,6 +1290,25 @@ if [ -f "$TD/.git/astraler-stamps/harness-ticket-done/ABC-14" ]; then
 else
   bad "ticket-done stamp home" "no stamp under .git/astraler-stamps — it would not survive a reboot"
 fi
+# 9.1.16 — a finished ticket's review and QA panes go with it. By exact title, in this checkout; a pane
+# that printed inside the last minute is named, never closed; this session's own never.
+mkdir -p "$TMP/orcabin"; cat > "$TMP/orcabin/orca" <<'ORCA'
+#!/usr/bin/env python3
+import json, os, sys, time
+a, root, now = sys.argv[1:], os.environ["FAKE_ROOT"], time.time() * 1000
+if a[:2] == ["terminal", "close"]:
+    open(os.environ["FAKE_LOG"], "a").write(a[a.index("--terminal") + 1] + "\n"); print("{}"); sys.exit()
+rows = [("review:ABC-14", "quiet", 9e5, root), ("qa:ABC-14", "under", 9e5, root + "/wt"), ("review:ABC-14", "busy", 0, root),
+        ("review:ABC-141", "longer", 9e5, root), ("ticket:ABC-14", "builder", 9e5, root), ("qa:ABC-14", "other", 9e5, "/elsewhere"), ("qa:ABC-14", "self", 9e5, root)]
+print(json.dumps({"result": {"terminals": [{"title": t, "handle": h, "connected": True, "lastOutputAt": now - q, "worktreePath": w} for t, h, q, w in rows]}}))
+ORCA
+chmod +x "$TMP/orcabin/orca"; : > "$TMP/orca-closed"
+panes_out="$(cd "$TD" && env ORCA_TERMINAL_HANDLE=self ORCA_CLI_BIN_DIR="$TMP/orcabin" FAKE_ROOT="$TD" FAKE_LOG="$TMP/orca-closed" bash "$S/ticket-done.sh" ABC-14 --moved none 2>&1)"; panes_rc=$?
+if [ "$panes_rc" -eq 0 ] && [ "$(sort "$TMP/orca-closed" | tr '\n' ' ')" = "quiet under " ] && grep -q "may still be working.*busy" <<<"$panes_out"; then
+  ok "ticket-done closes the ticket's quiet review/QA panes and names one still printing (9.1.16)"
+else
+  bad "ticket-done gate panes" "rc=$panes_rc closed=$(tr '\n' ' ' < "$TMP/orca-closed") out=$panes_out"
+fi
 out="$(cd "$TD" && printf 'git push origin main' | python3 -c '
 import sys, json
 print(json.dumps({"hook_event_name":"PreToolUse","tool_name":"Bash","cwd":sys.argv[1],"tool_input":{"command":sys.stdin.read()}}))' "$TD" \
@@ -2295,6 +2351,7 @@ let tick = 0
 let everyFn = async () => {}
 const toasts = []
 let ghShows = ''   // what `gh pr view --json reviews` prints in the stub
+let orcaPanes = []
 let selfSock
 let homeDir
 let selfOrca
@@ -2307,7 +2364,7 @@ const $ = {
   command: { register: () => {}, run: async () => ({}) },
   session: { id: async () => 'disp', send: async () => ({ isDelivered: true }), usage: async () => ({ startedAt: 0, context: { tokens: 1000, window: 1_000_000, percent: 0 } }), compact: async () => ({}), messages: async () => [{ role: 'assistant', text: lastMessage, toolUses: [] }] },
   fs: { read: async p => fs.readFileSync(p, 'utf8'), write: async (p, t) => fs.writeFileSync(p, t), exists: async p => fs.existsSync(p) },
-  process: { run: async (argv, o = {}) => { if (argv[0] === 'gh' && ghShows !== null) return { exitCode: 0, stdout: ghShows, stderr: '' }; if (argv[0] === 'herdr') { herdrCalls.push(argv) } if (String(argv[0]).endsWith('/orca') || argv[0] === 'orca') { orcaCalls.push(argv); const h = argv[1] === 'terminal' && argv[2] === 'show' ? argv[argv.indexOf('--terminal') + 1] : null; return { exitCode: 0, stdout: h ? `{"ok":true,"result":{"terminal":{"handle":"${h}","orphaned":${h !== 'term_5'},"connected":${h !== 'term_dead'}}}}` : '{"ok":true}', stderr: '' } } if (argv[0] === 'herdr') return { exitCode: 0, stdout: argv[1] === 'tab' ? ((mode === 'qapane' || mode === 'qagate') ? '{"result":{"tab":{"label":"qa:AB-5"}}}' : mode === 'reviewpane' ? '{"result":{"tab":{"label":"review:AB-5"}}}' : (mode === 'shaperpane' || mode === 'lensoff') ? '{"result":{"tab":{"label":"spec:AB-5"}}}' : '{"result":{"tab":{"label":"ticket:AB-5"}}}') : '{}', stderr: '' }; const r = require('child_process').spawnSync(argv[0], argv.slice(1), { cwd: o.cwd ?? root, encoding: 'utf8', env: { ...process.env, ...(o.env ?? {}) } }); return { exitCode: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' } } },
+  process: { run: async (argv, o = {}) => { if (argv[0] === 'gh' && ghShows !== null) return { exitCode: 0, stdout: ghShows, stderr: '' }; if (argv[0] === 'herdr') { herdrCalls.push(argv) } if (String(argv[0]).endsWith('/orca') || argv[0] === 'orca') { orcaCalls.push(argv); if (argv[1] === 'terminal' && argv[2] === 'list') return { exitCode: 0, stdout: JSON.stringify({ ok: true, result: { terminals: orcaPanes } }), stderr: '' }; const h = argv[1] === 'terminal' && argv[2] === 'show' ? argv[argv.indexOf('--terminal') + 1] : null; return { exitCode: 0, stdout: h ? `{"ok":true,"result":{"terminal":{"handle":"${h}","orphaned":${h !== 'term_5'},"connected":${h !== 'term_dead'}}}}` : '{"ok":true}', stderr: '' } } if (argv[0] === 'herdr') return { exitCode: 0, stdout: argv[1] === 'tab' ? ((mode === 'qapane' || mode === 'qagate') ? '{"result":{"tab":{"label":"qa:AB-5"}}}' : mode === 'reviewpane' ? '{"result":{"tab":{"label":"review:AB-5"}}}' : (mode === 'shaperpane' || mode === 'lensoff') ? '{"result":{"tab":{"label":"spec:AB-5"}}}' : '{"result":{"tab":{"label":"ticket:AB-5"}}}') : '{}', stderr: '' }; const r = require('child_process').spawnSync(argv[0], argv.slice(1), { cwd: o.cwd ?? root, encoding: 'utf8', env: { ...process.env, ...(o.env ?? {}) } }); return { exitCode: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' } } },
   ui: { status: t => log.push(t), toast: t => toasts.push(t), open: () => {}, resolve: () => ({ Box: 'Box', Text: 'Text' }) },
   prompt: { submit: async () => {} },
   agent: { list: async () => liveAgents },
@@ -2733,6 +2790,15 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
     const createClaim = [afterCreate['qa:AB-9']?.dispatcher === `uds:${selfSock}` && afterCreate['qa:AB-9']?.role === 'qa', afterCreate['AB-10']?.dispatcher === `uds:${selfSock}` && afterCreate['AB-10']?.role === 'builder', afterCreate['qa:AB-35']?.dispatcher === `uds:${selfSock}`].join(',')
     selfSock = undefined
     // 6.1.7 — a lane key the shell has not expanded yet is refused at the create (nizzy 2026-11-11: a loop claimed `$t`)
+    // 9.1.16 — a second review/QA pane under the same title is refused while the first is open; another
+    // ticket's, another project's, and one closed in the same command are not in the way
+    const pane = (title, handle, at = root) => ({ title, handle, worktreePath: at })
+    const openGate = async (title, pre = '') => (await cmdOf(`cd /p; ${pre}orca terminal create --worktree 'path:/p' --title '${title}' --json --command 'cd /p && python3 tools/omp-pane.py pr-reviewer /w /b.md'`)).split(':').slice(0, 2).join(':')
+    fs.mkdirSync(path.join(root, 'wt'), { recursive: true })
+    orcaPanes = [pane('review:AB-40', 'term_r1'), pane('qa:AB-41', 'term_q1', `${root}/wt`), pane('review:AB-42', 'term_o', '/elsewhere')]
+    const gatePanes = [await openGate('review:AB-40'), await openGate('qa:AB-41'), await openGate('review:AB-4'), await openGate('review:AB-42'), await openGate('qa:AB-40'), await openGate('review:AB-40', 'orca terminal close --terminal term_r1; ')].join(',')
+    orcaPanes = []
+    console.log(JSON.stringify({ gatePanes }))
     const claimLoop = (await cmdOf('for t in AB-11 AB-12; do orca terminal create --title "ticket:$t" --command "cd /w && ASTRA_DISPATCH=ticket:$t claude"; done')).slice(0, 9)
     const claimLoopNoEntry = !('$t' in JSON.parse(fs.readFileSync(recPath, 'utf8')))
     // 7.0.7 — a lane value with no role prefix is refused at the create: the pane would match no
@@ -3670,6 +3736,12 @@ const band = async () => leaves(await fire('ui.render', { component: 'AbovePromp
   const briefOverTarget = await sendBrief('/astra-implement-with-tdd AB-12\nQA: none — no surface')
   fs.writeFileSync(recPath, JSON.stringify({ 'AB-10': { role: 'builder', pane_id: 'p10', worktree_removed_at: 1 }, 'AB-11': { role: 'builder', pane_id: 'p11' } }))
   const briefUnderTarget = await sendBrief('/astra-implement-with-tdd AB-12\nQA: none — no surface')
+  // 9.1.16 — a lane whose pane is closed is not a working Builder: by the record's tab_closed_at, or by
+  // Orca's connected: false when another session closed it. One that died mid-turn still counts.
+  const closedPane = async lane => { fs.writeFileSync(recPath, JSON.stringify({ 'AB-10': { role: 'builder', pane_id: 'p10', ...lane }, 'AB-11': { role: 'builder', pane_id: 'p11' } })); return String(await sendBrief('/astra-implement-with-tdd AB-12\nQA: none — no surface')).split(':')[0] }
+  const dead = { host: 'orca', terminal: 'term_dead', last_message_received_at: 5 }
+  const targetClosed = [await closedPane({ tab_closed_at: 9 }), await closedPane({ ...dead, last_turn_end_at: 6 }), await closedPane({ ...dead, last_turn_end_at: 4 }), await closedPane({ ...dead, terminal: 'term_x', last_turn_end_at: 6 })].join(',')
+  console.log(JSON.stringify({ targetClosed }))
   // the destination registered itself first (the protocol): its own entry is not a competing lane
   fs.writeFileSync(orchPath, orchText.replace(/\| builder-target \| `\d+` \|/, '| builder-target | `1` |'))
   fs.writeFileSync(recPath, JSON.stringify({ 'AB-13': { role: 'builder', pane_id: 'p13' } }))
@@ -3812,6 +3884,8 @@ DRVEOS
   else
     bad "mod self-close guard (Herdr, 8.1.0)" "$(printf '%s' "$out" | grep -o '"selfCloseHerdr":{[^}]*}')"
   fi
+  says "$out" '"targetClosed":"sent,sent,refused,refused"' \
+    && ok "builder-target: a lane whose pane is closed is not counted, by the record or by Orca; one that died mid-turn and one still connected are (9.1.16)" || bad "mod builder-target closed pane" "$(printf '%s' "$out" | grep -o '"targetClosed":"[^"]*"')"
   # 4.1.0 — the four gates no field data had seen fire, each shown firing on its planted defect
   if says "$out" '"briefNoQa":"refused:' && says "$out" 'no \"QA:' && says "$out" '"briefUiNoSections":"refused:' && says "$out" '"briefUiUxNa":"refused:' && says "$out" 'UX: n/a exempts it' && says "$out" 'FLOW names astra-ui' && says "$out" '"briefUiNoSpine":"refused:' && says "$out" 'declares no design spine' && says "$out" '"briefUiSpineUncommitted":"refused:' && says "$out" 'not committed on the base' && says "$out" '"briefUiNoSlopPlug":"refused:' && says "$out" 'declares no anti-slop skill' && says "$out" '"briefUiSlopUnresolved":"refused:' && says "$out" 'none resolves to a SKILL.md' && says "$out" '"briefUiSlopNotInFlow":"refused:' && says "$out" 'not the project' && says "$out" '"uiStampWritten":"x-anti-slop"' && says "$out" '"briefUiHomeSymlink":"sent"' && says "$out" '"briefUiSections":"sent"' && says "$out" '"briefNoUi":"sent"' && says "$out" '"briefUpgrade":"refused:' && says "$out" '"briefAdvisor":"refused:' && says "$out" '"closeRefusal":"deny:held"' && says "$out" '"roleWritten":true' && says "$out" '"briefOverTarget":"refused:' && says "$out" '"briefUnderTarget":"sent"' && says "$out" '"briefToRegistered":"sent"' && says "$out" '"deployGate":"pass:ran,deny:held,pass:ran,pass:ran,deny:named"'; then
     ok "brief refused without a QA line, during a half-applied upgrade, without an Advisor column, and at builder-target; a UI brief refused on a project with no design spine, an uncommitted spine path, no anti-slop plug, an anti-slop name with no SKILL.md, or a FLOW that skips it (5.1.0), sent with all five and the admitted names stamped on the record, sent with the skill reachable only through a ~/.claude/skills symlink; a mid-turn pane's close is refused; a delivered brief writes the role on the record"
@@ -3997,6 +4071,8 @@ EOS
     && ok "a pane that exits mid-turn rings its dispatcher once, on the second poll (9.1.14)" || bad "mod dead pane" "$out"
   says "$out" '"noPlug":"true,false","twoAdds":"true,true","varAdd":true' \
     && ok "worktree seeding: a missing plug is said once, every literal add is seeded, an unexpanded path is named (9.1.14)" || bad "mod worktree seeding" "$out"
+  says "$out" '"gatePanes":"deny:held,deny:held,pass:ran,pass:ran,pass:ran,pass:ran"' \
+    && ok "Orca: a second review:/qa: pane for a ticket is refused while one is open; another ticket's, another project's, and one closed in the same command are not (9.1.16)" || bad "mod one gate pane per ticket" "$out"
   if says "$out" '"closeFlow":["deny:held:literal","deny:held:literal","deny:held:literal","pass:ran:-","pass:ran:-"],"closeUntouched":true,"closeThen":"pass:ran:-","closeTracked":true,"closeSelfLoop":"deny:held:-"'; then
     ok "Orca close: refuse expanded loop and branch targets before execution, track confirmed literal closes only, preserve self-close and ignore quoted text and heredocs"
   else

@@ -173,6 +173,37 @@ if [ "$rc" -eq 0 ]; then
   [ -n "$MOVED" ] || echo "ticket-done: NOTE — --moved not given; the frontier write-back report is 'unreported' in the stamp (AST-057: none is a report, silence is not)"
   echo "ticket-done: stamped $D/$ID — the git guard now admits pushing $BASE with $ID's merge"
   printf '  %s\n' "${notes[@]}"
+  # 5. the ticket's review and QA panes (9.1.16). Their work ended with the ticket, and closing them by
+  # hand was missed 13 times in one night downstream (2026-12-29). Orca only, by exact title in this
+  # checkout. A pane that printed in the last minute may be working: named, not closed. Never fails
+  # the run: the ticket is already done.
+  if [ -n "${ORCA_TERMINAL_HANDLE:-}" ]; then
+    MAIN="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
+    python3 -I - "$ID" "$MAIN" <<'PY' || true
+import json, os, subprocess, sys, time
+key, root = sys.argv[1], os.path.realpath(sys.argv[2])
+bindir = os.environ.get("ORCA_CLI_BIN_DIR")
+orca = os.path.join(bindir, "orca") if bindir else "orca"
+def call(*a):
+    return subprocess.run([orca, "terminal", *a, "--json"], capture_output=True, text=True, timeout=15)
+try:
+    rows = json.loads(call("list", "--limit", "1000").stdout)["result"]["terminals"]
+    for t in rows:
+        at, handle = os.path.realpath(t.get("worktreePath") or "/"), t["handle"]
+        if t.get("title") not in ("review:" + key, "qa:" + key) or handle == os.environ["ORCA_TERMINAL_HANDLE"]:
+            continue
+        if at != root and not at.startswith(root + os.sep):
+            continue
+        if t.get("connected") and time.time() - (t.get("lastOutputAt") or 0) / 1000 < 60:
+            print("ticket-done: NOTE — %s may still be working; close it when it is done: orca terminal close --terminal %s" % (t["title"], handle))
+        elif call("close", "--terminal", handle).returncode == 0:
+            print("ticket-done: closed %s (%s)" % (t["title"], handle))
+        else:
+            print("ticket-done: NOTE — could not close %s: orca terminal close --terminal %s" % (t["title"], handle))
+except Exception as err:
+    print("ticket-done: NOTE — review/QA panes not checked (%s)" % type(err).__name__)
+PY
+  fi
 else
   echo "ticket-done: NOT stamped (exit $rc)" >&2
   if [ -z "$LATE" ] && [ "$on_origin" = yes ]; then

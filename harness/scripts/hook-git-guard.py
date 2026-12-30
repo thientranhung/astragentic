@@ -761,6 +761,72 @@ def first_operand(args, after):
     return None
 
 
+def _inode(path):
+    try:
+        st = os.stat(path)
+        return (st.st_dev, st.st_ino)
+    except (OSError, ValueError):
+        return None
+
+
+def protected_dirs():
+    """{inode: what it is} for the directories no recursive rm may name: this project's checkouts, its
+    git dir, and every folder above them or above $HOME. By inode, because macOS ignores case: on
+    2026-12-29 a Builder ran `rm -rf ".../2.PRIVATe"` to undo a mistyped path, and that spelling IS
+    the folder holding every project of the owner's. Anchored on the project this script is installed
+    in, not on the shell's cwd: a scratch repository's parent is ordinary cleanup."""
+    here = os.path.dirname(os.path.realpath(__file__))
+    found = {}
+
+    def add(path, what, parents):
+        path = os.path.realpath(path)
+        key = _inode(path)
+        if key:
+            found.setdefault(key, what)
+        while parents and os.path.dirname(path) != path:
+            path = os.path.dirname(path)
+            key = _inode(path)
+            if key:
+                found.setdefault(key, "a folder above " + what)
+
+    add(os.path.expanduser("~"), "the home directory", True)
+    code, common = run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=here)
+    if code == 0 and common:
+        add(common, "this repository's git directory", False)
+    code, listing = run(["git", "worktree", "list", "--porcelain"], cwd=here)
+    for line in listing.splitlines() if code == 0 else ():
+        if line.startswith("worktree "):
+            add(line[len("worktree "):], "a checkout of this repository", True)
+    return found
+
+
+def protected_rm_target(operands, cwd):
+    """(operand, what it is) for the first operand that names a protected directory, else None.
+    `dir/*` empties dir, so it counts as dir. A symlink named without a trailing slash is removed
+    as a link, so it is not its target. An operand still carrying `$` is not judged."""
+    dirs = None
+    for op in operands:
+        path = re.sub(r"^\$(?:HOME\b|\{HOME\})", "~", op)
+        if "$" in path or "`" in path:
+            continue
+        path = os.path.expanduser(path)
+        if not os.path.isabs(path):
+            if cwd is None:
+                continue
+            path = os.path.join(cwd, path)
+        bare = re.sub(r"/\*+$", "/", path)
+        if bare == path and not path.endswith("/") and os.path.islink(path):
+            continue
+        key = _inode(bare)
+        if key is None:
+            continue
+        if dirs is None:
+            dirs = protected_dirs()
+        if key in dirs:
+            return op, dirs[key]
+    return None
+
+
 # Where the two release scripts leave their stamps. Overridable so nested selftests do not
 # share evidence.
 def _stamp_root():
@@ -1201,8 +1267,16 @@ def main():
             if all(row['runtime'] == 'omp' for row in rows.values()):
                 deny('Full OMP: external review CLIs are disabled; keep native review and QA.', cmd)
 
+    rm_cwd = os.getcwd()                 # follows a literal `cd` on the line; None once it is unknown
     for argv in cmds:
         exe = posixpath.basename(argv[0]) if argv else ""
+        if exe == "cd":
+            to = os.path.expanduser(argv[1]) if len(argv) == 2 else None
+            if to is None or "$" in to or to == "-" or (rm_cwd is None and not os.path.isabs(to)):
+                rm_cwd = None
+            else:
+                to = os.path.join(rm_cwd or "/", to)
+                rm_cwd = to if os.path.isdir(to) else rm_cwd     # a failed cd stays where it was
 
         # -- rm -rf on a worktree path (AST-096) -----------------------------------------
         # Directory removal is not registration removal: `.git/worktrees/<name>/` survives
@@ -1217,6 +1291,14 @@ def main():
                      "leaves .git/worktrees/<name>/ registered, and the next 'git worktree "
                      "add' then refuses — silently, whenever its output was redirected). "
                      "Use: git worktree remove <path> && git worktree prune", cmd)
+            # -- rm -rf on a folder the project lives in (9.1.16) --------------------------
+            hit = protected_rm_target(operands, rm_cwd) if recursive else None
+            if hit:
+                deny("recursive rm on %s is refused: it is %s. macOS ignores case in paths, so a "
+                     "mistyped spelling names the same folder: nothing separate was created, and there "
+                     "is nothing to clean up. A file written through that spelling is already in the "
+                     "right place. Remove only the exact file or subfolder you made."
+                     % (shlex.quote(hit[0]), hit[1]), cmd)
 
         args = git_args(argv)
         if args is None:

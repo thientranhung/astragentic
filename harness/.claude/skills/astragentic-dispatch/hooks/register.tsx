@@ -1468,6 +1468,7 @@ export const register: Register = on => {
         terminal: me.terminal ?? null,
         session_id: sid,
         pane_gone_at: null,
+        tab_closed_at: null, // a relaunched lane is open again, and counts again (9.1.16)
         ...(isNewSession ? { skills_before: await $.clock.now() } : {}),
         worktree: e.cwd,
         branch,
@@ -2135,11 +2136,20 @@ export const register: Register = on => {
         // its own entry is not one of the lanes the brief competes with; nor is a retry to it.
         // The arm's probe: target 1 refused the first Builder its first brief (4.1.0 pass 2).
         const dest = first.split(/\s+/).slice(1).find(w => TICKET.test(w))
-        const live = Object.entries(rec0).filter(([k, en]) => k !== dest && en?.role === 'builder' && isLive(en) && !en.merged_at && !en.worktree_removed_at && !k.startsWith('qa:'))
+        const live: [string, Entry][] = []
+        for (const [k, en] of Object.entries(rec0)) {
+          if (k === dest || en?.role !== 'builder' || !isLive(en) || en.merged_at || en.worktree_removed_at || k.startsWith('qa:')) continue
+          // A CLOSED PANE IS NOT A WORKING BUILDER (9.1.16). An approved ticket waited on a gate another
+          // ticket had to unblock; its pane was closed, and it still held one of two places, so the
+          // unblocking brief was refused twice and an unmerged worktree was removed to get past
+          // (2026-12-29). A pane that died mid-turn still counts: its work is unfinished.
+          if (en.tab_closed_at || (!isMidTurn(en) && (await isOrcaPaneGone($, en)))) continue
+          live.push([k, en])
+        }
         if (live.length >= target) {
           return {
             isDelivered: false,
-            reason: `${MARK} not sent. ${live.length} Builder(s) are live (${live.map(([k]) => k).join(', ')}) and builder-target in .agents/orchestrator.md is ${target}. Merge or retire one, or raise the row, then send this brief again.`,
+            reason: `${MARK} not sent. ${live.length} Builder(s) are live (${live.map(([k]) => k).join(', ')}) and builder-target in .agents/orchestrator.md is ${target}. Merge one, close the pane of one that has handed back and only waits, or raise the row, then send this brief again.`,
           }
         }
       }
@@ -2660,6 +2670,23 @@ export const register: Register = on => {
     const claimUnexpanded = cmd.match(new RegExp(AT_COMMAND + String.raw`(?:(?:do|then|else)\s+)*(?:\S*/)?orca\s+terminal\s+create\b[^\n]*?\bASTRA_DISPATCH=['"]?(?:ticket|spec|qa|review|resident):['"]?[^\s'"&;|]*[$\x60]`))
     if (claimUnexpanded) {
       return { deny: `astragentic-dispatch: the lane key after ASTRA_DISPATCH= is not literal (\`$\` or a backtick). This hook reads the command before the shell expands it, so the record would be claimed under the variable's name, not the ticket. Write one \`orca terminal create\` per lane with the key written out (ORCA.md § The pane).` }
+    }
+    // ONE REVIEW OR QA PANE PER TICKET (9.1.16). The contract closes the pane after its verdict; it was
+    // missed 13 times in one night (2026-12-29: five tickets, up to four panes each), and the owner saw
+    // it first. Read from Orca's own titles, not the record: those panes ran OMP and had no entry.
+    const gateTitle = cmd.match(new RegExp(AT_COMMAND + String.raw`(?:\S*/)?orca\s+terminal\s+create\b[^\n]*?--title[\s=]+['"]?((?:review|qa):['"]?[\w.-]+)`))?.[1]?.replace(/['"]/g, '')
+    if (gateTitle) {
+      const listed = (await orcaJson($, ['terminal', 'list', '--limit', '1000']))?.result?.terminals
+      const closing = new Set(orcaCloseHandles(cmd)) // `close <old>; create <new>` in one call is the contract kept
+      const open: any[] = []
+      for (const t of Array.isArray(listed) ? listed : []) {
+        if (t?.title !== gateTitle || closing.has(t.handle)) continue
+        const at = await realpath($, String(t.worktreePath))
+        if (at === root || at.startsWith(`${root}/`)) open.push(t)
+      }
+      if (open.length > 0) {
+        return { deny: `astragentic-dispatch: ${open.length} earlier ${gateTitle} pane(s) still open. One round, one pane: read its verdict, then close it before opening the next (dispatch-ticket § The PR Reviewer); if it is still working, wait for it.\n${open.map((t: any) => `orca terminal close --terminal ${t.handle}`).join('\n')}` }
+      }
     }
     const claim = cmd.match(new RegExp(AT_COMMAND + String.raw`(?:\S*/)?orca\s+terminal\s+create\b[^\n]*?\bASTRA_DISPATCH=['"]?(ticket|spec|qa|review|resident):['"]?([^\s'"&;|]+)`))
     if (claim) {

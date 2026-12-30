@@ -393,7 +393,8 @@ verdict (`gh pr review`) returns as `changes` (routed to the Builder as the PR's
 `approve` (routed to QA on that head; Claude panes record it on `review:<ticket>`, and the
 Claude merge gate also reads cross-vendor GitHub approvals). The merge gate reads the verdict at
 the branch head, so a push after it needs another round. Remove its checkout and close its tab
-after each verdict.
+after each verdict: on Orca a second `review:` or `qa:` pane for the ticket is refused while one is
+open, and `ticket-done.sh` closes the last (9.1.16).
 
 **A third `changes` on one PR stops the patching** (9.1.15: on one project 97 of 120 later refusals
 cited a line the previous fix had written). Send the Builder no fix list: ask for the root cause the
